@@ -13,8 +13,6 @@
     index.json                   # 检查点元信息
 """
 
-from __future__ import annotations
-
 import json
 import os
 import shutil

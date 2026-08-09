@@ -13,8 +13,6 @@
   KnowledgeBase.search() BM25 召回 + 向量召回 → RRF 融合 → top_k（带来源章节）
 """
 
-from __future__ import annotations
-
 import math
 import os
 import re

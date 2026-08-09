@@ -17,8 +17,6 @@ P2 增强（对齐双角色架构）:
   - 调试闭环重试：run 失败自动回注 → 模型换方案重试 → 最多 max_debug_rounds 轮
 """
 
-from __future__ import annotations
-
 import json
 import os
 from typing import Any, Callable

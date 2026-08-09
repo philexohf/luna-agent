@@ -12,8 +12,6 @@ agent 主循环将其作为 tool 消息注入上下文。参数校验复用 JSON
   memory  记忆检索 / 沉淀（长记忆：高频报错、新手坑、案例）
 """
 
-from __future__ import annotations
-
 import os
 import re
 from dataclasses import dataclass

@@ -1,4 +1,4 @@
-"""GleamLM 教学智能体 — Web 服务（FastAPI + SSE 流式）。
+"""GleamLM 露娜智能体 — Web 服务（FastAPI + SSE 流式）。
 
 用法:
   python luna_agent/server.py --port 8000
@@ -6,8 +6,6 @@
 
 前端: luna_agent/static/index.html（单页，无构建工具），通过 SSE 接收流式响应。
 """
-
-from __future__ import annotations
 
 import argparse
 import json
@@ -25,7 +23,7 @@ from pydantic import BaseModel
 from luna_agent.core.agent import TeachingAgent
 from luna_agent.core.llm import LLMClient, LLMConfig
 
-app = FastAPI(title="GleamLM 教学智能体")
+app = FastAPI(title="GleamLM 露娜智能体")
 _agent: TeachingAgent | None = None
 _config_path: str | None = None
 _base_overrides: dict = {}
@@ -336,7 +334,7 @@ def chat(req: ChatRequest) -> StreamingResponse:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="GleamLM 教学智能体 Web")
+    parser = argparse.ArgumentParser(description="GleamLM 露娜智能体 Web")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--provider", default=None)
@@ -352,7 +350,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     init_agent(args)
-    print(f"GleamLM 教学智能体 Web 服务: http://{args.host}:{args.port}")
+    print(f"GleamLM 露娜智能体 Web 服务: http://{args.host}:{args.port}")
     print(f"  模型: {_agent.llm.config.effective_model()}（{args.provider}）")
     uvicorn.run(app, host=args.host, port=args.port)
 

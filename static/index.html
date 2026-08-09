@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>GleamLM 教学智能体</title>
+<title>GleamLM 露娜智能体</title>
 <link rel="stylesheet" href="/static/hljs-github-dark.min.css">
 <script src="/static/marked.min.js"></script>
 <script src="/static/hljs.min.js"></script>
@@ -316,6 +316,9 @@
           phase = i.phase || "plan";
           currentStyle = i.style || "warm";
           currentAvatar = personaAvatars[i.style] || personaAvatars.warm;
+          // 更新项目 badge
+          const pb = document.getElementById("projectBadge");
+          if (pb) { pb.querySelector("b").textContent = i.project_root.split("\\").pop(); pb.querySelector("b").title = i.project_root; }
           renderPhase();
           renderRagToggle(!!i.rag_enabled);
           renderToolToggle(!!i.tools_enabled);

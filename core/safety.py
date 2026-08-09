@@ -4,8 +4,6 @@ run 工具只允许白名单内的只读命令，避免智能体误写项目文�
 设计取舍：宁可拒绝一次合理请求，也不放行一条危险命令。
 """
 
-from __future__ import annotations
-
 import shlex
 import subprocess
 from dataclasses import dataclass

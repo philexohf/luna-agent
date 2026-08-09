@@ -10,8 +10,6 @@
 向量库是未来条目量上去后的升级路径。
 """
 
-from __future__ import annotations
-
 import os
 import re
 from dataclasses import dataclass, field

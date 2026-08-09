@@ -9,8 +9,6 @@
 避免把大文档全部塞进上下文导致 token 浪费与注意力分散。
 """
 
-from __future__ import annotations
-
 import os
 from pathlib import Path
 

@@ -9,8 +9,6 @@
 禁止在代码里硬编码参数；所有可调项（模型、权限、快照、记忆、日志）走配置。
 """
 
-from __future__ import annotations
-
 import os
 from typing import Any
 

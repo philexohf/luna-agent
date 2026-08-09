@@ -15,8 +15,6 @@
 帮助学习者在调试时第一时间发现状态逻辑错误）。
 """
 
-from __future__ import annotations
-
 from enum import Enum
 
 

@@ -1,4 +1,4 @@
-"""GleamLM 教学智能体 — CLI 入口。
+"""GleamLM 露娜智能体 — CLI 入口。
 
 用法:
   python luna_agent/cli.py                          # 使用默认 DeepSeek 配置
@@ -18,8 +18,6 @@
   /memory 列出记忆库话题
 """
 
-from __future__ import annotations
-
 import argparse
 import sys
 import time
@@ -32,7 +30,7 @@ from luna_agent.core.llm import LLMClient, LLMConfig
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="GleamLM 教学智能体 CLI")
+    parser = argparse.ArgumentParser(description="GleamLM 露娜智能体 CLI")
     parser.add_argument("--provider", default=None, help="覆盖 YAML 的 LLM provider")
     parser.add_argument("--base-url", default=None, help="覆盖 OpenAI 兼容 base_url")
     parser.add_argument("--model", default=None, help="覆盖模型名")
@@ -83,7 +81,7 @@ def build_agent(args: argparse.Namespace) -> TeachingAgent:
 
 def print_banner(agent: TeachingAgent) -> None:
     print("=" * 60)
-    print("GleamLM 教学智能体")
+    print("GleamLM 露娜智能体")
     print(f"  项目根目录 : {agent.project_root}")
     print(f"  模型        : {agent.llm.config.effective_model()}")
     print(f"  阶段        : {agent.phase}（/plan 规划 | /execute 执行）")

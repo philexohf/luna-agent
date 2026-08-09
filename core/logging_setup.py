@@ -3,8 +3,6 @@
 轻量实现：logging 模块 + 按天轮转文件。同时暴露 memory 注入点。
 """
 
-from __future__ import annotations
-
 import logging
 import os
 from logging.handlers import TimedRotatingFileHandler

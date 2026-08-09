@@ -8,8 +8,6 @@
 API Key 从环境变量读取，不硬编码。默认 DEEPSEEK_API_KEY。
 """
 
-from __future__ import annotations
-
 import os
 from dataclasses import dataclass, field
 from typing import Any
