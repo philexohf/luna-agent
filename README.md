@@ -1,0 +1,134 @@
+# GleamLM 教学智能体
+
+独立运行的 LLM 预训练教学助手（不依赖 opencode）。面向 GleamLM 项目，可讲解概念、逐行读代码、诊断训练问题、出题测验、修改代码、沉淀经验。
+
+> 变更历史见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 架构
+
+```
+luna_agent/
+├── cli.py                  # CLI 终端对话入口
+├── server.py               # Web 服务（FastAPI + SSE 流式）
+├── config.yaml             # 单一 YAML 配置（模型/权限/快照/记忆/日志）
+├── static/index.html       # 单页前端（无构建工具）
+├── prompts/
+│   ├── system.md           # 教学人设（角色/原则/知识边界）
+│   ├── phases.md           # 规划/执行双阶段指令（plan 只读 / execute 全部工具）
+│   └── skills/             # 教学方法（讲解/逐行/诊断/出题）
+└── core/
+    ├── config.py           # 配置加载（extends 继承 + 深度合并 + CLI 覆盖）
+    ├── llm.py              # LLM 后端抽象（OpenAI 兼容，支持多 provider）
+    ├── agent.py            # 主循环（对话 + Function Calling + 流式）
+    ├── tools.py            # 工具（read/grep/list/run/edit/memory_*/rag_search）+ 路径越界保护
+    ├── rag.py              # RAG 知识库（结构分块 + BM25 + bge 向量 + RRF 融合 + 索引持久化）
+    ├── safety.py           # SafetyPolicy 命令白名单 + 超时（可配置化）
+    ├── snapshot.py         # 快照回滚（修改前备份 + 检查点 + 一键回滚）
+    ├── memory.py           # 长记忆沉淀（高频报错/新手坑/案例）
+    ├── context.py          # 上下文装配（CONTEXT.md + docs/ 索引 + 记忆索引）
+    └── logging_setup.py    # 操作日志（按天轮转）
+```
+
+## 配置管理（单一 YAML）
+
+所有可调参数收敛到 `luna_agent/config.yaml`，禁止代码硬编码：
+
+```yaml
+llm:          # provider / base_url / model / api_key_env / temperature / max_tokens
+agent:        # max_turns / persona_path / skills_dir
+permissions:  # 命令白名单黑名单 / 可编辑文件类型 / 受保护目录
+snapshot:     # 快照开关 / 目录 / 最大保留数
+memory:       # 记忆开关 / 目录 / 命中数
+rag:          # RAG 开关 / 教程目录 / embedding 模型 / top_k / 分块参数
+logging:      # 日志开关 / 目录 / 级别
+```
+
+优先级：`CLI 参数 > YAML > 内置默认值`。支持 `extends` 继承（对齐 `gleamlm/utils/config.py` 模式）。
+
+## 用法
+
+```bash
+# CLI（默认读 luna_agent/config.yaml，provider=deepseek）
+python luna_agent/cli.py
+
+# 覆盖配置
+python luna_agent/cli.py --provider qwen --model qwen-plus
+python luna_agent/cli.py --confirm        # run/edit 前弹确认
+python luna_agent/cli.py --phase execute  # 指定初始阶段（默认 plan）
+
+# Web 端
+python luna_agent/server.py --port 8000 --phase execute
+# 浏览器打开 http://127.0.0.1:8000（页面右上角按钮可切换阶段）
+```
+
+## 规划/执行双阶段
+
+- **规划阶段（plan）**：只读工具（`read`/`grep`/`list`/`memory_search`），agent 先摸清代码结构、理解问题，禁止动手。默认阶段。
+- **执行阶段（execute）**：开放全部工具（含 `run`/`edit`/`memory_save`），可运行命令、改代码。
+- **调试闭环**：`run` 工具执行失败（报错/超时/安全拒绝）时，系统自动注入「换方案重试」指令，最多 `agent.max_debug_rounds`（默认 3）轮；达上限后停止重试并要求总结。
+- 切换方式：CLI `/plan` `/execute`（`/phase` 查看当前）；Web 右上角按钮；启动参数 `--phase`。
+
+## 环境配置
+
+- API Key 通过环境变量传入（默认 `DEEPSEEK_API_KEY`），不硬编码、不落盘。
+- 项目环境：conda `gleamlm` 环境（`C:\Users\81502\.conda\envs\gleamlm`）。
+- 依赖：`openai`（Function Calling + 流式）、`fastapi`/`uvicorn`（Web 端，可选）。
+
+## Provider 速查
+
+| provider | base_url | 模型 |
+|---|---|---|
+| deepseek | https://api.deepseek.com | deepseek-chat |
+| kimi | https://api.moonshot.cn/v1 | moonshot-v1-8k |
+| qwen | https://dashscope.aliyuncs.com/compatible-mode/v1 | qwen-plus |
+| openai | https://api.openai.com/v1 | gpt-4o-mini |
+
+## CLI 内置命令
+
+| 命令 | 说明 |
+|---|---|
+| `/quit` | 退出 |
+| `/reset` `/clear` | 清空对话历史 |
+| `/tools` | 查看可用工具 |
+| `/history` | 查看上下文消息数 |
+| `/snapshot [原因]` | 创建快照检查点（备份所有已修改文件） |
+| `/snapshots` | 列出检查点 |
+| `/rollback [id]` | 回滚到指定检查点；无 id 回滚到初始状态 |
+| `/undo <路径>` | 撤销单个文件的修改 |
+| `/memory` | 列出记忆库话题 |
+| `/phase` | 查看当前阶段（plan/execute） |
+| `/plan` | 切换到规划阶段（只读工具） |
+| `/execute` | 切换到执行阶段（全部工具） |
+
+## 工具安全（三层防护）
+
+1. **路径越界保护**：read/grep/list/edit 全部锁定在项目根内，越界抛错。
+2. **命令白名单**：`SafetyPolicy` 只允许只读前缀 + 精确命令，禁止 `rm -rf`、重定向、管道、`&&` 等，默认 10s 超时。
+3. **编辑权限分级**：`edit` 只允许 `permissions.editable_exts` 内类型（.py/.yaml/.md…），受保护目录（checkpoints/data/.git…）禁止修改；**每次修改前自动快照备份**，可一键回滚。
+
+## 记忆沉淀
+
+- `memory_save` 工具：agent 解决有价值的报错/坑后自动沉淀到 `luna_agent/memory/`。
+- `memory_search` 工具：同类问题先检索记忆，不凭空猜测。
+- 记忆话题索引注入 system prompt，agent 解读代码前优先查记忆。
+
+## RAG 知识库（教程检索增强）
+
+- `luna_agent/RAG/` 存放教材 markdown（如《第6章 大语言模型》），`rag_search` 工具检索对应章节辅助讲解。
+- 对齐工业级链路：**结构感知分块（带章节溯源）→ BM25 + bge 向量双路召回 → RRF 融合**。
+- embedding 用 `BAAI/bge-small-zh-v1.5`（本地缓存，CPU 可跑）；首次构建索引落盘 `luna_agent/rag_index/`，源文档变更自动重建。
+- 关停：`config.yaml` 设 `rag.enabled: false` 即隐藏 `rag_search` 工具。
+
+## 教学能力
+
+- **分层讲解**：直觉 → 工程对应 → 代码定位，回答引用真实 `文件:行号`。
+- **逐行读码**：以 `manual/*.py` 训练脚本为教学轨。
+- **训练诊断**：loss spike / 梯度异常 / 过拟合排查路径。
+- **出题测验**：基于项目真实设计决策（如 12 层硬阈值、GQA head 复用）。
+- **代码修改**：edit 工具修改后自动快照，回滚无忧。
+
+## 测试
+
+```bash
+python -m pytest tests/test_teach_core.py tests/test_teach_p01.py tests/test_teach_p2.py tests/test_teach_p3.py tests/test_teach_rag.py -v
+```

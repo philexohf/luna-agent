@@ -1,0 +1,361 @@
+"""GleamLM 教学智能体 — Web 服务（FastAPI + SSE 流式）。
+
+用法:
+  python luna_agent/server.py --port 8000
+  python luna_agent/server.py --provider qwen --model qwen-plus
+
+前端: luna_agent/static/index.html（单页，无构建工具），通过 SSE 接收流式响应。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import uvicorn
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from luna_agent.core.agent import TeachingAgent
+from luna_agent.core.llm import LLMClient, LLMConfig
+
+app = FastAPI(title="GleamLM 教学智能体")
+_agent: TeachingAgent | None = None
+_config_path: str | None = None
+_base_overrides: dict = {}
+
+
+class ChatRequest(BaseModel):
+    message: str
+
+
+class PhaseRequest(BaseModel):
+    phase: str  # plan | execute
+
+
+class StyleRequest(BaseModel):
+    style: str  # warm | strict | blunt | aurora | spring
+
+
+class RagRequest(BaseModel):
+    enabled: bool
+
+
+class ToolsRequest(BaseModel):
+    enabled: bool
+
+
+class KeyRequest(BaseModel):
+    api_key: str
+
+
+class ProjectRequest(BaseModel):
+    path: str
+
+
+def get_agent() -> TeachingAgent:
+    if _agent is None:
+        raise RuntimeError("agent 未初始化")
+    return _agent
+
+
+def _key_file() -> Path:
+    root = Path(__file__).resolve().parent
+    return root / "api_key.json"
+
+
+def load_saved_api_key() -> str:
+    """读取用户通过界面保存的 API Key（优先于环境变量）。"""
+    try:
+        path = _key_file()
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return str(data.get("api_key", "")).strip()
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def save_api_key(api_key: str) -> None:
+    path = _key_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"api_key": api_key}, ensure_ascii=False), encoding="utf-8")
+
+
+def init_agent(args: argparse.Namespace) -> None:
+    global _agent, _config_path, _base_overrides
+    from luna_agent.core.config import load_config
+
+    _config_path = args.config or str(Path(__file__).resolve().parent / "config.yaml")
+    _base_overrides = {}
+    if args.provider:
+        _base_overrides["llm"] = {"provider": args.provider}
+    if args.base_url:
+        _base_overrides.setdefault("llm", {})["base_url"] = args.base_url
+    if args.model:
+        _base_overrides.setdefault("llm", {})["model"] = args.model
+    if args.api_key_env:
+        _base_overrides.setdefault("llm", {})["api_key_env"] = args.api_key_env
+
+    _agent = _build_agent(
+        project_root=args.project_root,
+        phase=args.phase or "plan",
+        style=None,
+        api_key=None,
+    )
+
+
+def _build_agent(
+    project_root: str | None,
+    phase: str,
+    style: str | None,
+    api_key: str | None,
+) -> TeachingAgent:
+    """构建/重建 TeachingAgent。project_root/style/api_key 可覆盖旧值。
+
+    Web 入口默认开启工具调用（read/grep/memory_search 等检索能力），
+    仅默认关闭 RAG（避免页面加载即触发 embedding 模型加载），均由用户在界面手动开关。
+    """
+    from luna_agent.core.config import load_config
+
+    cfg = load_config(_config_path, overrides=_base_overrides or None)
+    key = api_key or load_saved_api_key()
+    llm_cfg = LLMConfig(
+        provider=cfg.get("llm").provider,
+        base_url=cfg.get("llm").base_url,
+        model=cfg.get("llm").model,
+        api_key=key or None,
+        api_key_env=cfg.get("llm").api_key_env,
+        temperature=cfg.get("llm").temperature,
+        max_tokens=cfg.get("llm").max_tokens,
+    )
+    return TeachingAgent(
+        llm=LLMClient(llm_cfg),
+        project_root=project_root,
+        config_path=_config_path,
+        interactive_confirm=False,
+        phase=phase,
+        style=style or "warm",
+        tools_enabled=True,
+        rag_enabled=False,
+    )
+
+
+def sse_pack(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@app.get("/")
+def index() -> FileResponse:
+    static = Path(__file__).resolve().parent / "static" / "index.html"
+    return FileResponse(static, headers={"Cache-Control": "no-store"})
+
+
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+app.mount(
+    "/static",
+    StaticFiles(directory=_STATIC_DIR),
+    name="static",
+)
+
+_IMAGES_DIR = Path(__file__).resolve().parent / "images"
+if _IMAGES_DIR.is_dir():
+    app.mount("/images", StaticFiles(directory=_IMAGES_DIR), name="images")
+
+
+@app.middleware("http")
+async def no_cache_static(request, call_next):
+    """静态资源（页面/JS/CSS/头像）一律 no-store，避免浏览器缓存旧文件。"""
+    response = await call_next(request)
+    if request.url.path.startswith(("/images/", "/static/")):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/api/info")
+def info() -> dict:
+    agent = get_agent()
+    return {
+        "project_root": agent.project_root,
+        "model": agent.llm.config.effective_model(),
+        "has_api_key": bool(agent.llm.config.effective_api_key()),
+        "tools": list(agent.tool_map.keys()),
+        "phase": agent.phase,
+        "style": agent.style,
+        "state": agent.state,
+        "tools_enabled": agent.tools_enabled,
+        "rag_enabled": agent.rag_enabled,
+        "active_tools": [t.name for t in agent.tools],
+    }
+
+
+@app.get("/api/state")
+def state_history() -> dict:
+    """可观测：返回任务状态机流转历史。"""
+    agent = get_agent()
+    return {
+        "current": agent.state,
+        "history": [
+            {"from": f.value, "to": t.value, "reason": r}
+            for f, t, r in agent.state_machine.history
+        ],
+    }
+
+
+@app.post("/api/phase")
+def set_phase(req: PhaseRequest) -> dict:
+    agent = get_agent()
+    try:
+        agent.set_phase(req.phase)
+    except ValueError as e:
+        return {"ok": False, "error": str(e), "phase": agent.phase}
+    return {
+        "ok": True,
+        "phase": agent.phase,
+        "state": agent.state,
+        "active_tools": [t.name for t in agent.tools],
+    }
+
+
+@app.post("/api/style")
+def set_style(req: StyleRequest) -> dict:
+    agent = get_agent()
+    try:
+        agent.set_style(req.style)
+    except ValueError as e:
+        return {"ok": False, "error": str(e), "style": agent.style}
+    return {
+        "ok": True,
+        "style": agent.style,
+    }
+
+
+@app.post("/api/reset")
+def reset_conversation() -> dict:
+    """清空对话历史（保留人格/阶段/记忆库）。用于失败污染或重新开始。"""
+    agent = get_agent()
+    agent.reset()
+    return {"ok": True, "phase": agent.phase, "style": agent.style}
+
+
+@app.post("/api/project")
+def set_project(req: ProjectRequest) -> dict:
+    """切换教学项目：重建 agent（保留人格/阶段/API Key），对话与 RAG 索引重置。"""
+    global _agent
+    path = (req.path or "").strip().strip('"').strip("'")
+    if not path:
+        return {"ok": False, "error": "项目路径不能为空"}
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    if not p.is_dir():
+        return {"ok": False, "error": f"路径不存在或不是目录: {p}"}
+    old = get_agent()
+    try:
+        new_agent = _build_agent(
+            project_root=str(p.resolve()),
+            phase=old.phase,
+            style=old.style,
+            api_key=old.llm.config.effective_api_key() or None,
+        )
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"项目加载失败: {e}"}
+    _agent = new_agent
+    return {
+        "ok": True,
+        "project_root": new_agent.project_root,
+        "phase": new_agent.phase,
+        "style": new_agent.style,
+        "tools_enabled": new_agent.tools_enabled,
+        "rag_enabled": new_agent.rag_enabled,
+        "active_tools": [t.name for t in new_agent.tools],
+    }
+
+
+@app.post("/api/key")
+def set_api_key(req: KeyRequest) -> dict:
+    """设置 LLM API Key：写入当前客户端并持久化到本地，重启仍生效。"""
+    agent = get_agent()
+    try:
+        agent.llm.set_api_key(req.api_key)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    save_api_key(req.api_key.strip())
+    return {"ok": True, "has_api_key": True, "model": agent.llm.config.effective_model()}
+
+
+@app.post("/api/rag")
+def set_rag(req: RagRequest) -> dict:
+    """运行时开关 RAG 检索：关闭后 rag_search 工具隐藏、prompt 去掉 RAG 引导。"""
+    agent = get_agent()
+    if agent.enable_rag(req.enabled):
+        return {
+            "ok": True,
+            "rag_enabled": agent.rag_enabled,
+            "active_tools": [t.name for t in agent.tools],
+        }
+    return {"ok": False, "error": "RAG 知识库在配置层已禁用，无法开启", "rag_enabled": False}
+
+
+@app.post("/api/tools")
+def set_tools(req: ToolsRequest) -> dict:
+    """运行时开关工具调用：关闭后 LLM 以纯文本回答，不调用任何工具。"""
+    agent = get_agent()
+    agent.enable_tools(req.enabled)
+    return {
+        "ok": True,
+        "tools_enabled": agent.tools_enabled,
+        "active_tools": [t.name for t in agent.tools],
+    }
+
+
+@app.post("/api/chat")
+def chat(req: ChatRequest) -> StreamingResponse:
+    agent = get_agent()
+
+    def event_stream():
+        try:
+            for kind, payload in agent.stream(req.message):
+                if kind == "text":
+                    yield sse_pack("text", {"content": payload})
+                elif kind == "tool":
+                    yield sse_pack("tool", {"info": payload})
+                elif kind == "error":
+                    yield sse_pack("error", {"message": payload})
+        except Exception as e:  # noqa: BLE001
+            yield sse_pack("error", {"message": str(e)})
+        yield sse_pack("done", {})
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="GleamLM 教学智能体 Web")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--provider", default=None)
+    parser.add_argument("--base-url", default=None)
+    parser.add_argument("--model", default=None)
+    parser.add_argument("--api-key-env", default=None)
+    parser.add_argument("--config", default=None)
+    parser.add_argument("--phase", default=None, choices=["plan", "execute"])
+    parser.add_argument("--project-root", default=None)
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    init_agent(args)
+    print(f"GleamLM 教学智能体 Web 服务: http://{args.host}:{args.port}")
+    print(f"  模型: {_agent.llm.config.effective_model()}（{args.provider}）")
+    uvicorn.run(app, host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()

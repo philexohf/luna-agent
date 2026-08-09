@@ -1,0 +1,133 @@
+"""会话记忆 — 长记忆沉淀高频报错 / 新手坑 / 优化案例。
+
+轻量化实现:
+  - memory/ 目录下每个条目一个 markdown 文件，文件名 = 话题关键词（如 dpo-rejected.md）
+  - save() 追加 / 新建条目
+  - search() 按文件名关键词 + 内容匹配，返回最相关的 max_hits 条
+  - 注入到 system prompt 的「记忆索引」，agent 解读代码前先查记忆，不凭空编造
+
+设计取舍：不做向量库。条目量小（几十到几百），关键词匹配足够；
+向量库是未来条目量上去后的升级路径。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class MemoryHit:
+    topic: str
+    content: str
+    score: int = 0
+
+
+class MemoryStore:
+    def __init__(
+        self,
+        project_root: str,
+        memory_dir: str = "luna_agent/memory",
+        max_hits: int = 3,
+        namespace: str = "",
+    ):
+        self.root = os.path.abspath(project_root)
+        self.memory_dir = memory_dir
+        self.max_hits = max_hits
+        self.namespace = namespace
+        self._set_base()
+
+    def _set_base(self) -> None:
+        """按当前 namespace 计算存储目录；空 namespace 保持原路径（兼容旧数据）。"""
+        self.base = os.path.join(self.root, self.memory_dir, self.namespace) if self.namespace else os.path.join(self.root, self.memory_dir)
+        os.makedirs(self.base, exist_ok=True)
+
+    def set_namespace(self, namespace: str) -> None:
+        """切换记忆库命名空间（用于四人格各自独立的长期记忆）。"""
+        self.namespace = namespace
+        self._set_base()
+
+    # ---------- 条目管理 ----------
+
+    def _topic_path(self, topic: str) -> str:
+        safe = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", topic.strip()).strip("-").lower()
+        if not safe:
+            safe = "misc"
+        return os.path.join(self.base, f"{safe}.md")
+
+    def save(self, topic: str, content: str, append: bool = True) -> str:
+        """保存记忆条目。append=True 时在已有文件末尾追加（用于迭代沉淀）。"""
+        path = self._topic_path(topic)
+        os.makedirs(self.base, exist_ok=True)
+        header = f"# {topic}\n"
+        block = f"\n## {__import__('time').strftime('%Y-%m-%d %H:%M')}\n{content.strip()}\n"
+        if not os.path.isfile(path):
+            body = header + block
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(body)
+        elif append:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(block)
+        else:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(header + block)
+        return path
+
+    def topics(self) -> list[str]:
+        return [os.path.splitext(f)[0] for f in os.listdir(self.base) if f.endswith(".md")]
+
+    def delete(self, topic: str) -> bool:
+        path = self._topic_path(topic)
+        if os.path.isfile(path):
+            os.remove(path)
+            return True
+        return False
+
+    # ---------- 检索 ----------
+
+    def _score_topic(self, topic: str, query: str) -> int:
+        """话题名匹配打分：查询词出现在话题名中得高分。"""
+        q_tokens = {w for w in re.findall(r"[\w\u4e00-\u9fff]+", query.lower()) if len(w) >= 2}
+        t_tokens = set(re.findall(r"[\w\u4e00-\u9fff]+", topic.lower()))
+        if not q_tokens:
+            return 0
+        overlap = len(q_tokens & t_tokens)
+        full = 1 if query.lower() in topic.lower() else 0
+        return overlap * 2 + full * 5
+
+    def search(self, query: str) -> list[MemoryHit]:
+        """按话题名关键词 + 内容匹配检索，返回按得分降序的条目。"""
+        hits: list[MemoryHit] = []
+        for fname in sorted(os.listdir(self.base)):
+            if not fname.endswith(".md"):
+                continue
+            topic = os.path.splitext(fname)[0]
+            path = os.path.join(self.base, fname)
+            with open(path, encoding="utf-8", errors="replace") as f:
+                content = f.read()
+            score = self._score_topic(topic, query)
+            # 内容关键词加分（轻度）
+            for kw in re.findall(r"[\w\u4e00-\u9fff]{2,}", query.lower()):
+                if kw in content.lower():
+                    score += 1
+            if score > 0:
+                hits.append(MemoryHit(topic=topic, content=content, score=score))
+        hits.sort(key=lambda h: h.score, reverse=True)
+        return hits[: self.max_hits]
+
+    def search_text(self, query: str) -> list[MemoryHit]:
+        """把命中的条目内容截断为可注入的摘要。"""
+        hits = self.search(query)
+        for h in hits:
+            if len(h.content) > 1500:
+                h.content = h.content[:1500] + "\n...(截断)"
+        return hits
+
+    def as_index(self) -> str:
+        """话题索引，注入 system prompt 让 agent 知道有哪些记忆。"""
+        topics = self.topics()
+        if not topics:
+            return "（暂无沉淀记忆）"
+        return "\n".join(f"- {t}" for t in topics)

@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GleamLM 教学智能体</title>
+<link rel="stylesheet" href="/static/hljs-github-dark.min.css">
+<script src="/static/marked.min.js"></script>
+<script src="/static/hljs.min.js"></script>
+<style>
+  :root { --bg:#0f1117; --panel:#171a23; --border:#262b3a; --text:#e6e9f0; --dim:#8b93a7; --accent:#5b8cff; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--text); font-family:"Segoe UI", "Microsoft YaHei", sans-serif; height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 20px; background:var(--panel); border-bottom:1px solid var(--border); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:18px; font-weight:800; letter-spacing:.5px;
+    background:linear-gradient(90deg,#8fb3ff,#5b8cff,#b48cff,#8fb3ff);
+    background-size:200% auto;
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+    animation:shine 3.5s linear infinite; }
+  @keyframes shine { to { background-position:200% center; } }
+  header h1::after { content:"✦"; margin-left:8px; font-size:12px; color:#b48cff; animation:pulse 2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity:.3; } }
+  #meta { color:var(--dim); font-size:12px; }
+  .brand { display:flex; align-items:center; gap:8px; }
+  .brand img { width:26px; height:26px; border-radius:50%; object-fit:cover; }
+  .spacer { flex:1; }
+  #phaseBadge { font-size:12px; font-family:Consolas, monospace; font-weight:bold; }
+  #phaseBadge.phase-planning { color:#ffb454; }
+  #phaseBadge.phase-executing { color:#2ecc71; }
+  .tag { color:var(--dim); font-size:12px; background:#20242f; border:1px solid var(--border); padding:3px 10px; border-radius:10px; }
+  .tag b { color:var(--text); font-weight:600; }
+  #meta { display:inline-flex; gap:6px; align-items:center; }
+  .meta-item { display:inline-flex; align-items:center; gap:6px; color:var(--dim); font-size:12px; background:#20242f; border:1px solid var(--border); padding:4px 10px; border-radius:10px; }
+  .meta-item .dot { width:7px; height:7px; border-radius:50%; flex:none; }
+  .meta-item .k { font-size:11px; color:var(--dim); }
+  .meta-item b { color:var(--text); font-weight:600; font-family:Consolas, monospace; }
+  .meta-item .dot.project { background:#8fb3ff; }
+  .meta-item .dot.model { background:#c06a9f; }
+  .meta-item .dot.model.key-ok { background:#2ecc71; box-shadow:0 0 6px rgba(46,204,113,.6); }
+  .meta-item.clickable { cursor:pointer; transition:border-color .2s, box-shadow .2s; }
+  .meta-item.clickable:hover { border-color:var(--accent); box-shadow:0 0 8px rgba(91,140,255,.25); }
+  .meta-item.clickable#modelBadge { border-color:rgba(192,106,159,.65); }
+  .meta-item.clickable#modelBadge:hover { border-color:var(--accent); }
+  .meta-item.clickable#modelBadge.key-ok { border-color:rgba(46,204,113,.65); }
+  .meta-item.clickable#modelBadge.key-ok:hover { border-color:var(--accent); }
+  .meta-item.clickable#projectBadge { border-color:rgba(143,179,255,.65); }
+  .meta-item.clickable#projectBadge:hover { border-color:var(--accent); }
+  #chat { flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:14px;
+    background:linear-gradient(rgba(15,17,23,.82), rgba(15,17,23,.82)), url("/images/back.png") center / cover fixed no-repeat; }
+  .msg { max-width:78%; padding:10px 14px; border-radius:10px; line-height:1.7; word-break:break-word; }
+  .row { display:flex; gap:10px; align-items:flex-start; }
+  .row.user { flex-direction:row-reverse; }
+  .row .msg { max-width:80%; }
+  .bot-anchor { display:none; }
+  .bot-bubble { gap:10px; }
+  .bot-bubble + .bot-bubble { margin-top:-8px; }
+  .bot-bubble .msg { max-width:100%; }
+  .bot-bubble .msg:first-child { border-top-left-radius:4px; }
+  .bot-bubble .msg:last-child { border-bottom-left-radius:4px; }
+  .row.tool { align-items:center; }
+  .msg pre { background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; margin:8px 0; font-family:Consolas, monospace; font-size:13px; }
+  .msg table { border-collapse:collapse; margin:8px 0; }
+  .msg th, .msg td { border:1px solid var(--border); padding:4px 10px; }
+  .msg th { background:#232838; }
+  .msg ul, .msg ol { padding-left:22px; margin:6px 0; }
+  .msg h1, .msg h2, .msg h3, .msg h4 { margin:12px 0 6px; }
+  .msg.user { align-self:flex-end; background:rgba(91,140,255,.14); color:var(--text); white-space:pre-wrap; border:1px solid rgba(91,140,255,.28); border-radius:18px 18px 6px 18px; }
+  .bot { align-self:flex-start; background:var(--panel); border:1px solid var(--border); }
+  .bot.style-warm { border-color:#d6dce5; background:rgba(214,220,229,.10); }
+  .bot.style-strict { border-color:#8fb3ff; background:rgba(143,179,255,.10); }
+  .bot.style-blunt { border-color:#c06a9f; background:rgba(192,106,159,.10); }
+  .bot.style-aurora { border-color:#f2c879; background:rgba(242,200,121,.10); }
+  .bot.style-spring { border-color:#7ddb8a; background:rgba(125,219,138,.10); }
+  .bot.phase-planning { border-left:3px solid #ffb454; }
+  .bot.phase-executing { border-left:3px solid #2ecc71; }
+  .tool { align-self:flex-start; background:#20242f; border:1px dashed #3a4157; color:#a5adc2; font-size:12px; font-family:Consolas, monospace; padding:6px 12px; border-radius:8px; }
+  .avatar { width:60px; height:60px; border-radius:50%; flex:none; object-fit:cover; margin-top:2px; box-shadow:0 0 0 3px var(--border); }
+  .avatar.style-warm { box-shadow:0 0 0 3px #d6dce5, 0 0 14px rgba(214,220,229,.45); }
+  .avatar.style-strict { box-shadow:0 0 0 3px #8fb3ff, 0 0 14px rgba(143,179,255,.45); }
+  .avatar.style-blunt { box-shadow:0 0 0 3px #c06a9f, 0 0 14px rgba(192,106,159,.45); }
+  .avatar.style-aurora { box-shadow:0 0 0 3px #f2c879, 0 0 14px rgba(242,200,121,.45); }
+  .avatar.style-spring { box-shadow:0 0 0 3px #7ddb8a, 0 0 14px rgba(125,219,138,.45); }
+  .cursor::after { content:"▍"; animation:blink 1s infinite; }
+  @keyframes blink { 50% { opacity:0; } }
+  #inputbar { padding:14px 20px; background:var(--panel); border-top:1px solid var(--border); display:flex; gap:10px; }
+  #input { flex:1; background:var(--bg); border:1px solid var(--border); color:var(--text); padding:10px 14px; border-radius:8px; font-size:14px; outline:none; transition:border-color .3s, box-shadow .3s; }
+  body[data-phase="plan"] #input:focus { border-color:#ffb454; box-shadow:0 0 0 3px rgba(255,180,84,.15); }
+  body[data-phase="execute"] #input:focus { border-color:#2ecc71; box-shadow:0 0 0 3px rgba(46,204,113,.15); }
+  #send { color:#fff; border:none; padding:0 24px; border-radius:8px; cursor:pointer; font-size:14px; font-weight:700; transition:filter .2s, transform .1s, box-shadow .2s; text-shadow:0 1px 2px rgba(0,0,0,.25); }
+  body[data-phase="plan"] #send { background:linear-gradient(135deg,#ff9f43,#ffb454); box-shadow:0 2px 8px rgba(255,180,84,.35); }
+  body[data-phase="plan"] #send:hover:not(:disabled) { filter:brightness(1.12); box-shadow:0 3px 14px rgba(255,180,84,.5); }
+  body[data-phase="execute"] #send { background:linear-gradient(135deg,#27ae60,#2ecc71); box-shadow:0 2px 8px rgba(46,204,113,.35); }
+  body[data-phase="execute"] #send:hover:not(:disabled) { filter:brightness(1.12); box-shadow:0 3px 14px rgba(46,204,113,.5); }
+  #send:active:not(:disabled) { transform:translateY(1px); }
+  #send:disabled { opacity:.5; cursor:not-allowed; filter:grayscale(.4); box-shadow:none; }
+  #phaseBtn.switch { position:relative; display:flex; gap:0; align-items:center; background:var(--panel); border:1px solid var(--border); border-radius:20px; padding:3px; cursor:pointer; font-size:12px; overflow:hidden; }
+  #phaseBtn.switch .opt { position:relative; z-index:2; padding:5px 14px; border-radius:16px; color:var(--dim); transition:color .25s; user-select:none; }
+  #phaseBtn.switch .opt.active { color:#fff; }
+  #phaseBtn.switch .thumb { position:absolute; z-index:1; top:3px; bottom:3px; width:50%; border-radius:16px; background:var(--accent); transition:transform .3s cubic-bezier(.4,0,.2,1), background .3s; }
+  #phaseBtn.switch[data-on="plan"] .thumb { transform:translateX(0); background:linear-gradient(90deg,#ff9f43,#ffb454); box-shadow:0 0 12px rgba(255,180,84,.5); }
+  #phaseBtn.switch[data-on="execute"] .thumb { transform:translateX(100%); background:linear-gradient(90deg,#2ecc71,#27ae60); box-shadow:0 0 12px rgba(46,204,113,.5); }
+  #stateBtn { background:var(--panel); color:var(--dim); border:1px solid var(--border); padding:6px 12px; border-radius:8px; cursor:pointer; font-size:12px; }
+  #toolToggle { background:var(--panel); color:var(--dim); border:1px solid var(--border); padding:6px 12px; border-radius:8px; cursor:pointer; font-size:12px; }
+  #toolToggle.on { color:var(--accent); border-color:var(--accent); box-shadow:0 0 8px rgba(91,140,255,.28); }
+  #stateBtn.on { color:var(--accent); border-color:var(--accent); box-shadow:0 0 8px rgba(91,140,255,.28); }
+  .rag-switch { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:14px; cursor:pointer; background:var(--panel); border:1px solid var(--border); transition:border-color .3s, box-shadow .3s; }
+  .rag-switch:hover { border-color:#d9a45c; }
+  .rag-label { font-size:11px; font-weight:600; letter-spacing:.5px; color:var(--dim); transition:color .3s; }
+  .rag-switch.on .rag-label { color:#f0c674; }
+  .rag-switch.on { border-color:rgba(217,164,92,.55); box-shadow:0 0 10px rgba(217,164,92,.28); }
+  .rag-track { position:relative; width:28px; height:16px; border-radius:10px; background:#2a2f3d; transition:background .3s; flex:none; }
+  .rag-switch.on .rag-track { background:linear-gradient(90deg,#b8863b,#e0a94e); }
+  .rag-knob { position:absolute; top:2px; left:2px; width:12px; height:12px; border-radius:50%; background:#cbd2e0; transition:transform .3s cubic-bezier(.4,0,.2,1), background .3s; box-shadow:0 1px 3px rgba(0,0,0,.5); }
+  .rag-switch.on .rag-knob { transform:translateX(12px); background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.4); }
+  #styleSel { background:var(--panel); color:var(--text); border:1px solid var(--border); padding:6px 10px; border-radius:8px; font-size:12px; cursor:pointer; outline:none; }
+  #statePanel { background:#10131b; border-bottom:1px solid var(--border); padding:10px 20px; font-family:Consolas, monospace; font-size:12px; color:var(--dim); max-height:180px; overflow-y:auto; }
+  #statePanel b { color:var(--text); }
+  #toolPanel { background:#10131b; border-bottom:1px solid var(--border); padding:10px 20px; font-family:Consolas, monospace; font-size:12px; color:var(--dim); max-height:200px; overflow-y:auto; }
+  #toolPanel .tl { display:flex; gap:8px; margin:3px 0; }
+  #toolPanel .tname { color:#5b8cff; font-weight:bold; }
+  #toolPanel .targs { color:#a5adc2; word-break:break-all; }
+  code { background:#232838; padding:1px 5px; border-radius:4px; font-family:Consolas, monospace; font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GleamLM 露娜智能体</h1>
+  <select id="styleSel" title="切换导师人格">
+    <option value="warm">露娜【温和引导】</option>
+    <option value="strict">阿尔忒弥斯【严谨严肃】</option>
+    <option value="blunt">伊什塔尔【犀利鞭策】</option>
+    <option value="aurora">欧若拉【破晓启明】</option>
+    <option value="spring">奥斯特拉【春天生机】</option>
+  </select>
+  <span id="phaseBadge" class="phase-planning">● 规划 · 只读</span>
+  <span class="spacer"></span>
+  <span class="tag" id="meta">加载中…</span>
+  <button id="phaseBtn" class="switch" title="切换规划/执行阶段">
+    <span class="opt" data-phase="plan">规划</span>
+    <span class="opt" data-phase="execute">执行</span>
+    <span class="thumb"></span>
+  </button>
+  <button id="ragToggle" class="rag-switch" title="开关 RAG 知识库检索" aria-pressed="false">
+    <span class="rag-label">RAG</span>
+    <span class="rag-track"><span class="rag-knob"></span></span>
+  </button>
+  <button id="toolToggle" title="开关工具调用（开启后 AI 可读代码/检索记忆/RAG）">工具调用</button>
+  <button id="stateBtn" title="查看任务状态流转">状态机</button>
+</header>
+<div id="statePanel" hidden></div>
+<div id="toolPanel"></div>
+<div id="chat"></div>
+<div id="inputbar">
+  <input id="input" placeholder="问我关于 GleamLM 开源项目的任何问题，带你深入理解和学习该项目；改代码请先切换到【执行】" autocomplete="off">
+  <button id="send">发送</button>
+</div>
+<script>
+  const chat = document.getElementById("chat");
+  const input = document.getElementById("input");
+  const send = document.getElementById("send");
+  const meta = document.getElementById("meta");
+  const phaseBtn = document.getElementById("phaseBtn");
+  const phaseBadge = document.getElementById("phaseBadge");
+  const stateBtn = document.getElementById("stateBtn");
+  const statePanel = document.getElementById("statePanel");
+  const toolPanel = document.getElementById("toolPanel");
+  const toolToggle = document.getElementById("toolToggle");
+  const ragToggle = document.getElementById("ragToggle");
+  const styleSel = document.getElementById("styleSel");
+  let busy = false;
+  let phase = "plan";
+
+  const personaAvatars = {
+    warm: "/images/Luna.png?v=2",
+    strict: "/images/Artemis.png?v=2",
+    blunt: "/images/Ishtar.png?v=2",
+    aurora: "/images/Aurora.png?v=2",
+    spring: "/images/Ostara.png?v=2",
+  };
+  let currentAvatar = personaAvatars.warm;
+  let currentStyle = "warm";
+
+  function applyAvatar() {
+    chat.querySelectorAll(".row:not(.user) .avatar").forEach(av => {
+      av.src = currentAvatar;
+      av.alt = styleSel.selectedOptions[0] ? styleSel.selectedOptions[0].textContent : "Luna";
+      av.className = "avatar style-" + currentStyle;
+    });
+    chat.querySelectorAll(".row:not(.user) .msg.bot").forEach(msg => {
+      msg.classList.remove("style-warm", "style-strict", "style-blunt", "style-aurora", "style-spring");
+      msg.classList.add("style-" + currentStyle);
+    });
+  }
+
+  function renderPhase() {
+    const on = phase === "execute" ? "execute" : "plan";
+    phaseBadge.className = on === "execute" ? "phase-executing" : "phase-planning";
+    phaseBadge.textContent = on === "execute" ? "● 执行 · 可操作" : "● 规划 · 只读";
+    phaseBtn.dataset.on = on;
+    phaseBtn.querySelectorAll(".opt").forEach(o => o.classList.toggle("active", o.dataset.phase === on));
+    document.body.dataset.phase = on;
+  }
+
+  function renderStatePanel() {
+    fetch("/api/state").then(r => r.json()).then(d => {
+      const rows = (d.history || []).map(h =>
+        `<div>${h.from} → <b>${h.to}</b>${h.reason ? "  ·  " + h.reason : ""}</div>`);
+      const cur = `<div>当前: <b>${d.current}</b></div>`;
+      statePanel.innerHTML = cur + "<hr>" + (rows.join("") || "<div>（暂无流转）</div>");
+    }).catch(() => statePanel.textContent = "无法获取状态");
+  }
+
+  function addToolLog(info) {
+    const div = document.createElement("div");
+    div.className = "tl";
+    div.textContent = "🔧 " + info;
+    toolPanel.appendChild(div);
+    toolPanel.scrollTop = toolPanel.scrollHeight;
+  }
+
+  stateBtn.onclick = () => {
+    const show = statePanel.hidden;
+    statePanel.hidden = !show;
+    stateBtn.classList.toggle("on", show);
+    if (show) renderStatePanel();
+  };
+  toolToggle.onclick = async () => {
+    const next = !toolToggle.classList.contains("on");
+    const r = await fetch("/api/tools", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: next }),
+    });
+    const d = await r.json();
+    if (!d.ok) {
+      addToolLog("⚠️ " + (d.error || "工具开关失败"));
+      return;
+    }
+    renderToolToggle(d.tools_enabled);
+    if (!d.tools_enabled) toolPanel.hidden = true;
+    addToolLog(d.tools_enabled ? "工具调用已开启：AI 可读代码、检索记忆与 RAG" : "工具调用已关闭：AI 将直接回答，不调用工具");
+  };
+  ragToggle.onclick = async () => {
+    const next = !ragToggle.classList.contains("on");
+    const r = await fetch("/api/rag", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: next }),
+    });
+    const d = await r.json();
+    if (!d.ok) {
+      addToolLog("⚠️ " + (d.error || "RAG 开关失败"));
+      return;
+    }
+    renderRagToggle(d.rag_enabled);
+    addToolLog(d.rag_enabled ? "RAG 已开启：概念类问题将先检索教程" : "RAG 已关闭：不再加载/检索教程知识库");
+  };
+
+  function renderRagToggle(enabled) {
+    ragToggle.classList.toggle("on", enabled);
+    ragToggle.classList.toggle("off", !enabled);
+    ragToggle.setAttribute("aria-pressed", enabled ? "true" : "false");
+  }
+
+  function renderToolToggle(enabled) {
+    toolToggle.classList.toggle("on", enabled);
+    toolToggle.setAttribute("aria-pressed", enabled ? "true" : "false");
+  }
+
+  fetch("/api/info").then(r => r.json()).then(d => {
+    meta.innerHTML =
+      `<span class="meta-item clickable" id="projectBadge" title="点击切换项目"><span class="dot project"></span><span class="k">项目</span><b title="${d.project_root}">${d.project_root.split("\\").pop()}</b></span>` +
+      `<span class="meta-item clickable${d.has_api_key ? " key-ok" : ""}" id="modelBadge" title="点击设置 API Key"><span class="dot model ${d.has_api_key ? "key-ok" : ""}"></span><span class="k">模型</span><b>${d.model}</b></span>`;
+    phase = d.phase || "plan";
+    styleSel.value = d.style || "warm";
+    currentStyle = d.style || "warm";
+    currentAvatar = personaAvatars[d.style] || personaAvatars.warm;
+    renderPhase();
+    renderRagToggle(!!d.rag_enabled);
+    renderToolToggle(!!d.tools_enabled);
+    applyAvatar();
+  }).catch(() => meta.innerHTML = "无法连接服务");
+
+  document.getElementById("meta").addEventListener("click", (e) => {
+    const badge = e.target.closest("#modelBadge");
+    if (badge) {
+      const input = window.prompt("输入 DeepSeek API Key（持久化保存，重启仍生效）:", "");
+      if (!input) return;
+      fetch("/api/key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: input.trim() }),
+      }).then(r => r.json()).then(d => {
+        if (!d.ok) { alert("设置失败：" + (d.error || "未知错误")); return; }
+        badge.classList.add("key-ok");
+        badge.querySelector(".dot.model").classList.add("key-ok");
+        badge.querySelector("b").textContent = d.model;
+        addToolLog("API Key 已更新");
+      }).catch(() => alert("无法连接服务"));
+      return;
+    }
+    if (e.target.closest("#projectBadge")) {
+      const current = "";
+      const input = window.prompt("输入要教学的项目目录路径（绝对路径，对话与 RAG 将重置）:", current);
+      if (!input) return;
+      fetch("/api/project", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: input.trim() }),
+      }).then(r => r.json()).then(d => {
+        if (!d.ok) { alert("切换失败：" + (d.error || "未知错误")); return; }
+        chat.innerHTML = "";
+        toolPanel.innerHTML = "";
+        addSystemBubble(`已切换到项目：**${d.project_root}**，对话已重置，开始提问吧~`);
+        fetch("/api/info").then(r => r.json()).then(i => {
+          phase = i.phase || "plan";
+          currentStyle = i.style || "warm";
+          currentAvatar = personaAvatars[i.style] || personaAvatars.warm;
+          renderPhase();
+          renderRagToggle(!!i.rag_enabled);
+          renderToolToggle(!!i.tools_enabled);
+          applyAvatar();
+        });
+      }).catch(() => alert("无法连接服务"));
+      return;
+    }
+  });
+
+  styleSel.addEventListener("change", () => {
+    const next = styleSel.value;
+    fetch("/api/style", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ style: next }),
+    }).then(r => r.json()).then(d => {
+      if (!d.ok) { styleSel.value = "warm"; return; }
+      currentStyle = d.style || "warm";
+      currentAvatar = personaAvatars[d.style] || personaAvatars.warm;
+      applyAvatar();
+      chat.innerHTML = "";
+      toolPanel.innerHTML = "";
+      const name = styleSel.selectedOptions[0].textContent || "";
+      addSystemBubble(`已切换导师：**${name}**，对话已重置，重新打个招呼吧~`);
+    });
+  });
+
+  phaseBtn.onclick = async () => {
+    const next = phase === "plan" ? "execute" : "plan";
+    const r = await fetch("/api/phase", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phase: next }),
+    });
+    const d = await r.json();
+    if (d.ok) { phase = d.phase; renderPhase(); }
+  };
+
+  function addMsg(text, cls) {
+    const row = document.createElement("div");
+    row.className = "row";
+    if (cls === "user") {
+      row.classList.add("user");
+      const av = document.createElement("img");
+      av.className = "avatar";
+      av.src = "/images/user3.png?v=2";
+      av.alt = "Moon";
+      row.appendChild(av);
+    } else {
+      const av = document.createElement("img");
+      av.className = "avatar style-" + currentStyle;
+      av.src = currentAvatar;
+      av.alt = "Luna";
+      row.appendChild(av);
+      if (cls === "tool") row.classList.add("tool");
+    }
+    if (cls === "bot") {
+      const anchor = document.createElement("div");
+      anchor.className = "bot-anchor";
+      chat.appendChild(anchor);
+      return anchor;
+    }
+    const el = document.createElement("div");
+    el.className = "msg " + cls + (cls === "bot" ? " phase-" + phase : "") + (cls === "bot" ? " style-" + currentStyle : "");
+    el.textContent = text;
+    row.appendChild(el);
+    chat.appendChild(row);
+    chat.scrollTop = chat.scrollHeight;
+    return el;
+  }
+
+  function addSystemBubble(text) {
+    const row = document.createElement("div");
+    row.className = "row bot-bubble";
+    const av = document.createElement("img");
+    av.className = "avatar style-" + currentStyle;
+    av.src = currentAvatar;
+    av.alt = "Luna";
+    row.appendChild(av);
+    const b = document.createElement("div");
+    b.className = "msg bot phase-" + phase + " style-" + currentStyle;
+    b.innerHTML = renderMarkdown(text);
+    row.appendChild(b);
+    chat.appendChild(row);
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  function splitParagraphs(md) {
+    const lines = md.split("\n");
+    const parts = [];
+    let buf = "";
+    let inCode = false;
+    for (const ln of lines) {
+      if (/^\s*```/.test(ln)) inCode = !inCode;
+      if (!inCode && /^\s*-{3,}\s*$/.test(ln) && buf.trim() !== "") {
+        parts.push(buf);
+        buf = "";
+      } else {
+        buf += (buf ? "\n" : "") + ln;
+      }
+    }
+    if (parts.length === 0) return { closed: [], current: buf };
+    return { closed: parts, current: buf };
+  }
+
+  function renderBubbles(anchor, mdBuf, streaming) {
+    const { closed, current } = splitParagraphs(mdBuf);
+    const parts = closed.concat(current ? [current] : []);
+    while (anchor.previousSibling && anchor.previousSibling.classList && anchor.previousSibling.classList.contains("bot-bubble")) {
+      anchor.previousSibling.remove();
+    }
+    parts.forEach((p, i) => {
+      const row = document.createElement("div");
+      row.className = "row bot-bubble";
+      const av = document.createElement("img");
+      av.className = "avatar style-" + currentStyle;
+      av.src = currentAvatar;
+      av.alt = "Luna";
+      row.appendChild(av);
+      const b = document.createElement("div");
+      b.className = "msg bot phase-" + phase + " style-" + currentStyle;
+      b.innerHTML = renderMarkdown(p);
+      b.classList.toggle("cursor", streaming && i === parts.length - 1);
+      row.appendChild(b);
+      chat.insertBefore(row, anchor);
+    });
+    highlightBlocks();
+  }
+
+  function renderMarkdown(md) {
+    let html;
+    try {
+      html = marked.parse(md, { breaks: true });
+    } catch (e) {
+      return md.replace(/</g, "&lt;");
+    }
+    return html;
+  }
+
+  function highlightBlocks() {
+    if (window.hljs) {
+      chat.querySelectorAll("pre code").forEach(block => {
+        try { hljs.highlightElement(block); } catch (e) {}
+      });
+    }
+  }
+
+  async function sendMessage() {
+    const text = input.value.trim();
+    if (!text || busy) return;
+    input.value = "";
+    busy = true;
+    send.disabled = true;
+    addMsg(text, "user");
+    const anchor = addMsg("", "bot");
+
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: text }),
+    });
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let mdBuf = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split("\n\n");
+      buffer = events.pop();
+      for (const ev of events) {
+        for (const line of ev.split("\n")) {
+          if (!line.startsWith("data: ")) continue;
+          const data = JSON.parse(line.slice(6));
+          if (data.content !== undefined) {
+            mdBuf += data.content;
+            renderBubbles(anchor, mdBuf, true);
+            chat.scrollTop = chat.scrollHeight;
+          } else if (data.info) {
+            addToolLog(data.info);
+          } else if (data.message) {
+            addToolLog("⚠️ " + data.message);
+          }
+        }
+      }
+    }
+    renderBubbles(anchor, mdBuf, false);
+    busy = false;
+    send.disabled = false;
+    input.focus();
+  }
+
+  send.onclick = sendMessage;
+  input.addEventListener("keydown", e => { if (e.key === "Enter") sendMessage(); });
+  input.focus();
+</script>
+</body>
+</html>

@@ -1,0 +1,171 @@
+"""luna_agent 配置 — 单一 YAML 管控 + CLI 参数覆盖。
+
+对齐项目习惯（gleamlm/utils/config.py 的 extends/_deep_merge/_DictWrapper 模式）：
+  - 默认配置内嵌（DEFAULT_CONFIG），用户可用 luna_agent/config.yaml 覆盖
+  - 支持 extends 继承
+  - 提供 _DictWrapper 风格属性访问
+  - 优先级: CLI 参数 > YAML > 默认值
+
+禁止在代码里硬编码参数；所有可调项（模型、权限、快照、记忆、日志）走配置。
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import yaml
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "llm": {
+        "provider": "deepseek",
+        "base_url": None,
+        "model": None,
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "temperature": 0.4,
+        "max_tokens": 2048,
+    },
+    "agent": {
+        "max_turns": 12,
+        "max_debug_rounds": 3,
+        "persona_path": None,  # None → luna_agent/prompts/system.md
+        "skills_dir": None,  # None → luna_agent/prompts/skills
+    },
+    "mentors": {
+        # 通用教学导师 → 技能绑定（skill 为 luna_agent/prompts/skills/ 下的 md 文件名）
+        "luna": {
+            "role": "理性架构导师",
+            "style": "warm",
+            "skills": ["snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
+        },
+        "artemis": {
+            "role": "实干执行导师",
+            "style": "strict",
+            "skills": ["scaffold", "scenario", "quiz", "plan"],
+        },
+        "ishtar": {
+            "role": "攻坚鞭策导师",
+            "style": "blunt",
+            "skills": ["diagnose", "deep-probe", "escalate", "correct"],
+        },
+        "aurora": {
+            "role": "远景规划导师",
+            "style": "aurora",
+            "skills": ["plan", "target", "moderate", "review"],
+        },
+        "ostara": {
+            "role": "轻松启蒙导师",
+            "style": "spring",
+            "skills": ["fun", "translate", "rebuild", "simplify"],
+        },
+    },
+    "permissions": {
+        "interactive_confirm": False,
+        "editable_exts": [".py", ".yaml", ".yml", ".md", ".txt", ".json"],
+        "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules"],
+        "deny_fragments": [
+            "rm -rf", "del /s", "format", "shutdown", "taskkill",
+            ">", ">>", "|", "&&", "||", "&",
+        ],
+        "readonly_prefixes": [
+            "git log", "git status", "git diff", "git show", "git branch",
+            "git remote", "git tag", "pytest --collect-only", "python --version",
+            "pip show", "where", "dir",
+        ],
+        "allowed_exact": ["python -c", "python -v", "pwd", "cls", "type", "findstr"],
+    },
+    "snapshot": {
+        "enabled": True,
+        "dir": "snapshots",  # 相对智能体包根 luna_agent/
+        "max_keep": 50,
+    },
+    "memory": {
+        "enabled": True,
+        "dir": "memory",  # 相对智能体包根 luna_agent/
+        "max_hits": 3,
+    },
+    "rag": {
+        "enabled": True,
+        "dir": "RAG",  # 教程文档目录（.md/.txt），相对智能体包根
+        "model": "BAAI/bge-small-zh-v1.5",  # 向量检索 embedding 模型（本地缓存，CPU 可跑）
+        "top_k": 4,
+        "chunk_max": 1200,  # 结构分块单块上限（字符）
+        "chunk_overlap": 100,
+    },
+    "logging": {
+        "enabled": True,
+        "dir": "logs",
+        "file": "luna_agent.log",
+        "level": "INFO",
+    },
+}
+
+
+class _DictWrapper:
+    def __init__(self, data: dict[str, Any]) -> None:
+        object.__setattr__(self, "_data", data)
+
+    def __getattr__(self, name: str) -> Any:
+        data = object.__getattribute__(self, "_data")
+        if name not in data:
+            raise AttributeError(f"config has no key '{name}'")
+        v = data[name]
+        return _DictWrapper(v) if isinstance(v, dict) else v
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        object.__getattribute__(self, "_data")[name] = value
+
+    def get(self, key: str, default: Any = None) -> Any:
+        data = object.__getattribute__(self, "_data")
+        v = data.get(key, default)
+        return _DictWrapper(v) if isinstance(v, dict) else v
+
+    def to_dict(self) -> dict[str, Any]:
+        return object.__getattribute__(self, "_data").copy()
+
+    def __repr__(self) -> str:
+        return f"Config({object.__getattribute__(self, '_data')})"
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    result = base.copy()
+    for key, value in override.items():
+        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def load_config(path: str | None = None, overrides: dict | None = None) -> _DictWrapper:
+    """加载配置。path 为 YAML 路径（支持 extends 继承），overrides 为最高优先级 dict。"""
+    data: dict[str, Any] = DEFAULT_CONFIG.copy()
+    if path and os.path.isfile(path):
+        file_cfg = _load_yaml_with_extends(os.path.abspath(path))
+        data = _deep_merge(data, file_cfg)
+    if overrides:
+        data = _deep_merge(data, overrides)
+    return _DictWrapper(data)
+
+
+def _load_yaml_with_extends(path: str) -> dict[str, Any]:
+    base_dir = os.path.dirname(path)
+    with open(path, encoding="utf-8") as f:
+        raw: dict[str, Any] = yaml.safe_load(f) or {}
+    if "extends" in raw:
+        parent_path = os.path.join(base_dir, raw.pop("extends"))
+        parent = _load_yaml_with_extends(parent_path)
+        return _deep_merge(parent, raw)
+    return raw
+
+
+def write_default_config(path: str) -> None:
+    """把默认配置写出为 YAML（用户可编辑）。"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(DEFAULT_CONFIG, f, allow_unicode=True, sort_keys=False)
+
+
+def config_dir() -> str:
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(here, "..")

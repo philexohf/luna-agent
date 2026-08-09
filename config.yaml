@@ -1,0 +1,122 @@
+llm:
+  provider: deepseek
+  base_url: null
+  model: null
+  api_key_env: DEEPSEEK_API_KEY
+  temperature: 0.4
+  max_tokens: 2048
+agent:
+  max_turns: 12
+  max_debug_rounds: 3
+  persona_path: null
+  skills_dir: null
+mentors:
+  luna:
+    role: 理性架构导师
+    style: warm
+    skills:
+    - snapshot
+    - decompose
+    - source-trace
+    - compare
+    - debias
+    - archive
+  artemis:
+    role: 实干执行导师
+    style: strict
+    skills:
+    - scaffold
+    - scenario
+    - quiz
+    - plan
+  ishtar:
+    role: 攻坚鞭策导师
+    style: blunt
+    skills:
+    - diagnose
+    - deep-probe
+    - escalate
+    - correct
+  aurora:
+    role: 远景规划导师
+    style: aurora
+    skills:
+    - plan
+    - target
+    - moderate
+    - review
+  ostara:
+    role: 轻松启蒙导师
+    style: spring
+    skills:
+    - fun
+    - translate
+    - rebuild
+    - simplify
+permissions:
+  interactive_confirm: false
+  editable_exts:
+  - .py
+  - .yaml
+  - .yml
+  - .md
+  - .txt
+  - .json
+  protected_substrings:
+  - checkpoints
+  - .git
+  - __pycache__
+  - data
+  - node_modules
+  deny_fragments:
+  - rm -rf
+  - del /s
+  - format
+  - shutdown
+  - taskkill
+  - '>'
+  - '>>'
+  - '|'
+  - '&&'
+  - '||'
+  - '&'
+  readonly_prefixes:
+  - git log
+  - git status
+  - git diff
+  - git show
+  - git branch
+  - git remote
+  - git tag
+  - pytest --collect-only
+  - python --version
+  - pip show
+  - where
+  - dir
+  allowed_exact:
+  - python -c
+  - python -v
+  - pwd
+  - cls
+  - type
+  - findstr
+snapshot:
+  enabled: true
+  dir: snapshots
+  max_keep: 50
+memory:
+  enabled: true
+  dir: memory
+  max_hits: 3
+rag:
+  enabled: true
+  dir: RAG
+  model: BAAI/bge-small-zh-v1.5
+  top_k: 4
+  chunk_max: 1200
+  chunk_overlap: 100
+logging:
+  enabled: true
+  dir: logs
+  file: luna_agent.log
+  level: INFO

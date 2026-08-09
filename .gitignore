@@ -1,0 +1,38 @@
+# Secrets
+api_key.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# RAG
+RAG/
+rag_index/
+
+# Runtime artifacts
+logs/
+snapshots/
+
+# Docs
+notes/
+docs/
+CHANGELOG.md
+CONTEXT.md
+
+# IDE
+.vscode/
+.idea/
+
+# Environment
+.env
+.env.*
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Python packaging
+*.egg-info/
+dist/
+build/

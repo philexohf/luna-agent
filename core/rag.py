@@ -1,0 +1,453 @@
+"""RAG 知识库 — 教程文档检索增强（BM25 + 向量双路召回 + RRF 融合）。
+
+对齐工业级 RAG 链路:
+  Chunking（结构感知）→ Retrieval（BM25 + Dense 双路）→ Fusion（RRF）→ Generation
+
+自包含原则:
+  - BM25 检索器复制自 gleamlm/rag/retriever.py，不 import（便于独立拆分新项目）
+  - 中文分词零依赖：CJK 双字符 n-gram（jieba 可作升级路径）
+  - 向量检索用 BAAI/bge-small-zh-v1.5（本地 HF 缓存，CPU 可跑，无需联网）
+
+流程:
+  KnowledgeBase.load()   扫描 RAG/*.md → 按标题分块（携带章节元数据）→ 建双索引
+  KnowledgeBase.search() BM25 召回 + 向量召回 → RRF 融合 → top_k（带来源章节）
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import Optional
+
+# ═══════════════════════════════════════════════════════════════════════
+# Chunking — 结构感知分块
+# ═══════════════════════════════════════════════════════════════════════
+# 字符硬切会切断句子与章节标题，且丢失溯源。工业级做法是结构感知：
+#   先按 markdown 标题（## / ###）切到小节，小节内超长再按字符 fallback。
+# 每个块携带 (section, text)，检索命中可定位「来自 6.4 节」。
+# ═══════════════════════════════════════════════════════════════════════
+
+
+@dataclass
+class Chunk:
+    section: str  # 来源章节（如 "6.4 大语言模型的预训练"）
+    text: str
+
+
+_HEADING_RE = re.compile(r"^(#{2,4})\s+(.*)$")
+
+
+def chunk_by_sections(text: str, max_chars: int = 1200, overlap: int = 100) -> list[Chunk]:
+    """按 markdown 标题切块；单块超长按段落/字符 fallback 细分。"""
+    lines = text.splitlines()
+    sections: list[tuple[str, list[str]]] = [("", [])]
+    for line in lines:
+        m = _HEADING_RE.match(line)
+        if m:
+            sections.append((_clean_heading(m.group(2)), []))
+        sections[-1][1].append(line)
+
+    chunks: list[Chunk] = []
+    for title, body_lines in sections:
+        body = "\n".join(body_lines).strip()
+        if not body:
+            continue
+        if len(body) <= max_chars:
+            chunks.append(Chunk(section=title or "", text=body))
+            continue
+        # 大块内按段落切，段落仍超长再按字符滑动切
+        for para in _split_paragraphs(body):
+            if len(para) <= max_chars:
+                chunks.append(Chunk(section=title or "", text=para))
+            else:
+                for piece in _slide(para, max_chars, overlap):
+                    chunks.append(Chunk(section=title or "", text=piece))
+    return chunks
+
+
+def _clean_heading(raw: str) -> str:
+    return re.sub(r"[#*`**]", "", raw).strip()
+
+
+def _split_paragraphs(text: str) -> list[str]:
+    parts = re.split(r"\n\s*\n", text)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _slide(text: str, size: int, overlap: int) -> list[str]:
+    out, start = [], 0
+    while start < len(text):
+        end = min(start + size, len(text))
+        out.append(text[start:end])
+        if end == len(text):
+            break
+        start = max(start + size - overlap, end - 1)
+    return out
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 中文分词 — 零依赖 CJK bigram
+# ═══════════════════════════════════════════════════════════════════════
+# \w+ 对中文会把整句当一个词，「注意力」与「注意力机制」无法共享词项。
+# CJK 双字符 n-gram：每个汉字参与相邻 2-gram，「注意力」→ [注意, 意力]，
+# 与「注意力机制」→ [注意, 意力, 力机, 机制] 共享前两个词项，BM25 可命中。
+# 升级路径：pip install jieba 后替换 _tokenize 即可，无需改动其他逻辑。
+# ═══════════════════════════════════════════════════════════════════════
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def _tokenize(text: str) -> list[str]:
+    tokens: list[str] = []
+    for piece in re.split(r"([\u4e00-\u9fff]+)", text.lower()):
+        if not piece:
+            continue
+        if _CJK_RE.fullmatch(piece):
+            if len(piece) == 1:
+                tokens.append(piece)
+            else:
+                tokens.extend(piece[i : i + 2] for i in range(len(piece) - 1))
+        else:
+            tokens.extend(re.findall(r"\w+", piece))
+    return tokens
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# BM25 — 复制自 gleamlm/rag/retriever.py（精确匹配路）
+# ═══════════════════════════════════════════════════════════════════════
+# score(q,d) = Σ_t IDF(t) × tf(k1+1) / (tf + k1(1-b+b·|d|/avgdl))
+#   k1: TF 饱和强度；b: 长度归一化强度。
+# 保留原教学注释风格，便于作为 RAG 教学示例独立阅读。
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class SimpleRetriever:
+    """基于 BM25 的检索器，零外部依赖。"""
+
+    def __init__(self, k1: float = 1.5, b: float = 0.75):
+        self.k1 = k1
+        self.b = b
+        self.documents: list[str] = []
+        self._idf: dict[str, float] = {}
+        self._doc_freq: dict[str, int] = {}
+        self._doc_lens: list[int] = []
+        self._avg_len: float = 0.0
+        self._tokenized: list[Counter] = []
+
+    def add_documents(self, docs: list[str]) -> None:
+        self.documents = list(docs)
+        self._build_index()
+
+    def _build_index(self) -> None:
+        self._tokenized = [Counter(_tokenize(d)) for d in self.documents]
+        self._doc_lens = [sum(t.values()) for t in self._tokenized]
+        self._avg_len = sum(self._doc_lens) / max(len(self._doc_lens), 1)
+        all_terms: set[str] = set()
+        for t in self._tokenized:
+            all_terms.update(t.keys())
+        N = len(self.documents)
+        self._doc_freq = {term: sum(1 for t in self._tokenized if term in t) for term in all_terms}
+        self._idf = {term: math.log(1 + (N - freq + 0.5) / (freq + 0.5) + 1) for term, freq in self._doc_freq.items()}
+        for term in self._idf:
+            if self._idf[term] < 0:
+                self._idf[term] = 0
+
+    def retrieve(self, query: str, top_k: int = 5) -> list[tuple[int, float]]:
+        """返回 [(chunk_idx, bm25_score)]，按分数降序。"""
+        query_terms = _tokenize(query)
+        scores = []
+        for i, tokenized in enumerate(self._tokenized):
+            score = 0.0
+            dl = self._doc_lens[i]
+            for term in set(query_terms):
+                if term not in self._idf:
+                    continue
+                tf = tokenized.get(term, 0)
+                idf = self._idf[term]
+                numerator = tf * (self.k1 + 1)
+                denominator = tf + self.k1 * (1 - self.b + self.b * dl / self._avg_len)
+                score += idf * numerator / denominator
+            scores.append((i, score))
+        scores.sort(key=lambda x: x[1], reverse=True)
+        return scores[:top_k]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 向量检索 — BGE 中文 embedding（语义近似路）
+# ═══════════════════════════════════════════════════════════════════════
+# 模型懒加载：首次 search 才加载（agent 启动不背模型开销）。
+# bge-small-zh-v1.5 官方建议 query 加检索指令前缀，提高检索相关性。
+# ═══════════════════════════════════════════════════════════════════════
+
+_QUERY_INSTRUCTION = "为这个句子生成表示以用于检索相关文章："
+
+
+class BGEEncoder:
+    def __init__(self, model_name: str = "BAAI/bge-small-zh-v1.5"):
+        self.model_name = model_name
+        self._tokenizer = None
+        self._model = None
+
+    def _ensure(self) -> None:
+        if self._model is not None:
+            return
+        import os as _os
+        import torch
+        from transformers import AutoModel, AutoTokenizer
+
+        # transformers 5.x 加载后仍会探测 adapter 文件（联网 HEAD），必须强 offline
+        _os.environ["HF_HUB_OFFLINE"] = "1"
+        _os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        self._tokenizer = AutoTokenizer.from_pretrained(self.model_name, local_files_only=True)
+        self._model = AutoModel.from_pretrained(self.model_name, local_files_only=True)
+        self._model.eval()
+
+    def encode(self, texts: list[str], batch_size: int = 32) -> list[list[float]]:
+        """编码文本 → 归一化向量列表。供索引构建与 query 共用。"""
+        import torch
+        import torch.nn.functional as F
+
+        self._ensure()
+        vectors: list[list[float]] = []
+        with torch.no_grad():
+            for i in range(0, len(texts), batch_size):
+                batch = texts[i : i + batch_size]
+                inputs = self._tokenizer(
+                    batch, padding=True, truncation=True, max_length=512, return_tensors="pt"
+                )
+                output = self._model(**inputs)
+                cls = output.last_hidden_state[:, 0]  # bge 系列用 CLS pooling
+                cls = F.normalize(cls, p=2, dim=-1)
+                vectors.extend(cls.tolist())
+        return vectors
+
+    def encode_query(self, query: str) -> list[float]:
+        return self.encode([_QUERY_INSTRUCTION + query])[0]
+
+
+class VectorIndex:
+    """归一化向量索引，余弦相似度 = 内积。"""
+
+    def __init__(self, encoder: BGEEncoder):
+        self.encoder = encoder
+        self._vecs: list[list[float]] = []
+        self._n = 0
+
+    def add(self, texts: list[str]) -> None:
+        for v in self.encoder.encode(texts):
+            self._vecs.append(v)
+        self._n = len(self._vecs)
+
+    def vectors(self) -> list[list[float]]:
+        return self._vecs
+
+    def set_vectors(self, vecs: list[list[float]]) -> None:
+        self._vecs = list(vecs)
+        self._n = len(self._vecs)
+
+    def search(self, query: str, top_k: int = 5) -> list[tuple[int, float]]:
+        import numpy as np
+
+        if self._n == 0:
+            return []
+        qv = np.asarray(self.encoder.encode_query(query), dtype=np.float64)
+        mat = np.asarray(self._vecs, dtype=np.float64)
+        sims = mat @ qv
+        idx = sims.argsort()[::-1][:top_k]
+        return [(int(i), float(sims[i])) for i in idx]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# RRF 融合 — 多路召回排序
+# ═══════════════════════════════════════════════════════════════════════
+# RRF: score(d) = Σ_路 1/(k + rank_路(d))。k 取 60（工业标准）。
+# 优点: 无需跨路分数归一化，仅用排序位置，对分数尺度不敏感。
+# ═══════════════════════════════════════════════════════════════════════
+
+_RRF_K = 60
+
+
+def _rrf_merge(*rankings: list[tuple[int, float]]) -> list[int]:
+    fused: dict[int, float] = {}
+    for ranking in rankings:
+        for rank, (doc_idx, _score) in enumerate(ranking):
+            fused[doc_idx] = fused.get(doc_idx, 0.0) + 1.0 / (_RRF_K + rank)
+    return sorted(fused, key=lambda i: fused[i], reverse=True)
+
+
+@dataclass
+class RagHit:
+    section: str
+    text: str
+    score: float  # RRF 融合分
+    bm25: float
+    vector: float
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# KnowledgeBase — 对外统一入口
+# ═══════════════════════════════════════════════════════════════════════
+# 索引持久化：CPU 上向量编码 580 chunk 约 90s，每次重启重建不可用。
+# 首次构建落盘到 luna_agent/rag_index/（向量 .npy + 分块 .json），# 源文档未变更时 load 直接读缓存（<1s）；变更时按 mtime 自动重建。
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class KnowledgeBase:
+    def __init__(
+        self,
+        project_root: str,
+        rag_dir: str = "RAG",
+        model_name: str = "BAAI/bge-small-zh-v1.5",
+        top_k: int = 4,
+        chunk_max: int = 1200,
+        chunk_overlap: int = 100,
+        encoder: Optional[BGEEncoder] = None,
+        cache_dir: str = "rag_index",
+    ):
+        self.root = os.path.abspath(project_root)
+        self.rag_dir = rag_dir
+        self.top_k = top_k
+        self.chunk_max = chunk_max
+        self.chunk_overlap = chunk_overlap
+        self.encoder = encoder or BGEEncoder(model_name)
+        self.cache_dir = os.path.join(self.root, cache_dir)
+        self.chunks: list[Chunk] = []
+        self.bm25 = SimpleRetriever()
+        self.vector = VectorIndex(self.encoder)
+        self._loaded = False
+
+    # ---------- 索引构建 ----------
+
+    def _source_mtime(self) -> float:
+        directory = os.path.join(self.root, self.rag_dir)
+        if not os.path.isdir(directory):
+            return 0.0
+        latest = 0.0
+        for fname in os.listdir(directory):
+            if fname.endswith((".md", ".txt")):
+                latest = max(latest, os.path.getmtime(os.path.join(directory, fname)))
+        return latest
+
+    def _build_from_scratch(self) -> int:
+        directory = os.path.join(self.root, self.rag_dir)
+        docs: list[tuple[str, str]] = []
+        for fname in sorted(os.listdir(directory)):
+            if not fname.endswith((".md", ".txt")):
+                continue
+            path = os.path.join(directory, fname)
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            docs.append((fname, text))
+
+        self.chunks = []
+        for fname, text in docs:
+            for c in chunk_by_sections(text, max_chars=self.chunk_max, overlap=self.chunk_overlap):
+                label = f"{fname}#{c.section}" if c.section else fname
+                self.chunks.append(Chunk(section=label, text=c.text))
+
+        texts = [c.text for c in self.chunks]
+        self.bm25.add_documents(texts)
+        self.vector.add(texts)
+        self._persist()
+        return len(self.chunks)
+
+    def _persist(self) -> None:
+        import json
+
+        os.makedirs(self.cache_dir, exist_ok=True)
+        with open(os.path.join(self.cache_dir, "chunks.json"), "w", encoding="utf-8") as f:
+            json.dump([{"section": c.section, "text": c.text} for c in self.chunks], f, ensure_ascii=False)
+        import numpy as np
+
+        np.save(os.path.join(self.cache_dir, "vectors.npy"), np.asarray(self.vector.vectors(), dtype=np.float32))
+        with open(os.path.join(self.cache_dir, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump({"mtime": self._source_mtime(), "count": len(self.chunks)}, f)
+
+    def _load_cache(self) -> bool:
+        import json
+
+        chunks_path = os.path.join(self.cache_dir, "chunks.json")
+        vectors_path = os.path.join(self.cache_dir, "vectors.npy")
+        meta_path = os.path.join(self.cache_dir, "meta.json")
+        if not all(os.path.isfile(p) for p in (chunks_path, vectors_path, meta_path)):
+            return False
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+        if meta.get("mtime") != self._source_mtime():
+            return False
+        import numpy as np
+
+        with open(chunks_path, encoding="utf-8") as f:
+            data = json.load(f)
+        self.chunks = [Chunk(section=d["section"], text=d["text"]) for d in data]
+        self.vector.set_vectors(np.load(vectors_path, allow_pickle=False).tolist())
+        self.bm25.add_documents([c.text for c in self.chunks])  # BM25 轻量，重建快
+        return True
+
+    def load(self, rebuild: bool = True) -> int:
+        """扫描 RAG 目录下所有 .md，结构分块后建 BM25 + 向量双索引。"""
+        directory = os.path.join(self.root, self.rag_dir)
+        if not os.path.isdir(directory):
+            self._loaded = True
+            return 0
+        if not any(fn.endswith((".md", ".txt")) for fn in os.listdir(directory)):
+            self._loaded = True
+            return 0
+        if rebuild and self._load_cache():
+            self._loaded = True
+            return len(self.chunks)
+        n = self._build_from_scratch()
+        self._loaded = True
+        return n
+
+    # ---------- 检索 ----------
+
+    def search(self, query: str, top_k: Optional[int] = None) -> list[RagHit]:
+        if not self._loaded:
+            if self.load() == 0:
+                return []
+        top_k = top_k or self.top_k
+        bm25_rank = self.bm25.retrieve(query, top_k=max(top_k * 2, 8))
+        vec_rank = self.vector.search(query, top_k=max(top_k * 2, 8))
+        fused = _rrf_merge(bm25_rank, vec_rank)[:top_k]
+
+        # 为每个命中计算真实 RRF 分：两条路径各自的名次倒数加和
+        bm25_pos = {i: rank for rank, (i, _) in enumerate(bm25_rank)}
+        vec_pos = {i: rank for rank, (i, _) in enumerate(vec_rank)}
+        bm25_scores = {i: s for i, s in bm25_rank}
+        vec_scores = {i: s for i, s in vec_rank}
+        out = []
+        for i in fused:
+            rrf = 0.0
+            if i in bm25_pos:
+                rrf += 1.0 / (_RRF_K + bm25_pos[i])
+            if i in vec_pos:
+                rrf += 1.0 / (_RRF_K + vec_pos[i])
+            out.append(
+                RagHit(
+                    section=self.chunks[i].section,
+                    text=self.chunks[i].text,
+                    score=rrf,
+                    bm25=bm25_scores.get(i, 0.0),
+                    vector=vec_scores.get(i, 0.0),
+                )
+            )
+        return out
+
+    def as_index(self) -> str:
+        """RAG 知识库索引，注入 system prompt。"""
+        if not self._loaded:
+            self.load()
+        sections: list[str] = []
+        for c in self.chunks:
+            if c.section and c.section not in sections:
+                sections.append(c.section)
+        if not sections:
+            return "（RAG 知识库为空）"
+        return "\n".join(f"- {s}" for s in sections[:40])

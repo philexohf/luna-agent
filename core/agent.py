@@ -1,0 +1,570 @@
+"""Agent 主循环 — 对话 + Function Calling 工具执行 + 流式输出。
+
+流程:
+  用户消息 → 组装 messages → LLM 流式响应
+    ├─ 若含 tool_calls → 执行工具 → 以 role="tool" 追加 → 继续调用 LLM
+    └─ 若为纯文本 → 交给调用方展示（CLI/Web 各自处理流式渲染）
+
+P0/P1 增强:
+  - 全部可调参数收敛到 YAML 配置（luna_agent/config.yaml）
+  - 快照回滚：edit 工具修改前自动备份，/snapshot /rollback 一键回滚
+  - 长记忆：memory_search/memory_save 沉淀高频报错、新手坑、案例
+  - 操作日志：所有工具调用与修改落地 luna_agent/logs/luna_agent.log
+
+P2 增强（对齐双角色架构）:
+  - 规划/执行双阶段：plan 阶段只读（read/grep/list/memory_search），
+    execute 阶段开放全部工具；阶段决定暴露的工具集与 system prompt 追加段
+  - 调试闭环重试：run 失败自动回注 → 模型换方案重试 → 最多 max_debug_rounds 轮
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any, Callable
+
+from .config import load_config
+from .context import agent_root, build_system_prompt, find_project_root
+from .llm import LLMClient
+from .logging_setup import setup_logger
+from .memory import MemoryStore
+from .rag import KnowledgeBase
+from .safety import SafetyPolicy
+from .snapshot import SnapshotManager
+from .state import AgentState, TaskStateMachine
+from .tools import Tool, make_tools
+
+# 规划阶段只读工具；其余工具（run/edit/memory_save）仅在执行阶段暴露
+PLAN_ONLY_TOOLS = {"read", "grep", "list", "memory_search", "rag_search"}
+
+# 教学人格 → 记忆库命名空间（各导师各自独立的长期记忆）
+STYLE_NAMESPACES = {"warm": "luna", "strict": "artemis", "blunt": "ishtar", "aurora": "aurora", "spring": "ostara"}
+
+
+class TeachingAgent:
+    def __init__(
+        self,
+        llm: LLMClient | None = None,
+        project_root: str | None = None,
+        config_path: str | None = None,
+        interactive_confirm: bool | None = None,
+        phase: str = "plan",
+        style: str = "warm",
+        tools_enabled: bool = True,
+        rag_enabled: bool = True,
+    ):
+        self.project_root = project_root or find_project_root()
+        self.agent_root = agent_root()
+        self.config = load_config(config_path)
+        self._config_path = config_path
+        self.llm = llm or LLMClient()
+
+        cfg = self.config
+        self.max_turns = int(cfg.get("agent").get("max_turns", 6))
+        self.max_debug_rounds = int(cfg.get("agent").get("max_debug_rounds", 3))
+        self.interactive_confirm = (
+            interactive_confirm
+            if interactive_confirm is not None
+            else bool(cfg.get("permissions").get("interactive_confirm", False))
+        )
+
+        # 快照 / 记忆 / RAG / 日志 —— 运行时数据固定落在智能体包根，随包移动
+        snap_cfg = cfg.get("snapshot").to_dict() if hasattr(cfg, "get") else {}
+        mem_cfg = cfg.get("memory").to_dict() if hasattr(cfg, "get") else {}
+        rag_cfg = cfg.get("rag").to_dict() if hasattr(cfg, "get") else {}
+        log_cfg = cfg.get("logging").to_dict() if hasattr(cfg, "get") else {}
+        self.snapshot = SnapshotManager(
+            self.agent_root,
+            snapshot_dir=snap_cfg.get("dir", "snapshots"),
+            max_keep=int(snap_cfg.get("max_keep", 50)),
+        )
+        self.style = style if style in ("warm", "strict", "blunt", "aurora", "spring") else "warm"
+        self.memory = MemoryStore(
+            self.agent_root,
+            memory_dir=mem_cfg.get("dir", "memory"),
+            max_hits=int(mem_cfg.get("max_hits", 3)),
+            namespace=STYLE_NAMESPACES.get(self.style, ""),
+        )
+        self.logger = setup_logger(
+            self.agent_root,
+            log_dir=log_cfg.get("dir", "logs"),
+            log_file=log_cfg.get("file", "luna_agent.log"),
+            level=log_cfg.get("level", "INFO"),
+            enabled=bool(log_cfg.get("enabled", True)),
+        )
+
+        # RAG 知识库（懒加载：模型在首次检索时才加载）
+        # 仅当 RAG 目录存在且含文档时才构建，否则置空——避免无文档项目触发模型加载（联网探测卡顿）
+        rag_dir_path = os.path.join(self.agent_root, rag_cfg.get("dir", "RAG"))
+        has_rag_docs = os.path.isdir(rag_dir_path) and any(
+            fname.endswith((".md", ".txt")) for fname in os.listdir(rag_dir_path)
+        )
+        self.rag = None
+        if bool(rag_cfg.get("enabled", True)) and has_rag_docs:
+            self.rag = KnowledgeBase(
+                self.agent_root,
+                rag_dir=rag_cfg.get("dir", "RAG"),
+                model_name=rag_cfg.get("model", "BAAI/bge-small-zh-v1.5"),
+                top_k=int(rag_cfg.get("top_k", 4)),
+                chunk_max=int(rag_cfg.get("chunk_max", 1200)),
+                chunk_overlap=int(rag_cfg.get("chunk_overlap", 100)),
+            )
+
+        # 权限策略与工具
+        perm = cfg.get("permissions").to_dict() if hasattr(cfg, "get") else {}
+        self.policy = SafetyPolicy.from_config(cfg)
+        self._all_tools = make_tools(
+            self.project_root,
+            interactive_confirm=self.interactive_confirm,
+            snapshot_manager=self.snapshot if snap_cfg.get("enabled", True) else None,
+            memory_store=self.memory if mem_cfg.get("enabled", True) else None,
+            editable_exts=tuple(perm.get("editable_exts", [])),
+            protected_substrings=tuple(perm.get("protected_substrings", [])),
+            policy=self.policy,
+            rag_kb=self.rag,
+        )
+        self.tool_map: dict[str, Tool] = {t.name: t for t in self._all_tools}
+        # 运行时开关：工具调用默认开启（CLI/库默认），RAG 默认由构造参数决定（web 传入 False 则关闭）
+        self._tools_enabled = bool(tools_enabled)
+        self._rag_enabled = bool(rag_enabled) and self.rag is not None
+        self.messages: list[dict[str, Any]] = []
+        self.phase = phase if phase in ("plan", "execute") else "plan"
+        self.system_prompt = self._build_system_prompt()
+        # 显式任务状态机（就业向：多步骤任务状态管理）
+        self.state_machine = TaskStateMachine(
+            AgentState.PLANNING if self.phase == "plan" else AgentState.EXECUTING
+        )
+
+    @property
+    def state(self) -> str:
+        """当前工作流状态（idle/planning/pending_confirm/executing/rollback）。"""
+        return self.state_machine.value
+
+    # ---------- 阶段管理 ----------
+
+    @property
+    def tools(self) -> list[Tool]:
+        """当前暴露的工具集。工具调用关闭时为空；规划阶段只读，执行阶段全部；RAG 关闭时隐藏 rag_search。"""
+        if not self._tools_enabled:
+            return []
+        if self.phase == "execute":
+            base = list(self._all_tools)
+        else:
+            base = [t for t in self._all_tools if t.name in PLAN_ONLY_TOOLS]
+        if not self._rag_enabled:
+            base = [t for t in base if t.name != "rag_search"]
+        return base
+
+    @property
+    def tools_enabled(self) -> bool:
+        return self._tools_enabled
+
+    def enable_tools(self, enabled: bool) -> bool:
+        """运行时开关工具调用：关闭后 LLM 以纯文本模式回答（不传 tools），适合纯聊天场景。"""
+        self._tools_enabled = bool(enabled)
+        return self._tools_enabled
+
+    @property
+    def rag_enabled(self) -> bool:
+        return self._rag_enabled
+
+    def enable_rag(self, enabled: bool) -> bool:
+        """运行时开关 RAG 检索：关闭后 rag_search 从工具集隐藏、prompt 去掉 RAG 引导。"""
+        if enabled and self.rag is None:
+            return False  # 配置层已禁用（rag.enabled=false），无可开启的知识库
+        self._rag_enabled = bool(enabled)
+        self.system_prompt = self._build_system_prompt()
+        return True
+
+    def set_phase(self, phase: str) -> None:
+        if phase not in ("plan", "execute"):
+            raise ValueError(f"未知阶段: {phase}（可选 plan / execute）")
+        if phase == self.phase:
+            return
+        self.phase = phase
+        self.system_prompt = self._build_system_prompt()
+        # 阶段切换同步状态机（仅在空闲/规划/执行间跳转时允许）
+        target = AgentState.PLANNING if phase == "plan" else AgentState.EXECUTING
+        if self.state_machine.can_transit(target):
+            self.state_machine.transit(target, reason=f"阶段切换 → {phase}")
+        self.logger.info("阶段切换 → %s（状态 %s）", phase, self.state)
+
+    def set_style(self, style: str) -> None:
+        """切换教学性格（warm/strict/blunt/aurora/spring），重建 system prompt。
+
+        切换会重置对话历史：模型对旧性格的自述（如「我平时用温润温和」）有强惯性，
+        仅更新 system prompt 不足以覆盖；重置历史保证新性格立即生效。
+        底层铁律（只读/权限/严谨性）由系统 prompt 固定，不随性格改变。
+        """
+        if style not in ("warm", "strict", "blunt", "aurora", "spring"):
+            raise ValueError(f"未知教学人格: {style}（可选 warm / strict / blunt / aurora / spring）")
+        if style == self.style:
+            return
+        self.style = style
+        self.memory.set_namespace(STYLE_NAMESPACES.get(style, ""))
+        self.system_prompt = self._build_system_prompt()
+        self.messages = []  # 性格切换即新基调，重置对话历史
+        self.logger.info("教学性格切换 → %s（重置会话历史，切换记忆库）", style)
+
+    @property
+    def phase_prompt(self) -> str:
+        """注入当前阶段的约束指令（来自 prompts/phases.md 对应段落）。"""
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(here, "prompts", "phases.md")
+        if not os.path.isfile(path):
+            return f"\n\n# 当前阶段：{self.phase}\n（未找到 phases.md 阶段指令）"
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        section_title = f"## 规划阶段" if self.phase == "plan" else f"## 执行阶段"
+        start = text.find(section_title)
+        if start < 0:
+            return f"\n\n# 当前阶段：{self.phase}"
+        # 找到下一个二级标题
+        nxt = text.find("\n## ", start + 3)
+        section = text[start:nxt if nxt > 0 else len(text)]
+        return f"\n\n# 当前阶段：{self.phase}\n{section.strip()}"
+
+    # ---------- 装配 ----------
+
+    def _build_system_prompt(self) -> str:
+        persona = self._load_persona(self.config.get("agent").get("persona_path"))
+        skills = self._load_skills(self.style)
+        style_block = self._load_style(self.style)
+        memory_index = self.memory.as_index() if self.config.get("memory").get("enabled", True) else ""
+        memory_block = (
+            "\n\n# 记忆库索引（长记忆沉淀，可用 memory_search 检索详情）\n\n" + memory_index
+            if memory_index and not memory_index.startswith("（")
+            else ""
+        )
+        rag_block = ""
+        if self._rag_enabled:
+            rag_block = (
+                "\n\n# RAG 知识库\n\n"
+                "讲概念/原理/事实类问题，且当前知识库（RAG 目录）中有相关资料时，"
+                "**必须先调用 rag_search 检索对应内容**，引用原文再展开讲解，不要凭空发挥。"
+                "检索结果会带来源文档/章节。若 rag_search 无结果，再改用 read 读源码或文档。"
+            )
+        return build_system_prompt(
+            self.project_root,
+            persona=persona,
+            extra_skills=skills + style_block + memory_block + rag_block + self.phase_prompt,
+        )
+
+    @staticmethod
+    def _load_style(style: str) -> str:
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(here, "prompts", "styles.md")
+        if not os.path.isfile(path):
+            return f"\n\n# 当前人格：{style}"
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        key_map = {"warm": "露娜", "strict": "阿尔忒弥斯", "blunt": "伊什塔尔", "aurora": "欧若拉", "spring": "奥斯特拉"}
+        label = key_map.get(style, style)
+        # 保留头部说明与当前人格段落，其余人格段落折叠为一行提及
+        header, _, _ = text.partition("\n## 人格：露娜")
+        current = ""
+        for key, name in key_map.items():
+            marker = f"## 人格：{name}"
+            if marker in text:
+                start = text.index(marker)
+                nxt = text.index("\n## 人格：", start + 1) if "\n## 人格：" in text[start + 1:] else text.index("# 当前人格")
+                if key == style:
+                    current = text[start:nxt].strip()
+        tail = text[text.index("# 当前人格"):].strip() if "# 当前人格" in text else ""
+        body = header.strip() + "\n\n" + current
+        if tail:
+            body += "\n\n" + tail
+        return "\n\n" + body.format(style=label)
+
+    @staticmethod
+    def _load_persona(path: str | None) -> str:
+        if path:
+            with open(path, encoding="utf-8") as f:
+                return f.read().strip()
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        default = os.path.join(here, "prompts", "system.md")
+        with open(default, encoding="utf-8") as f:
+            return f.read().strip()
+
+    def _load_skills(self, style: str) -> str:
+        """按当前导师的绑定技能清单，把对应技能指令注入 system prompt。
+
+        技能清单来自 YAML 的 mentors.<namespace>.skills；skills_dir 未配置时
+        落在智能体包根 prompts/skills（自包含）。
+        """
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        base = os.path.join(here, "prompts", "skills")
+        cfg_dir = self.config.get("agent").get("skills_dir")
+        if cfg_dir:
+            base = cfg_dir if os.path.isabs(cfg_dir) else os.path.join(here, cfg_dir)
+        namespace = STYLE_NAMESPACES.get(style, style)
+        mentors = self.config.get("mentors").to_dict() if hasattr(self.config.get("mentors"), "to_dict") else {}
+        names = (mentors.get(namespace) or {}).get("skills") or []
+        parts: list[str] = []
+        for skill in names:
+            path = os.path.join(base, f"{skill}.md")
+            if os.path.isfile(path):
+                parts.append(f"## 技能：{skill}")
+                with open(path, encoding="utf-8") as f:
+                    parts.append(f.read().strip())
+        if not parts:
+            return ""
+        return "\n\n" + "\n\n".join(parts)
+
+    # ---------- 工具执行 ----------
+
+    def _execute_tool(self, name: str, arguments: dict[str, Any]) -> str:
+        if name == "rag_search" and not self._rag_enabled:
+            return "RAG 知识库已关闭，无法检索。可在界面右上角重新开启 RAG。"
+        tool = self.tool_map.get(name)
+        if not tool:
+            return f"未知工具: {name}"
+        # 参数校验：非法参数在进入 handler 前被拒绝（工业标准）
+        if not isinstance(arguments, dict):
+            return f"参数应为 object，收到 {type(arguments).__name__}"
+        err = tool.validate(arguments)
+        if err:
+            self.logger.warning("工具 %s 参数校验失败: %s", name, err)
+            return f"参数校验失败: {err}"
+        try:
+            result = tool.handler(arguments)
+        except ValueError as e:
+            self.logger.warning("工具 %s 参数错误: %s", name, e)
+            return f"参数错误: {e}"
+        except Exception as e:  # noqa: BLE001 - 工具异常注入上下文而非中断
+            self.logger.error("工具 %s 执行异常: %s", name, e)
+            return f"工具执行异常: {e}"
+        # 关键操作落日志（修改/运行/记忆）
+        if name in {"edit", "run", "memory_save"}:
+            self.logger.info("工具 %s args=%s", name, json.dumps(arguments, ensure_ascii=False)[:500])
+        return result
+
+    # ---------- 流式生成（共享核心） ----------
+
+    def _stream_turn(
+        self, on_text: Callable[[str], None], allow_tools: bool = True
+    ) -> tuple[dict[int, dict[str, Any]], str]:
+        """发起一次 LLM 调用，流式收集文本与 tool_calls。
+
+        allow_tools=False 时以纯文本模式调用（不传 tools），
+        用于强制收尾阶段，防止模型无限调用工具。
+        """
+        messages = [{"role": "system", "content": self.system_prompt}, *self.messages]
+        tools = [t.schema() for t in self.tools] if (allow_tools and self._tools_enabled) else None
+        response = self.llm.chat_stream(messages, tools=tools)
+        tool_calls: dict[int, dict[str, Any]] = {}
+        text_parts: list[str] = []
+        for chunk in response:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if delta.content:
+                text_parts.append(delta.content)
+                on_text(delta.content)
+            if getattr(delta, "tool_calls", None):
+                for tc in delta.tool_calls:
+                    slot = tc.index
+                    entry = tool_calls.setdefault(slot, {"id": "", "name": "", "arguments": ""})
+                    # 流式下 id/name 可能被 provider 重复发送，只在首次设置；arguments 分片累加
+                    if tc.id and not entry["id"]:
+                        entry["id"] = tc.id
+                    if tc.function and tc.function.name and not entry["name"]:
+                        entry["name"] = tc.function.name
+                    if tc.function and tc.function.arguments:
+                        entry["arguments"] += tc.function.arguments
+        return tool_calls, "".join(text_parts)
+
+    def _append_assistant(self, text: str, tool_calls: dict[int, dict[str, Any]]) -> None:
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": text or None}
+        # 只保留完整可执行的 tool_calls（id + name 必须齐全），
+        # 否则 assistant 消息带 tool_calls 却无对应 tool 结果 → 下次请求 400
+        valid = [tc for tc in tool_calls.values() if tc["id"] and tc["name"]]
+        if valid:
+            assistant_msg["tool_calls"] = [
+                {
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {"name": tc["name"], "arguments": tc["arguments"]},
+                }
+                for tc in valid
+            ]
+        self.messages.append(assistant_msg)
+
+    def _append_tool_results(
+        self,
+        tool_calls: dict[int, dict[str, Any]],
+        on_tool: Callable[[str], None] | None = None,
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        """执行工具并把结果追加进消息历史。
+
+        返回 (结果摘要列表, run_失败错误信息)。若本轮 run 工具执行失败，
+        返回失败信息供主循环触发调试重试。
+        """
+        results: list[tuple[str, str]] = []
+        run_failure: str | None = None
+        for tc in tool_calls.values():
+            if not tc["id"] or not tc["name"]:
+                continue
+            try:
+                arguments = json.loads(tc["arguments"]) if tc["arguments"] else {}
+            except json.JSONDecodeError:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                arguments = {}
+            result = self._execute_tool(tc["name"], arguments)
+            if on_tool:
+                on_tool(f"{tc['name']} {json.dumps(arguments, ensure_ascii=False)}")
+            self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+            results.append((tc["name"], result[:300]))
+            if tc["name"] == "run" and self._is_run_failure(result):
+                run_failure = run_failure or result
+        return results, run_failure
+
+    @staticmethod
+    def _is_run_failure(result: str) -> bool:
+        """判断 run 工具结果是否失败（用于调试闭环）。"""
+        markers = ("安全拒绝", "超时", "命令执行失败", "执行出错", "命令不存在", "Traceback", "Error", "error:")
+        return any(m in result for m in markers)
+
+    # ---------- 主循环 ----------
+
+    def reset(self) -> None:
+        self.messages = []
+        self.state_machine.reset()
+
+    def chat(
+        self,
+        user_message: str,
+        on_stream: Callable[[str], None] | None = None,
+        on_tool: Callable[[str], None] | None = None,
+    ) -> str:
+        """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。
+
+        调试闭环：run 工具失败时，把失败信息与"换方案重试"指令回注上下文，
+        最多重试 max_debug_rounds 轮（防死循环）。
+        状态机：收到任务进入 PLANNING/EXECUTING，工具调用时保持执行态，
+        本轮结束回到 IDLE（多轮对话逐轮迁移，避免长任务卡死状态）。
+        """
+        on_text = on_stream or (lambda _: None)
+        on_tool_cb = on_tool or (lambda _: None)
+        self.messages.append({"role": "user", "content": user_message})
+        # 进入工作状态：plan 阶段 → PLANNING，execute 阶段 → EXECUTING
+        target = AgentState.PLANNING if self.phase == "plan" else AgentState.EXECUTING
+        if self.state_machine.can_transit(target):
+            self.state_machine.transit(target, reason="收到用户任务")
+        debug_rounds = 0
+        result = self._chat_loop(on_text, debug_rounds=debug_rounds, turn_start=0, on_tool=on_tool_cb)
+        # 本轮结束回到 IDLE（历史保留，供可观测面板查看流转）
+        if self.state_machine.can_transit(AgentState.IDLE):
+            self.state_machine.transit(AgentState.IDLE, reason="本轮任务结束")
+        return result
+
+    def _chat_loop(
+        self,
+        on_text: Callable[[str], None],
+        debug_rounds: int,
+        turn_start: int,
+        on_tool: Callable[[str], None] | None = None,
+    ) -> str:
+        """工具调用循环：多轮 LLM ↔ 工具执行，最多 max_turns 轮。返回最终文本。"""
+        on_tool_cb = on_tool or (lambda _: None)
+        for turn_idx in range(turn_start, self.max_turns):
+            tool_calls, text = self._stream_turn(on_text)
+            self._append_assistant(text, tool_calls)
+            if not tool_calls:
+                return text
+            # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
+            if turn_idx >= self.max_turns - 2:
+                self._append_tool_results(tool_calls, on_tool=on_tool_cb)
+                self.messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            f"工具轮次即将耗尽（已用 {turn_idx + 1}/{self.max_turns} 轮）。"
+                            "这是最后的机会，请基于目前掌握的信息，直接输出完整的最终回答，"
+                            "不要再调用任何工具。给出结论、依据（引用已读到的代码/文档位置）、"
+                            "以及建议的下一步。"
+                        ),
+                    }
+                )
+                self.logger.warning("轮次将尽，强制收尾（第 %d/%d 轮）", turn_idx + 1, self.max_turns)
+                final_tool_calls, final_text = self._stream_turn(on_text)
+                # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
+                if final_tool_calls:
+                    self._append_tool_results(final_tool_calls, on_tool=on_tool_cb)
+                    final_tool_calls, final_text = self._stream_turn(on_text, allow_tools=False)
+                    self._append_assistant(final_text, final_tool_calls)
+                    if not final_tool_calls:
+                        return final_text or text
+                    self.logger.warning("收尾轮仍请求工具，强制以文本兜底")
+                    return final_text or text or "（已达到最大工具轮数，未得到文本响应）"
+                self._append_assistant(final_text, final_tool_calls)
+                return final_text or text
+            _, run_failure = self._append_tool_results(tool_calls, on_tool=on_tool_cb)
+            if run_failure:
+                debug_rounds += 1
+                if debug_rounds >= self.max_debug_rounds:
+                    # 达到上限：停止重试，注入结束指令让模型总结现状
+                    self.logger.warning("调试已达上限 %d 轮，停止重试", self.max_debug_rounds)
+                    self.messages.append(
+                        {
+                            "role": "system",
+                            "content": (
+                                f"调试已重试 {debug_rounds} 次仍失败。"
+                                "现在必须停止重试。总结：1) 已尝试的方案 2) 失败原因 "
+                                "3) 建议下一步（可留给学习者手动执行）。"
+                            ),
+                        }
+                    )
+                    final_tool_calls, final_text = self._stream_turn(on_text)
+                    self._append_assistant(final_text, final_tool_calls)
+                    if final_tool_calls:
+                        self._append_tool_results(final_tool_calls)
+                        return "（调试已达上限，已请模型总结现状）"
+                    return final_text
+                # 换方案重试
+                self.messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            f"上一步运行失败（第 {debug_rounds} 次）。失败信息：{run_failure[:500]}\n"
+                            "请分析失败原因，换一种不同的修复方案重试。"
+                            f"最多还能尝试 {self.max_debug_rounds - debug_rounds} 轮。"
+                        ),
+                    }
+                )
+                self.logger.info("run 失败，触发调试重试 %d/%d", debug_rounds, self.max_debug_rounds)
+            continue
+        msg = "（已达到最大工具轮数，未得到文本响应）"
+        on_text(msg)
+        return msg
+
+    def stream(self, user_message: str):
+        """生成器版流式响应，供 Web SSE 使用。产出 ('text'|'tool', payload)。
+
+        在独立线程中跑 chat()（其回调把事件塞入队列），本生成器按顺序产出。
+        """
+        import queue
+        import threading
+
+        events: queue.Queue = queue.Queue()
+
+        def worker() -> None:
+            try:
+                self.chat(
+                    user_message,
+                    on_stream=lambda t: events.put(("text", t)),
+                    on_tool=lambda t: events.put(("tool", t)),
+                )
+            except Exception as e:  # noqa: BLE001
+                events.put(("error", str(e)))
+            finally:
+                events.put(("done", ""))
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        while True:
+            kind, payload = events.get()
+            if kind == "done":
+                break
+            yield kind, payload
