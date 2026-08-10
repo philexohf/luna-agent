@@ -66,20 +66,20 @@
   .msg h1, .msg h2, .msg h3, .msg h4 { margin:12px 0 6px; }
   .msg.user { align-self:flex-end; background:rgba(91,140,255,.14); color:var(--text); white-space:pre-wrap; border:1px solid rgba(91,140,255,.28); border-radius:18px 18px 6px 18px; }
   .bot { align-self:flex-start; background:var(--panel); border:1px solid var(--border); }
-  .bot.style-warm { border-color:#d6dce5; background:rgba(214,220,229,.10); }
-  .bot.style-strict { border-color:#8fb3ff; background:rgba(143,179,255,.10); }
-  .bot.style-blunt { border-color:#c06a9f; background:rgba(192,106,159,.10); }
+  .bot.style-luna { border-color:#d6dce5; background:rgba(214,220,229,.10); }
+  .bot.style-artemis { border-color:#8fb3ff; background:rgba(143,179,255,.10); }
+  .bot.style-ishtar { border-color:#c06a9f; background:rgba(192,106,159,.10); }
   .bot.style-aurora { border-color:#f2c879; background:rgba(242,200,121,.10); }
-  .bot.style-spring { border-color:#7ddb8a; background:rgba(125,219,138,.10); }
+  .bot.style-ostara { border-color:#7ddb8a; background:rgba(125,219,138,.10); }
   .bot.phase-planning { border-left:3px solid #ffb454; }
   .bot.phase-executing { border-left:3px solid #2ecc71; }
   .tool { align-self:flex-start; background:#20242f; border:1px dashed #3a4157; color:#a5adc2; font-size:12px; font-family:Consolas, monospace; padding:6px 12px; border-radius:8px; }
   .avatar { width:60px; height:60px; border-radius:50%; flex:none; object-fit:cover; margin-top:2px; box-shadow:0 0 0 3px var(--border); }
-  .avatar.style-warm { box-shadow:0 0 0 3px #d6dce5, 0 0 14px rgba(214,220,229,.45); }
-  .avatar.style-strict { box-shadow:0 0 0 3px #8fb3ff, 0 0 14px rgba(143,179,255,.45); }
-  .avatar.style-blunt { box-shadow:0 0 0 3px #c06a9f, 0 0 14px rgba(192,106,159,.45); }
+  .avatar.style-luna { box-shadow:0 0 0 3px #d6dce5, 0 0 14px rgba(214,220,229,.45); }
+  .avatar.style-artemis { box-shadow:0 0 0 3px #8fb3ff, 0 0 14px rgba(143,179,255,.45); }
+  .avatar.style-ishtar { box-shadow:0 0 0 3px #c06a9f, 0 0 14px rgba(192,106,159,.45); }
   .avatar.style-aurora { box-shadow:0 0 0 3px #f2c879, 0 0 14px rgba(242,200,121,.45); }
-  .avatar.style-spring { box-shadow:0 0 0 3px #7ddb8a, 0 0 14px rgba(125,219,138,.45); }
+  .avatar.style-ostara { box-shadow:0 0 0 3px #7ddb8a, 0 0 14px rgba(125,219,138,.45); }
   .cursor::after { content:"▍"; animation:blink 1s infinite; }
   @keyframes blink { 50% { opacity:0; } }
   #inputbar { padding:14px 20px; background:var(--panel); border-top:1px solid var(--border); display:flex; gap:10px; }
@@ -126,11 +126,11 @@
 <header>
   <h1>GleamLM 露娜智能体</h1>
   <select id="styleSel" title="切换导师人格">
-    <option value="warm">露娜【温和】</option>
-    <option value="strict">阿尔忒弥斯【严肃】</option>
-    <option value="blunt">伊什塔尔【暴躁】</option>
+    <option value="luna">露娜【温和】</option>
+    <option value="artemis">阿尔忒弥斯【严肃】</option>
+    <option value="ishtar">伊什塔尔【暴躁】</option>
     <option value="aurora">欧若拉【阳光】</option>
-    <option value="spring">奥斯特拉【幽默】</option>
+    <option value="ostara">奥斯特拉【幽默】</option>
   </select>
   <span id="phaseBadge" class="phase-planning">● 规划 · 只读</span>
   <span class="spacer"></span>
@@ -171,14 +171,14 @@
   let phase = "plan";
 
   const personaAvatars = {
-    warm: "/images/Luna.png?v=2",
-    strict: "/images/Artemis.png?v=2",
-    blunt: "/images/Ishtar.png?v=2",
+    luna: "/images/Luna.png?v=2",
+    artemis: "/images/Artemis.png?v=2",
+    ishtar: "/images/Ishtar.png?v=2",
     aurora: "/images/Aurora.png?v=2",
-    spring: "/images/Ostara.png?v=2",
+    ostara: "/images/Ostara.png?v=2",
   };
-  let currentAvatar = personaAvatars.warm;
-  let currentStyle = "warm";
+  let currentAvatar = personaAvatars.luna;
+  let currentStyle = "luna";
 
   function applyAvatar() {
     chat.querySelectorAll(".row:not(.user) .avatar").forEach(av => {
@@ -187,7 +187,7 @@
       av.className = "avatar style-" + currentStyle;
     });
     chat.querySelectorAll(".row:not(.user) .msg.bot").forEach(msg => {
-      msg.classList.remove("style-warm", "style-strict", "style-blunt", "style-aurora", "style-spring");
+      msg.classList.remove("style-luna", "style-artemis", "style-ishtar", "style-aurora", "style-ostara");
       msg.classList.add("style-" + currentStyle);
     });
   }
@@ -272,9 +272,9 @@
       `<span class="meta-item clickable" id="projectBadge" title="点击切换项目"><span class="dot project"></span><span class="k">项目</span><b title="${d.project_root}">${d.project_root.split("\\").pop()}</b></span>` +
       `<span class="meta-item clickable${d.has_api_key ? " key-ok" : ""}" id="modelBadge" title="点击设置 API Key"><span class="dot model ${d.has_api_key ? "key-ok" : ""}"></span><span class="k">模型</span><b>${d.model}</b></span>`;
     phase = d.phase || "plan";
-    styleSel.value = d.style || "warm";
-    currentStyle = d.style || "warm";
-    currentAvatar = personaAvatars[d.style] || personaAvatars.warm;
+    styleSel.value = d.style || "luna";
+    currentStyle = d.style || "luna";
+    currentAvatar = personaAvatars[d.style] || personaAvatars.luna;
     renderPhase();
     renderRagToggle(!!d.rag_enabled);
     renderToolToggle(!!d.tools_enabled);
@@ -332,8 +332,8 @@
       addSystemBubble(`已切换到项目：**${d.project_root}**，对话已重置，开始提问吧~`);
       fetch("/api/info").then(r => r.json()).then(i => {
         phase = i.phase || "plan";
-        currentStyle = i.style || "warm";
-        currentAvatar = personaAvatars[i.style] || personaAvatars.warm;
+        currentStyle = i.style || "luna";
+        currentAvatar = personaAvatars[i.style] || personaAvatars.luna;
         const pb = document.getElementById("projectBadge");
         if (pb) { pb.querySelector("b").textContent = i.project_root.split("\\").pop(); pb.querySelector("b").title = i.project_root; }
         renderPhase();
@@ -351,9 +351,9 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ style: next }),
     }).then(r => r.json()).then(d => {
-      if (!d.ok) { styleSel.value = "warm"; return; }
-      currentStyle = d.style || "warm";
-      currentAvatar = personaAvatars[d.style] || personaAvatars.warm;
+      if (!d.ok) { styleSel.value = "luna"; return; }
+      currentStyle = d.style || "luna";
+      currentAvatar = personaAvatars[d.style] || personaAvatars.luna;
       applyAvatar();
       chat.innerHTML = "";
       toolPanel.innerHTML = "";

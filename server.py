@@ -40,7 +40,7 @@ class PhaseRequest(BaseModel):
 
 
 class StyleRequest(BaseModel):
-    style: str  # warm | strict | blunt | aurora | spring
+    style: str  # luna | artemis | ishtar | aurora | ostara
 
 
 class RagRequest(BaseModel):
@@ -141,7 +141,7 @@ def _build_agent(
         config_path=_config_path,
         interactive_confirm=False,
         phase=phase,
-        style=style or "warm",
+        style=style or "luna",
         tools_enabled=True,
         rag_enabled=False,
     )

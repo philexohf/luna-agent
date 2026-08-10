@@ -34,17 +34,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # 通用教学导师 → 技能绑定（skill 为 luna_agent/prompts/skills/ 下的 md 文件名）
         "luna": {
             "role": "理性架构导师",
-            "style": "warm",
+            "style": "luna",
             "skills": ["snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
         },
         "artemis": {
             "role": "实干执行导师",
-            "style": "strict",
+            "style": "artemis",
             "skills": ["scaffold", "scenario", "quiz", "plan"],
         },
         "ishtar": {
             "role": "攻坚鞭策导师",
-            "style": "blunt",
+            "style": "ishtar",
             "skills": ["diagnose", "deep-probe", "escalate", "correct"],
         },
         "aurora": {
@@ -54,7 +54,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         "ostara": {
             "role": "轻松启蒙导师",
-            "style": "spring",
+            "style": "ostara",
             "skills": ["fun", "translate", "rebuild", "simplify"],
         },
     },

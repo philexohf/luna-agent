@@ -14,7 +14,7 @@ agent:
 mentors:
   luna:
     role: 理性架构导师
-    style: warm
+    style: luna
     skills:
     - snapshot
     - decompose
@@ -24,7 +24,7 @@ mentors:
     - archive
   artemis:
     role: 实干执行导师
-    style: strict
+    style: artemis
     skills:
     - scaffold
     - scenario
@@ -32,7 +32,7 @@ mentors:
     - plan
   ishtar:
     role: 攻坚鞭策导师
-    style: blunt
+    style: ishtar
     skills:
     - diagnose
     - deep-probe
@@ -48,7 +48,7 @@ mentors:
     - review
   ostara:
     role: 轻松启蒙导师
-    style: spring
+    style: ostara
     skills:
     - fun
     - translate

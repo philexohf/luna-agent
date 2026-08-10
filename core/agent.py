@@ -37,7 +37,7 @@ from .tools import Tool, make_tools
 # 规划阶段只暴露只读工具（Tool.readonly）；写工具（run/edit/write/memory_save）仅执行阶段可用
 
 # 教学人格 → 记忆库命名空间（各导师各自独立的长期记忆）
-STYLE_NAMESPACES = {"warm": "luna", "strict": "artemis", "blunt": "ishtar", "aurora": "aurora", "spring": "ostara"}
+STYLE_NAMESPACES = {"luna": "luna", "artemis": "artemis", "ishtar": "ishtar", "aurora": "aurora", "ostara": "ostara"}
 
 
 class TeachingAgent:
@@ -49,7 +49,7 @@ class TeachingAgent:
         interactive_confirm: bool | None = None,
         confirm_callback: Callable[[str, dict[str, Any]], bool] | None = None,
         phase: str = "plan",
-        style: str = "warm",
+        style: str = "luna",
         tools_enabled: bool = True,
         rag_enabled: bool = True,
     ):
@@ -80,7 +80,7 @@ class TeachingAgent:
             snapshot_dir=snap_cfg.get("dir", "snapshots"),
             max_keep=int(snap_cfg.get("max_keep", 50)),
         )
-        self.style = style if style in ("warm", "strict", "blunt", "aurora", "spring") else "warm"
+        self.style = style if style in ("luna", "artemis", "ishtar", "aurora", "ostara") else "luna"
         self.memory = MemoryStore(
             self.agent_root,
             memory_dir=mem_cfg.get("dir", "memory"),
@@ -209,14 +209,14 @@ class TeachingAgent:
         self.logger.info("阶段切换 → %s（状态 %s）", phase, self.state)
 
     def set_style(self, style: str) -> None:
-        """切换教学性格（warm/strict/blunt/aurora/spring），重建 system prompt。
+        """切换教学性格（luna/artemis/ishtar/aurora/ostara），重建 system prompt。
 
         切换会重置对话历史：模型对旧性格的自述（如「我平时用温润温和」）有强惯性，
         仅更新 system prompt 不足以覆盖；重置历史保证新性格立即生效。
         底层铁律（只读/权限/严谨性）由系统 prompt 固定，不随性格改变。
         """
-        if style not in ("warm", "strict", "blunt", "aurora", "spring"):
-            raise ValueError(f"未知教学人格: {style}（可选 warm / strict / blunt / aurora / spring）")
+        if style not in ("luna", "artemis", "ishtar", "aurora", "ostara"):
+            raise ValueError(f"未知教学人格: {style}（可选 luna / artemis / ishtar / aurora / ostara）")
         if style == self.style:
             return
         self.style = style
@@ -291,7 +291,7 @@ class TeachingAgent:
         if not os.path.isfile(path):
             return f"\n\n# 当前人格：{style}"
         text = self._read_prompt_file(path)
-        key_map = {"warm": "露娜", "strict": "阿尔忒弥斯", "blunt": "伊什塔尔", "aurora": "欧若拉", "spring": "奥斯特拉"}
+        key_map = {"luna": "露娜", "artemis": "阿尔忒弥斯", "ishtar": "伊什塔尔", "aurora": "欧若拉", "ostara": "奥斯特拉"}
         label = key_map.get(style, style)
         # 一次正则扫描定位所有「## 人格名（」标题的偏移，O(n) 而非逐段 index 全量搜
         matches = list(re.finditer(r"^## ([^（\n]+)（", text, re.M))
