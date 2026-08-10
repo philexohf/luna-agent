@@ -34,27 +34,27 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "luna": {
             "role": "理性架构导师",
             "style": "warm",
-            "skills": ["gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
+            "skills": ["snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
         },
         "artemis": {
             "role": "实干执行导师",
             "style": "strict",
-            "skills": ["gleamlm", "scaffold", "scenario", "quiz", "plan"],
+            "skills": ["scaffold", "scenario", "quiz", "plan"],
         },
         "ishtar": {
             "role": "攻坚鞭策导师",
             "style": "blunt",
-            "skills": ["gleamlm", "diagnose", "deep-probe", "escalate", "correct"],
+            "skills": ["diagnose", "deep-probe", "escalate", "correct"],
         },
         "aurora": {
             "role": "远景规划导师",
             "style": "aurora",
-            "skills": ["gleamlm", "plan", "target", "moderate", "review"],
+            "skills": ["plan", "target", "moderate", "review"],
         },
         "ostara": {
             "role": "轻松启蒙导师",
             "style": "spring",
-            "skills": ["gleamlm", "fun", "translate", "rebuild", "simplify"],
+            "skills": ["fun", "translate", "rebuild", "simplify"],
         },
     },
     "permissions": {

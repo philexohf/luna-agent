@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "luna_agent"
 version = "0.1.0"
-description = "GleamLM 露娜智能体 — 独立运行的 LLM 预训练教学助手"
+description = "GleamLM 露娜智能体 — 独立运行的通用 LLM 教学助手"
 readme = "README.md"
 license = "Apache-2.0"
 authors = [{ name = "Zhang Fei" }]
