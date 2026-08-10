@@ -258,14 +258,16 @@ class TeachingAgent:
             text = f.read()
         key_map = {"warm": "露娜", "strict": "阿尔忒弥斯", "blunt": "伊什塔尔", "aurora": "欧若拉", "spring": "奥斯特拉"}
         label = key_map.get(style, style)
-        # 保留头部说明与当前人格段落，其余人格段落折叠为一行提及
-        header, _, _ = text.partition("\n## 人格：露娜")
+        # styles.md 段落形如「## 露娜（warm，默认）——理性架构」，按「## 人格名（」切分
+        header, _, _ = text.partition("\n## 露娜（")
         current = ""
         for key, name in key_map.items():
-            marker = f"## 人格：{name}"
+            marker = f"## {name}（"
             if marker in text:
                 start = text.index(marker)
-                nxt = text.index("\n## 人格：", start + 1) if "\n## 人格：" in text[start + 1:] else text.index("# 当前人格")
+                nxt = text.find("\n## ", start + 1)
+                if nxt == -1:
+                    nxt = text.index("# 当前人格")
                 if key == style:
                     current = text[start:nxt].strip()
         tail = text[text.index("# 当前人格"):].strip() if "# 当前人格" in text else ""
