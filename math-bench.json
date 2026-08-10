@@ -1,0 +1,81 @@
+{
+  "linear_1": {
+    "kind": "linear",
+    "expression": "3*x + 5 = 17",
+    "operation": "solve",
+    "expected": "4"
+  },
+  "linear_2": {
+    "kind": "linear",
+    "expression": "7*x - 4 = 24",
+    "operation": "solve",
+    "expected": "4"
+  },
+  "linear_frac": {
+    "kind": "linear",
+    "expression": "x/2 + 3 = 8",
+    "operation": "solve",
+    "expected": "10"
+  },
+  "quad_1": {
+    "kind": "quadratic",
+    "expression": "x**2 - 5*x + 6 = 0",
+    "operation": "solve",
+    "expected": "2; 3"
+  },
+  "quad_2": {
+    "kind": "quadratic",
+    "expression": "x**2 = 9",
+    "operation": "solve",
+    "expected": "-3; 3"
+  },
+  "sqrt_8": {
+    "kind": "radical",
+    "expression": "sqrt(8)",
+    "operation": "simplify",
+    "expected": "2*sqrt(2)"
+  },
+  "frac_add": {
+    "kind": "fraction",
+    "expression": "1/3 + 1/6",
+    "operation": "simplify",
+    "expected": "1/2"
+  },
+  "frac_mul": {
+    "kind": "fraction",
+    "expression": "2/5 * 3/4",
+    "operation": "simplify",
+    "expected": "3/10"
+  },
+  "percent_1": {
+    "kind": "percent",
+    "expression": "200 * 15/100",
+    "operation": "evalf",
+    "expected": "30"
+  },
+  "deriv_poly": {
+    "kind": "calculus",
+    "expression": "x**3 - 2*x + 1",
+    "operation": "diff",
+    "expected": "3*x**2 - 2"
+  },
+  "integral_poly": {
+    "kind": "calculus",
+    "expression": "2*x",
+    "operation": "integrate",
+    "expected": "x**2"
+  },
+  "pow_2_10": {
+    "kind": "arithmetic",
+    "expression": "2**10",
+    "operation": "simplify",
+    "expected": "1024"
+  },
+  "limit_1": {
+    "kind": "calculus",
+    "expression": "(x**2 - 1)/(x - 1)",
+    "operation": "limit",
+    "at": "1",
+    "expected": "2"
+  }
+}

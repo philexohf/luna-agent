@@ -35,33 +35,33 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "luna": {
             "role": "理性架构导师",
             "style": "luna",
-            "skills": ["readiness", "gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
+            "skills": ["readiness", "math-tutor", "gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
         },
         "artemis": {
             "role": "实干执行导师",
             "style": "artemis",
-            "skills": ["readiness", "scaffold", "scenario", "quiz", "plan"],
+            "skills": ["readiness", "math-tutor", "scaffold", "scenario", "quiz", "plan"],
         },
         "ishtar": {
             "role": "攻坚鞭策导师",
             "style": "ishtar",
-            "skills": ["readiness", "diagnose", "deep-probe", "escalate", "correct"],
+            "skills": ["readiness", "math-tutor", "diagnose", "deep-probe", "escalate", "correct"],
         },
         "aurora": {
             "role": "远景规划导师",
             "style": "aurora",
-            "skills": ["readiness", "plan", "target", "moderate", "review"],
+            "skills": ["readiness", "math-tutor", "plan", "target", "moderate", "review"],
         },
         "ostara": {
             "role": "轻松启蒙导师",
             "style": "ostara",
-            "skills": ["readiness", "fun", "translate", "rebuild", "simplify"],
+            "skills": ["readiness", "math-tutor", "fun", "translate", "rebuild", "simplify"],
         },
     },
     "permissions": {
         "interactive_confirm": False,
         "editable_exts": [".py", ".yaml", ".yml", ".md", ".txt", ".json"],
-        "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules", "core", "prompts", "api_key.json", "rag_index"],
+        "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules", "core", "prompts", "api_key.json", "rag_index", "config.yaml", "memory", "snapshots", "RAG", "server.py", "cli.py", "scripts", "docs", "logs", "luna_agent.egg-info", ".pytest_cache", ".vscode", "math-bench.json", "README.md"],
         "deny_fragments": [
             "rm -rf", "del /s", "format", "shutdown", "taskkill",
             ">", ">>", "|", "&&", "||", "&",

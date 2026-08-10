@@ -17,6 +17,7 @@ mentors:
     style: luna
     skills:
     - readiness
+    - math-tutor
     - gleamlm
     - snapshot
     - decompose
@@ -29,6 +30,7 @@ mentors:
     style: artemis
     skills:
     - readiness
+    - math-tutor
     - scaffold
     - scenario
     - quiz
@@ -38,6 +40,7 @@ mentors:
     style: ishtar
     skills:
     - readiness
+    - math-tutor
     - diagnose
     - deep-probe
     - escalate
@@ -47,6 +50,7 @@ mentors:
     style: aurora
     skills:
     - readiness
+    - math-tutor
     - plan
     - target
     - moderate
@@ -56,6 +60,7 @@ mentors:
     style: ostara
     skills:
     - readiness
+    - math-tutor
     - fun
     - translate
     - rebuild
@@ -79,6 +84,20 @@ permissions:
   - prompts
   - api_key.json
   - rag_index
+  - config.yaml
+  - memory
+  - snapshots
+  - RAG
+  - server.py
+  - cli.py
+  - scripts
+  - docs
+  - logs
+  - luna_agent.egg-info
+  - .pytest_cache
+  - .vscode
+  - math-bench.json
+  - README.md
   deny_fragments:
   - rm -rf
   - del /s
@@ -142,3 +161,7 @@ traces:
 profile:
   enabled: true
   threshold: 20     # L3 画像合成阈值：累计 N 条事件后触发
+# -------- 执行反思（v3）--------
+reflect:
+  enabled: true
+  frequency: milestone  # always | milestone(仅状态变更工具后触发) | never

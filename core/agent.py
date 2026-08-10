@@ -116,6 +116,12 @@ class TeachingAgent:
                 chunk_overlap=int(rag_cfg.get("chunk_overlap", 100)),
             )
 
+        # 执行反思（v3）：execute 阶段工具调用后自检，动态调整教学策略
+        reflect_cfg = cfg.get("reflect")
+        reflect_cfg = reflect_cfg.to_dict() if hasattr(reflect_cfg, "to_dict") else {}
+        self.reflect_enabled = bool(reflect_cfg.get("enabled", True))
+        self.reflect_frequency = reflect_cfg.get("frequency", "milestone")
+
         # 权限策略与工具
         perm = cfg.get("permissions").to_dict() if hasattr(cfg, "get") else {}
         self.policy = SafetyPolicy.from_config(cfg)
@@ -673,6 +679,29 @@ class TeachingAgent:
                 self._append_assistant(final_text, final_tool_calls)
                 return final_text or text
             _, run_failure = self._append_tool_results(tool_calls, on_tool=on_tool_cb)
+
+            # ── Reflect 自检（v3）：execute 阶段每步后内部复盘 ──
+            if self.reflect_enabled and self.phase == "execute":
+                _stateful_tools = {
+                    "run", "edit", "write", "quiz_start", "quiz_answer", "memory_save",
+                }
+                _should_reflect = self.reflect_frequency == "always" or (
+                    self.reflect_frequency == "milestone"
+                    and any(tc["name"] in _stateful_tools
+                            for tc in tool_calls.values() if tc.get("name"))
+                )
+                if _should_reflect:
+                    self.messages.append({
+                        "role": "system",
+                        "content": (
+                            "[执行自检 — 内部判断，不要对用户输出这段话]\n"
+                            "检查上一步结果：是否达到预期？学生理解程度如何？"
+                            "下一步需要调整吗？\n"
+                            "→ 一切正常：直接继续，不提\"自检\"二字\n"
+                            "→ 需要调整：自然地改变策略，不显式说\"我调整了计划\""
+                        ),
+                    })
+
             if run_failure:
                 debug_rounds += 1
                 if debug_rounds >= self.max_debug_rounds:
