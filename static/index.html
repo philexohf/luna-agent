@@ -86,7 +86,7 @@
   #input { flex:1; background:var(--bg); border:1px solid var(--border); color:var(--text); padding:10px 14px; border-radius:8px; font-size:14px; outline:none; transition:border-color .3s, box-shadow .3s; }
   body[data-phase="plan"] #input:focus { border-color:#ffb454; box-shadow:0 0 0 3px rgba(255,180,84,.15); }
   body[data-phase="execute"] #input:focus { border-color:#2ecc71; box-shadow:0 0 0 3px rgba(46,204,113,.15); }
-  #send { color:#fff; border:none; padding:0 24px; border-radius:8px; cursor:pointer; font-size:14px; font-weight:700; transition:filter .2s, transform .1s, box-shadow .2s; text-shadow:0 1px 2px rgba(0,0,0,.25); }
+  #send { color:#fff; border:none; width:40px; height:40px; border-radius:50%; cursor:pointer; font-size:22px; font-weight:900; transition:filter .2s,transform .1s,box-shadow .2s; display:flex; align-items:center; justify-content:center; padding:0; text-shadow:0 1px 2px rgba(0,0,0,.25); flex:none; }
   body[data-phase="plan"] #send { background:linear-gradient(135deg,#ff9f43,#ffb454); box-shadow:0 2px 8px rgba(255,180,84,.35); }
   body[data-phase="plan"] #send:hover:not(:disabled) { filter:brightness(1.12); box-shadow:0 3px 14px rgba(255,180,84,.5); }
   body[data-phase="execute"] #send { background:linear-gradient(135deg,#27ae60,#2ecc71); box-shadow:0 2px 8px rgba(46,204,113,.35); }
@@ -99,10 +99,14 @@
   #phaseBtn.switch .thumb { position:absolute; z-index:1; top:3px; bottom:3px; width:50%; border-radius:16px; background:var(--accent); transition:transform .3s cubic-bezier(.4,0,.2,1), background .3s; }
   #phaseBtn.switch[data-on="plan"] .thumb { transform:translateX(0); background:linear-gradient(90deg,#ff9f43,#ffb454); box-shadow:0 0 12px rgba(255,180,84,.5); }
   #phaseBtn.switch[data-on="execute"] .thumb { transform:translateX(100%); background:linear-gradient(90deg,#2ecc71,#27ae60); box-shadow:0 0 12px rgba(46,204,113,.5); }
-  #stateBtn { background:var(--panel); color:var(--dim); border:1px solid var(--border); padding:6px 12px; border-radius:8px; cursor:pointer; font-size:12px; }
-  #toolToggle { background:var(--panel); color:var(--dim); border:1px solid var(--border); padding:6px 12px; border-radius:8px; cursor:pointer; font-size:12px; }
-  #toolToggle.on { color:var(--accent); border-color:var(--accent); box-shadow:0 0 8px rgba(91,140,255,.28); }
-  #stateBtn.on { color:var(--accent); border-color:var(--accent); box-shadow:0 0 8px rgba(91,140,255,.28); }
+  #stateBtn { width:32px; height:32px; border-radius:50%; background:transparent; color:var(--accent); border:1px solid var(--accent); cursor:pointer; font-size:16px; display:flex; align-items:center; justify-content:center; padding:0; transition:box-shadow .2s; flex:none; }
+  #stateBtn:hover { box-shadow:0 0 8px rgba(91,140,255,.35); }
+  #toolToggle { width:32px; height:32px; border-radius:50%; background:var(--panel); color:var(--dim); border:1px solid var(--border); cursor:pointer; font-size:16px; display:flex; align-items:center; justify-content:center; padding:0; transition:border-color .2s,box-shadow .2s,color .2s; flex:none; }
+  #toolToggle:hover { border-color:var(--accent); color:#fff; }
+  #toolToggle.on { color:var(--accent); border-color:var(--accent); box-shadow:0 0 8px rgba(91,140,255,.35); }
+  #toolDropToggle { width:18px; height:32px; background:none; border:none; color:var(--dim); cursor:pointer; font-size:11px; padding:0; flex:none; transition:color .2s; }
+  #toolDropToggle:hover { color:#fff; }
+  #stateBtn.on { color:#e6e9f0; border-color:#5a6170; box-shadow:0 0 6px rgba(230,233,240,.15); }
   .rag-switch { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:14px; cursor:pointer; background:var(--panel); border:1px solid var(--border); transition:border-color .3s, box-shadow .3s; }
   .rag-switch:hover { border-color:#d9a45c; }
   .rag-label { font-size:11px; font-weight:600; letter-spacing:.5px; color:var(--dim); transition:color .3s; }
@@ -115,10 +119,20 @@
   #styleSel { background:var(--panel); color:var(--text); border:1px solid var(--border); padding:6px 10px; border-radius:8px; font-size:12px; cursor:pointer; outline:none; }
   #statePanel { background:#10131b; border-bottom:1px solid var(--border); padding:10px 20px; font-family:Consolas, monospace; font-size:12px; color:var(--dim); max-height:180px; overflow-y:auto; }
   #statePanel b { color:var(--text); }
-  #toolPanel { background:#10131b; border-bottom:1px solid var(--border); padding:10px 20px; font-family:Consolas, monospace; font-size:12px; color:var(--dim); max-height:200px; overflow-y:auto; }
-  #toolPanel .tl { display:flex; gap:8px; margin:3px 0; }
-  #toolPanel .tname { color:#5b8cff; font-weight:bold; }
-  #toolPanel .targs { color:#a5adc2; word-break:break-all; }
+  .tool-dropdown-wrapper { position:relative; display:flex; align-items:center; }
+  #toolPanel { position:absolute; top:100%; right:0; margin-top:6px; width:380px; max-height:340px; overflow-y:auto; background:#10131b; border:1px solid var(--border); border-radius:10px; box-shadow:0 12px 40px rgba(0,0,0,.65); z-index:100; padding:6px; font-family:Consolas,monospace; font-size:11px; }
+  .tool-bar { display:flex; justify-content:space-between; align-items:center; padding:2px 6px 6px; border-bottom:1px solid var(--border); margin-bottom:4px; color:var(--dim); font-size:11px; }
+  .tool-bar .collapse-all { color:var(--accent); cursor:pointer; background:none; border:1px solid transparent; padding:2px 8px; border-radius:4px; font-size:10px; transition:border-color .2s; }
+  .tool-bar .collapse-all:hover { border-color:var(--accent); }
+  #toolPanel .tl { display:flex; flex-wrap:wrap; gap:2px; align-items:flex-start; padding:3px 6px; cursor:pointer; border-radius:4px; transition:background .15s; margin:1px 0; }
+  #toolPanel .tl:hover { background:rgba(91,140,255,.08); }
+  #toolPanel .tl .t-arrow { flex:none; width:14px; font-size:9px; color:var(--accent); text-align:center; line-height:1.9; user-select:none; }
+  #toolPanel .tl .t-name { color:var(--accent); font-weight:bold; flex:none; }
+  #toolPanel .tl .t-summary { color:#a5adc2; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0; }
+  #toolPanel .tl.expanded .t-summary { display:none; }
+  #toolPanel .tl .t-detail { display:none; width:100%; padding:4px 0 4px 18px; color:#6b7390; word-break:break-all; white-space:pre-wrap; line-height:1.5; font-size:10px; }
+  #toolPanel .tl.expanded .t-detail { display:block; }
+  #toolPanel .tl-plain { color:var(--dim); padding:3px 6px; font-size:11px; }
   code { background:#232838; padding:1px 5px; border-radius:4px; font-family:Consolas, monospace; font-size:13px; }
 </style>
 </head>
@@ -144,15 +158,18 @@
     <span class="rag-label">RAG</span>
     <span class="rag-track"><span class="rag-knob"></span></span>
   </button>
-  <button id="toolToggle" title="开关工具调用（开启后 AI 可读代码/检索记忆/RAG）">工具调用</button>
-  <button id="stateBtn" title="查看任务状态流转">状态机</button>
+  <button id="stateBtn" title="查看任务状态流转">↻</button>
+  <span class="tool-dropdown-wrapper">
+    <button id="toolToggle" title="开关工具调用">⚙</button>
+    <button id="toolDropToggle" title="展开/收起调用记录">▶</button>
+    <div id="toolPanel" hidden></div>
+  </span>
 </header>
 <div id="statePanel" hidden></div>
-<div id="toolPanel"></div>
 <div id="chat"></div>
 <div id="inputbar">
   <input id="input" placeholder="问我任何代码项目、学科知识的任何问题，带你深入理解和学习；改代码请先切换到【执行】" autocomplete="off">
-  <button id="send">发送</button>
+  <button id="send">⇧</button>
 </div>
 <script>
   const chat = document.getElementById("chat");
@@ -214,13 +231,82 @@
     }).catch(() => statePanel.textContent = "无法获取状态");
   }
 
+  function _collapseAllTools() {
+    toolPanel.querySelectorAll(".tl.expanded").forEach(el => {
+      el.classList.remove("expanded");
+      const a = el.querySelector(".t-arrow");
+      if (a) a.textContent = "▶";
+    });
+  }
+
+  function _toggleToolEntry(el) {
+    const expanded = el.classList.toggle("expanded");
+    const a = el.querySelector(".t-arrow");
+    if (a) a.textContent = expanded ? "▼" : "▶";
+  }
+
+  function ensureToolBar() {
+    if (toolPanel.querySelector(".tool-bar")) return;
+    const bar = document.createElement("div");
+    bar.className = "tool-bar";
+    bar.innerHTML = '<span>调用记录</span><span class="collapse-all" title="全部收起" onclick="_collapseAllTools()">全部收起 ▲</span>';
+    toolPanel.prepend(bar);
+  }
+
+  function resetToolPanel() {
+    toolPanel.innerHTML = "";
+    ensureToolBar();
+  }
+
+  function escHtml(s) {
+    return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  }
+
   function addToolLog(info) {
-    const div = document.createElement("div");
-    div.className = "tl";
-    div.textContent = "🔧 " + info;
-    toolPanel.appendChild(div);
+    if (toolPanel.hidden) {
+      toolPanel.hidden = false;
+      updateDropArrow();
+    }
+    ensureToolBar();
+
+    const m = info.match(/^🔧\s+(\S+)\s+(.+)$/);
+    if (m) {
+      const name = m[1];
+      let raw = m[2];
+      let summary = raw;
+      try {
+        const args = JSON.parse(raw);
+        summary = Object.entries(args).map(([k, v]) => {
+          const vs = typeof v === "string" ? v : JSON.stringify(v);
+          return k + "=" + (vs.length > 50 ? vs.slice(0, 50) + "…" : vs);
+        }).join(", ");
+      } catch (e) {}
+      const div = document.createElement("div");
+      div.className = "tl";
+      div.setAttribute("onclick", "_toggleToolEntry(this)");
+      div.innerHTML =
+        '<span class="t-arrow">▶</span>' +
+        '<span class="t-name">' + escHtml(name) + "</span>" +
+        '<span class="t-summary">' + escHtml(summary) + "</span>" +
+        '<span class="t-detail">' + escHtml(raw) + "</span>";
+      toolPanel.appendChild(div);
+    } else {
+      const div = document.createElement("div");
+      div.className = "tl-plain";
+      div.textContent = info;
+      toolPanel.appendChild(div);
+    }
     toolPanel.scrollTop = toolPanel.scrollHeight;
   }
+
+  // 三角形按钮：展开/收起下拉面板
+  function updateDropArrow() {
+    toolDropToggle.textContent = toolPanel.hidden ? "▶" : "▼";
+  }
+  toolDropToggle.onclick = () => {
+    toolPanel.hidden = !toolPanel.hidden;
+    updateDropArrow();
+  };
 
   stateBtn.onclick = () => {
     const show = statePanel.hidden;
@@ -241,7 +327,7 @@
       return;
     }
     renderToolToggle(d.tools_enabled);
-    if (!d.tools_enabled) toolPanel.hidden = true;
+    if (!d.tools_enabled) { toolPanel.hidden = true; updateDropArrow(); }
     addToolLog(d.tools_enabled ? "工具调用已开启：AI 可读代码、检索记忆与 RAG" : "工具调用已关闭：AI 将直接回答，不调用工具");
   };
   ragToggle.onclick = async () => {
@@ -332,7 +418,7 @@
     }).then(r => r.json()).then(d => {
       if (!d.ok) { alert("切换失败：" + (d.error || "未知错误")); return; }
       chat.innerHTML = "";
-      toolPanel.innerHTML = "";
+      resetToolPanel();
       addSystemBubble(`已切换到项目：**${d.project_root}**，对话已重置，开始提问吧~`);
       fetch("/api/info").then(r => r.json()).then(i => {
         phase = i.phase || "plan";
@@ -360,7 +446,7 @@
       currentAvatar = personaAvatars[d.style] || personaAvatars.luna;
       applyAvatar();
       chat.innerHTML = "";
-      toolPanel.innerHTML = "";
+      resetToolPanel();
       const name = styleSel.selectedOptions[0].textContent || "";
       addSystemBubble(`已切换导师：**${name}**，对话已重置，重新打个招呼吧~`);
     });
