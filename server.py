@@ -191,6 +191,7 @@ def info() -> dict:
         "state": agent.state,
         "tools_enabled": agent.tools_enabled,
         "rag_enabled": agent.rag_enabled,
+        "rag_warm": bool(agent.rag and agent.rag.is_warm()),
         "active_tools": [t.name for t in agent.tools],
     }
 
@@ -316,9 +317,10 @@ def set_rag(req: RagRequest) -> dict:
         return {
             "ok": True,
             "rag_enabled": agent.rag_enabled,
+            "rag_warm": bool(agent.rag and agent.rag.is_warm()),
             "active_tools": [t.name for t in agent.tools],
         }
-    return {"ok": False, "error": "RAG 知识库在配置层已禁用，无法开启", "rag_enabled": False}
+    return {"ok": False, "error": "RAG 知识库在配置层已禁用，无法开启", "rag_enabled": False, "rag_warm": False}
 
 
 @app.post("/api/tools")
@@ -337,21 +339,39 @@ def set_tools(req: ToolsRequest) -> dict:
 async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     agent = get_agent()
     cancel = threading.Event()
+    loop = asyncio.get_running_loop()
+    q: asyncio.Queue = asyncio.Queue()
 
-    async def event_stream():
+    # 同步生成器迭代放独立线程，事件经 asyncio.Queue 桥接；
+    # 否则 agent.stream 内部忙循环会锁死事件循环（如 RAG 首次加载模型期间无事件产出）。
+    def worker() -> None:
         try:
             for kind, payload in agent.stream(req.message, cancel_event=cancel):
-                if await request.is_disconnected():
-                    cancel.set()
-                    break
-                if kind == "text":
-                    yield sse_pack("text", {"content": payload})
-                elif kind == "tool":
-                    yield sse_pack("tool", {"info": payload})
-                elif kind == "error":
-                    yield sse_pack("error", {"message": payload})
+                loop.call_soon_threadsafe(q.put_nowait, (kind, payload))
         except Exception as e:  # noqa: BLE001
-            yield sse_pack("error", {"message": str(e)})
+            loop.call_soon_threadsafe(q.put_nowait, ("error", str(e)))
+        finally:
+            loop.call_soon_threadsafe(q.put_nowait, ("done", ""))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    async def event_stream():
+        while True:
+            if await request.is_disconnected():
+                cancel.set()
+                break
+            try:
+                kind, payload = await asyncio.wait_for(q.get(), timeout=0.1)
+            except asyncio.TimeoutError:
+                continue
+            if kind == "text":
+                yield sse_pack("text", {"content": payload})
+            elif kind == "tool":
+                yield sse_pack("tool", {"info": payload})
+            elif kind == "error":
+                yield sse_pack("error", {"message": payload})
+            elif kind == "done":
+                break
         yield sse_pack("done", {})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

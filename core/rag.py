@@ -21,6 +21,20 @@ from dataclasses import dataclass
 from typing import Optional
 
 # ═══════════════════════════════════════════════════════════════════════
+# 离线强制：transformers 5.x 即使 local_files_only=True 仍会对 adapter_config.json
+# 发联网 HEAD，网络不可达时重试超时（数百秒）。模块加载即禁用 hub 网络，
+# 保证 BGE 模型永远走本地缓存，绝不联网。
+# ═══════════════════════════════════════════════════════════════════════
+for _hf_offline_key in (
+    "HF_HUB_OFFLINE",
+    "TRANSFORMERS_OFFLINE",
+    "HF_DATASETS_OFFLINE",
+    "HF_EVALUATE_OFFLINE",
+    "HF_HUB_DISABLE_TELEMETRY",
+):
+    os.environ.setdefault(_hf_offline_key, "1")
+
+# ═══════════════════════════════════════════════════════════════════════
 # Chunking — 结构感知分块
 # ═══════════════════════════════════════════════════════════════════════
 # 字符硬切会切断句子与章节标题，且丢失溯源。工业级做法是结构感知：
@@ -193,12 +207,15 @@ class BGEEncoder:
         if self._model is not None:
             return
         import os as _os
+
+        # transformers 5.x 加载后仍会探测 adapter 文件（联网 HEAD），仅靠 local_files_only
+        # 无法完全拦截（huggingface_hub 仍会发 HEAD）。进程级禁用网络，彻底阻断。
+        for _k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE",
+                   "HF_EVALUATE_OFFLINE", "HF_TRAINER_OFFLINE", "HF_HUB_DISABLE_TELEMETRY"):
+            _os.environ.setdefault(_k, "1")
         import torch
         from transformers import AutoModel, AutoTokenizer
 
-        # transformers 5.x 加载后仍会探测 adapter 文件（联网 HEAD），必须强 offline
-        _os.environ["HF_HUB_OFFLINE"] = "1"
-        _os.environ["TRANSFORMERS_OFFLINE"] = "1"
         self._tokenizer = AutoTokenizer.from_pretrained(self.model_name, local_files_only=True)
         self._model = AutoModel.from_pretrained(self.model_name, local_files_only=True)
         self._model.eval()
@@ -224,6 +241,10 @@ class BGEEncoder:
 
     def encode_query(self, query: str) -> list[float]:
         return self.encode([_QUERY_INSTRUCTION + query])[0]
+
+    def warmup(self) -> None:
+        """后台预加载模型，避免首次检索时的长时间阻塞。幂等：已加载则直接返回。"""
+        self._ensure()
 
 
 class VectorIndex:
@@ -332,6 +353,21 @@ class KnowledgeBase:
         self.bm25 = SimpleRetriever()
         self.vector = VectorIndex(self.encoder)
         self._loaded = False
+        self._warm: bool | None = None  # None=未预热 True=预热完成 False=预热失败
+
+    def is_warm(self) -> bool:
+        return bool(self._warm)
+
+    def warmup(self) -> None:
+        """后台预加载 embedding 模型与向量索引。幂等；失败不影响后续按需加载。"""
+        if self._warm:
+            return
+        try:
+            self.encoder.warmup()
+            self.load(rebuild=True)
+            self._warm = True
+        except Exception:  # noqa: BLE001
+            self._warm = False
 
     # ---------- 索引构建 ----------
 
@@ -426,15 +462,19 @@ class KnowledgeBase:
         directory = os.path.join(self.root, self.rag_dir)
         if not os.path.isdir(directory):
             self._loaded = True
+            self._warm = True
             return 0
         if not any(fn.endswith((".md", ".txt")) for fn in os.listdir(directory)):
             self._loaded = True
+            self._warm = True
             return 0
         if rebuild and self._load_cache():
             self._loaded = True
+            self._warm = True
             return len(self.chunks)
         n = self._build_from_scratch()
         self._loaded = True
+        self._warm = True
         return n
 
     # ---------- 检索 ----------

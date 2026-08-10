@@ -99,19 +99,29 @@
   #phaseBtn.switch .thumb { position:absolute; z-index:1; top:3px; bottom:3px; width:50%; border-radius:16px; background:var(--accent); transition:transform .3s cubic-bezier(.4,0,.2,1), background .3s; }
   #phaseBtn.switch[data-on="plan"] .thumb { transform:translateX(0); background:linear-gradient(90deg,#ff9f43,#ffb454); box-shadow:0 0 12px rgba(255,180,84,.5); }
   #phaseBtn.switch[data-on="execute"] .thumb { transform:translateX(100%); background:linear-gradient(90deg,#2ecc71,#27ae60); box-shadow:0 0 12px rgba(46,204,113,.5); }
-  #stateBtn { width:32px; height:32px; border-radius:50%; background:transparent; color:var(--accent); border:1px solid var(--accent); cursor:pointer; font-size:16px; display:flex; align-items:center; justify-content:center; padding:0; transition:box-shadow .2s; flex:none; }
-  #stateBtn:hover { box-shadow:0 0 8px rgba(91,140,255,.35); }
+  #stateBtn { width:32px; height:32px; border-radius:50%; background:transparent; cursor:pointer; font-size:16px; display:flex; align-items:center; justify-content:center; padding:0; transition:border-color .3s,color .3s,box-shadow .3s; flex:none; color:var(--accent); border:1px solid var(--accent); }
+  #stateBtn:hover { box-shadow:0 0 8px rgba(91,140,255,.25); }
+  #stateBtn.st-idle { color:var(--dim); border-color:var(--dim); }
+  #stateBtn.st-planning { color:#ffb454; border-color:#ffb454; }
+  #stateBtn.st-pending_confirm { color:#b48cff; border-color:#b48cff; }
+  #stateBtn.st-executing { color:#2ecc71; border-color:#2ecc71; }
+  #stateBtn.st-rollback { color:#e74c3c; border-color:#e74c3c; }
+  #stateBtn.on { box-shadow:0 0 10px currentColor; }
   #toolToggle { width:32px; height:32px; border-radius:50%; background:var(--panel); color:var(--dim); border:1px solid var(--border); cursor:pointer; font-size:16px; display:flex; align-items:center; justify-content:center; padding:0; transition:border-color .2s,box-shadow .2s,color .2s; flex:none; }
   #toolToggle:hover { border-color:var(--accent); color:#fff; }
   #toolToggle.on { color:var(--accent); border-color:var(--accent); box-shadow:0 0 8px rgba(91,140,255,.35); }
   #toolDropToggle { width:18px; height:32px; background:none; border:none; color:var(--dim); cursor:pointer; font-size:11px; padding:0; flex:none; transition:color .2s; }
   #toolDropToggle:hover { color:#fff; }
-  #stateBtn.on { color:#e6e9f0; border-color:#5a6170; box-shadow:0 0 6px rgba(230,233,240,.15); }
   .rag-switch { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:14px; cursor:pointer; background:var(--panel); border:1px solid var(--border); transition:border-color .3s, box-shadow .3s; }
   .rag-switch:hover { border-color:#d9a45c; }
   .rag-label { font-size:11px; font-weight:600; letter-spacing:.5px; color:var(--dim); transition:color .3s; }
   .rag-switch.on .rag-label { color:#f0c674; }
   .rag-switch.on { border-color:rgba(217,164,92,.55); box-shadow:0 0 10px rgba(217,164,92,.28); }
+  .rag-switch.loading { border-color:rgba(217,164,92,.75); box-shadow:0 0 10px rgba(217,164,92,.45); animation:rag-pulse 1.2s ease-in-out infinite; }
+  .rag-switch.loading .rag-label { color:#ffcf6e; }
+  .rag-switch.ready.on { border-color:#2ecc71; box-shadow:0 0 10px rgba(46,204,113,.45); }
+  .rag-switch.ready.on .rag-label { color:#2ecc71; }
+  @keyframes rag-pulse { 0%,100% { box-shadow:0 0 8px rgba(217,164,92,.25); } 50% { box-shadow:0 0 14px rgba(217,164,92,.6); } }
   .rag-track { position:relative; width:28px; height:16px; border-radius:10px; background:#2a2f3d; transition:background .3s; flex:none; }
   .rag-switch.on .rag-track { background:linear-gradient(90deg,#b8863b,#e0a94e); }
   .rag-knob { position:absolute; top:2px; left:2px; width:12px; height:12px; border-radius:50%; background:#cbd2e0; transition:transform .3s cubic-bezier(.4,0,.2,1), background .3s; box-shadow:0 1px 3px rgba(0,0,0,.5); }
@@ -311,9 +321,29 @@
   stateBtn.onclick = () => {
     const show = statePanel.hidden;
     statePanel.hidden = !show;
-    stateBtn.classList.toggle("on", show);
-    if (show) renderStatePanel();
+    if (show) { stateBtn.classList.add("on"); renderStatePanel(); }
+    else stateBtn.classList.remove("on");
   };
+
+  // 定时轮询状态机，更新 ↻ 按钮颜色
+  let _lastState = "idle";
+  function applyStateClass(st) {
+    stateBtn.classList.remove("st-" + _lastState);
+    stateBtn.classList.add("st-" + st);
+    _lastState = st;
+  }
+  function pollState() {
+    fetch("/api/state").then(r => r.json()).then(d => {
+      if (d.current !== _lastState) {
+        applyStateClass(d.current);
+        if (!statePanel.hidden) renderStatePanel();
+      }
+    }).catch(() => {});
+  }
+  // 初始应用默认状态类
+  applyStateClass("idle");
+  setInterval(pollState, 2000);
+  pollState();
   toolToggle.onclick = async () => {
     const next = !toolToggle.classList.contains("on");
     const r = await fetch("/api/tools", {
@@ -342,14 +372,28 @@
       addToolLog("⚠️ " + (d.error || "RAG 开关失败"));
       return;
     }
-    renderRagToggle(d.rag_enabled);
-    addToolLog(d.rag_enabled ? "RAG 已开启：概念类问题将先检索教程" : "RAG 已关闭：不再加载/检索教程知识库");
+    renderRagToggle(d.rag_enabled, d.rag_warm);
+    addToolLog(d.rag_enabled ? "RAG 已开启：正在后台加载检索模型…" : "RAG 已关闭：不再加载/检索教程知识库");
+    if (d.rag_enabled) {
+      if (!d.rag_warm) pollRagStatus();
+    }
   };
 
-  function renderRagToggle(enabled) {
+  function renderRagToggle(enabled, warm) {
     ragToggle.classList.toggle("on", enabled);
     ragToggle.classList.toggle("off", !enabled);
+    ragToggle.classList.toggle("loading", !!(enabled && warm === false));
+    ragToggle.classList.toggle("ready", !!(enabled && warm));
     ragToggle.setAttribute("aria-pressed", enabled ? "true" : "false");
+  }
+
+  function pollRagStatus() {
+    fetch("/api/info").then(r => r.json()).then(d => {
+      renderRagToggle(!!d.rag_enabled, d.rag_warm);
+      if (d.rag_enabled && !d.rag_warm) {
+        setTimeout(pollRagStatus, 2000);
+      }
+    }).catch(() => {});
   }
 
   function renderToolToggle(enabled) {
@@ -366,7 +410,8 @@
     currentStyle = d.style || "luna";
     currentAvatar = personaAvatars[d.style] || personaAvatars.luna;
     renderPhase();
-    renderRagToggle(!!d.rag_enabled);
+    renderRagToggle(!!d.rag_enabled, d.rag_warm);
+    if (d.rag_enabled && !d.rag_warm) pollRagStatus();
     renderToolToggle(!!d.tools_enabled);
     applyAvatar();
   }).catch(() => meta.innerHTML = "无法连接服务");
@@ -427,7 +472,8 @@
         const pb = document.getElementById("projectBadge");
         if (pb) { pb.querySelector("b").textContent = i.project_root.split("\\").pop(); pb.querySelector("b").title = i.project_root; }
         renderPhase();
-        renderRagToggle(!!i.rag_enabled);
+        renderRagToggle(!!i.rag_enabled, i.rag_warm);
+        if (i.rag_enabled && !i.rag_warm) pollRagStatus();
         renderToolToggle(!!i.tools_enabled);
         applyAvatar();
       });
@@ -572,54 +618,70 @@
     }
   }
 
+  function setBusy(b) {
+    busy = b;
+    send.textContent = b ? "⏹" : "⇧";
+  }
+
   async function sendMessage() {
     const text = input.value.trim();
     if (!text || busy) return;
     input.value = "";
-    busy = true;
-    send.disabled = true;
+    setBusy(true);
     addMsg(text, "user");
     const anchor = addMsg("", "bot");
 
-    const resp = await fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: text }),
-    });
+    let resp;
+    try {
+      resp = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text }),
+      });
+    } catch (e) {
+      addSystemBubble("⚠️ 请求失败: " + e.message);
+      setBusy(false);
+      input.focus();
+      return;
+    }
+
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
     let mdBuf = "";
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const events = buffer.split("\n\n");
-      buffer = events.pop();
-      for (const ev of events) {
-        for (const line of ev.split("\n")) {
-          if (!line.startsWith("data: ")) continue;
-          const data = JSON.parse(line.slice(6));
-          if (data.content !== undefined) {
-            mdBuf += data.content;
-            renderBubbles(anchor, mdBuf, true);
-            chat.scrollTop = chat.scrollHeight;
-          } else if (data.info) {
-            addToolLog(data.info);
-          } else if (data.message) {
-            addToolLog("⚠️ " + data.message);
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop();
+        for (const ev of events) {
+          for (const line of ev.split("\n")) {
+            if (!line.startsWith("data: ")) continue;
+            const data = JSON.parse(line.slice(6));
+            if (data.content !== undefined) {
+              mdBuf += data.content;
+              renderBubbles(anchor, mdBuf, true);
+              chat.scrollTop = chat.scrollHeight;
+            } else if (data.info) {
+              addToolLog(data.info);
+            } else if (data.message) {
+              addToolLog("⚠️ " + data.message);
+            }
           }
         }
       }
+      renderBubbles(anchor, mdBuf, false);
+    } catch (e) {
+      renderBubbles(anchor, mdBuf + "\n\n⚠️ 读取中断", false);
     }
-    renderBubbles(anchor, mdBuf, false);
-    busy = false;
-    send.disabled = false;
+    setBusy(false);
     input.focus();
   }
 
   send.onclick = sendMessage;
-  input.addEventListener("keydown", e => { if (e.key === "Enter") sendMessage(); });
+  input.addEventListener("keydown", e => { if (e.key === "Enter" && !busy) sendMessage(); });
   input.focus();
 </script>
 </body>

@@ -20,6 +20,7 @@ P2 增强（对齐双角色架构）:
 import json
 import os
 import re
+import threading
 import time
 from typing import Any, Callable
 
@@ -202,6 +203,9 @@ class TeachingAgent:
             return False  # 配置层已禁用（rag.enabled=false），无可开启的知识库
         self._rag_enabled = bool(enabled)
         self.system_prompt = self._build_system_prompt()
+        if enabled and self.rag is not None:
+            # 后台预加载 embedding 模型与向量索引，避免首次 rag_search 长时间阻塞
+            threading.Thread(target=self.rag.warmup, daemon=True).start()
         return True
 
     def set_phase(self, phase: str) -> None:
