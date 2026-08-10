@@ -18,6 +18,7 @@ mentors:
     skills:
     - readiness
     - math-tutor
+    - verify
     - gleamlm
     - snapshot
     - decompose
@@ -31,6 +32,7 @@ mentors:
     skills:
     - readiness
     - math-tutor
+    - verify
     - scaffold
     - scenario
     - quiz
@@ -41,6 +43,7 @@ mentors:
     skills:
     - readiness
     - math-tutor
+    - verify
     - diagnose
     - deep-probe
     - escalate
@@ -51,6 +54,7 @@ mentors:
     skills:
     - readiness
     - math-tutor
+    - verify
     - plan
     - target
     - moderate
@@ -61,6 +65,7 @@ mentors:
     skills:
     - readiness
     - math-tutor
+    - verify
     - fun
     - translate
     - rebuild
