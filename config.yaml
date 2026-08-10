@@ -8,6 +8,7 @@ llm:
 agent:
   max_turns: 12
   max_debug_rounds: 3
+  max_history_chars: 16000
   persona_path: null
   skills_dir: null
 mentors:

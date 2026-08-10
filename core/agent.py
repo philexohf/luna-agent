@@ -19,6 +19,8 @@ P2 增强（对齐双角色架构）:
 
 import json
 import os
+import re
+import time
 from typing import Any, Callable
 
 from .config import load_config
@@ -32,8 +34,7 @@ from .snapshot import SnapshotManager
 from .state import AgentState, TaskStateMachine
 from .tools import Tool, make_tools
 
-# 规划阶段只读工具；其余工具（run/edit/memory_save）仅在执行阶段暴露
-PLAN_ONLY_TOOLS = {"read", "grep", "list", "memory_search", "rag_search"}
+# 规划阶段只暴露只读工具（Tool.readonly）；写工具（run/edit/write/memory_save）仅执行阶段可用
 
 # 教学人格 → 记忆库命名空间（各导师各自独立的长期记忆）
 STYLE_NAMESPACES = {"warm": "luna", "strict": "artemis", "blunt": "ishtar", "aurora": "aurora", "spring": "ostara"}
@@ -46,6 +47,7 @@ class TeachingAgent:
         project_root: str | None = None,
         config_path: str | None = None,
         interactive_confirm: bool | None = None,
+        confirm_callback: Callable[[str, dict[str, Any]], bool] | None = None,
         phase: str = "plan",
         style: str = "warm",
         tools_enabled: bool = True,
@@ -60,11 +62,13 @@ class TeachingAgent:
         cfg = self.config
         self.max_turns = int(cfg.get("agent").get("max_turns", 6))
         self.max_debug_rounds = int(cfg.get("agent").get("max_debug_rounds", 3))
+        self.max_history_chars = int(cfg.get("agent").get("max_history_chars", 16000))
         self.interactive_confirm = (
             interactive_confirm
             if interactive_confirm is not None
             else bool(cfg.get("permissions").get("interactive_confirm", False))
         )
+        self._confirm_callback = confirm_callback or self._default_confirm
 
         # 快照 / 记忆 / RAG / 日志 —— 运行时数据固定落在智能体包根，随包移动
         snap_cfg = cfg.get("snapshot").to_dict() if hasattr(cfg, "get") else {}
@@ -114,6 +118,7 @@ class TeachingAgent:
         self._all_tools = make_tools(
             self.project_root,
             interactive_confirm=self.interactive_confirm,
+            confirm=self._confirm_callback if self.interactive_confirm else None,
             snapshot_manager=self.snapshot if snap_cfg.get("enabled", True) else None,
             memory_store=self.memory if mem_cfg.get("enabled", True) else None,
             editable_exts=tuple(perm.get("editable_exts", [])),
@@ -127,10 +132,12 @@ class TeachingAgent:
         self._rag_enabled = bool(rag_enabled) and self.rag is not None
         self.messages: list[dict[str, Any]] = []
         self.phase = phase if phase in ("plan", "execute") else "plan"
+        # prompt 素材文件缓存：key=路径，value=(mtime, content)，mtime 变化自动失效
+        self._prompt_file_cache: dict[str, tuple[float, str]] = {}
         self.system_prompt = self._build_system_prompt()
         # 显式任务状态机（就业向：多步骤任务状态管理）
         self.state_machine = TaskStateMachine(
-            AgentState.PLANNING if self.phase == "plan" else AgentState.EXECUTING
+            self._phase_to_state()
         )
 
     @property
@@ -140,6 +147,10 @@ class TeachingAgent:
 
     # ---------- 阶段管理 ----------
 
+    def _phase_to_state(self) -> AgentState:
+        """当前阶段对应的工作态：plan → PLANNING，execute → EXECUTING。"""
+        return AgentState.PLANNING if self.phase == "plan" else AgentState.EXECUTING
+
     @property
     def tools(self) -> list[Tool]:
         """当前暴露的工具集。工具调用关闭时为空；规划阶段只读，执行阶段全部；RAG 关闭时隐藏 rag_search。"""
@@ -148,7 +159,7 @@ class TeachingAgent:
         if self.phase == "execute":
             base = list(self._all_tools)
         else:
-            base = [t for t in self._all_tools if t.name in PLAN_ONLY_TOOLS]
+            base = [t for t in self._all_tools if t.readonly]
         if not self._rag_enabled:
             base = [t for t in base if t.name != "rag_search"]
         return base
@@ -160,6 +171,15 @@ class TeachingAgent:
     def enable_tools(self, enabled: bool) -> bool:
         """运行时开关工具调用：关闭后 LLM 以纯文本模式回答（不传 tools），适合纯聊天场景。"""
         self._tools_enabled = bool(enabled)
+        if not self._tools_enabled:
+            # 工具关闭时阶段无工作流含义，状态机回空闲
+            if self.state_machine.can_transit(AgentState.IDLE):
+                self.state_machine.transit(AgentState.IDLE, reason="工具调用关闭")
+        else:
+            # 工具重新开启：从空闲回到当前阶段的对应工作态
+            if self.state_machine.state == AgentState.IDLE:
+                target = self._phase_to_state()
+                self.state_machine.transit(target, reason="工具调用开启")
         return self._tools_enabled
 
     @property
@@ -181,10 +201,11 @@ class TeachingAgent:
             return
         self.phase = phase
         self.system_prompt = self._build_system_prompt()
-        # 阶段切换同步状态机（仅在空闲/规划/执行间跳转时允许）
-        target = AgentState.PLANNING if phase == "plan" else AgentState.EXECUTING
-        if self.state_machine.can_transit(target):
-            self.state_machine.transit(target, reason=f"阶段切换 → {phase}")
+        # 阶段切换同步状态机（仅当工具调用开启时；纯文本聊天模式阶段无工作流含义）
+        if self._tools_enabled:
+            target = AgentState.PLANNING if phase == "plan" else AgentState.EXECUTING
+            if self.state_machine.can_transit(target):
+                self.state_machine.transit(target, reason=f"阶段切换 → {phase}")
         self.logger.info("阶段切换 → %s（状态 %s）", phase, self.state)
 
     def set_style(self, style: str) -> None:
@@ -211,8 +232,7 @@ class TeachingAgent:
         path = os.path.join(here, "prompts", "phases.md")
         if not os.path.isfile(path):
             return f"\n\n# 当前阶段：{self.phase}\n（未找到 phases.md 阶段指令）"
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
+        text = self._read_prompt_file(path)
         section_title = f"## 规划阶段" if self.phase == "plan" else f"## 执行阶段"
         start = text.find(section_title)
         if start < 0:
@@ -223,6 +243,23 @@ class TeachingAgent:
         return f"\n\n# 当前阶段：{self.phase}\n{section.strip()}"
 
     # ---------- 装配 ----------
+
+    def _read_prompt_file(self, path: str) -> str:
+        """带 mtime 缓存的 prompt 素材读取：文件未变则返回缓存内容，避免反复读盘。"""
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return ""
+        cached = self._prompt_file_cache.get(path)
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        try:
+            with open(path, encoding="utf-8") as f:
+                content = f.read()
+        except OSError:
+            content = ""
+        self._prompt_file_cache[path] = (mtime, content)
+        return content
 
     def _build_system_prompt(self) -> str:
         persona = self._load_persona(self.config.get("agent").get("persona_path"))
@@ -248,43 +285,45 @@ class TeachingAgent:
             extra_skills=skills + style_block + memory_block + rag_block + self.phase_prompt,
         )
 
-    @staticmethod
-    def _load_style(style: str) -> str:
+    def _load_style(self, style: str) -> str:
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         path = os.path.join(here, "prompts", "styles.md")
         if not os.path.isfile(path):
             return f"\n\n# 当前人格：{style}"
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
+        text = self._read_prompt_file(path)
         key_map = {"warm": "露娜", "strict": "阿尔忒弥斯", "blunt": "伊什塔尔", "aurora": "欧若拉", "spring": "奥斯特拉"}
         label = key_map.get(style, style)
-        # styles.md 段落形如「## 露娜（warm，默认）——理性架构」，按「## 人格名（」切分
-        header, _, _ = text.partition("\n## 露娜（")
+        # 一次正则扫描定位所有「## 人格名（」标题的偏移，O(n) 而非逐段 index 全量搜
+        matches = list(re.finditer(r"^## ([^（\n]+)（", text, re.M))
+        spans: dict[str, tuple[int, int]] = {}
+        for i, m in enumerate(matches):
+            name = m.group(1).strip()
+            start = m.start()
+            nxt = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+            spans[name] = (start, nxt)
+        header_end = matches[0].start() if matches else len(text)
+        header = text[:header_end].strip()
         current = ""
         for key, name in key_map.items():
-            marker = f"## {name}（"
-            if marker in text:
-                start = text.index(marker)
-                nxt = text.find("\n## ", start + 1)
-                if nxt == -1:
-                    nxt = text.index("# 当前人格")
-                if key == style:
-                    current = text[start:nxt].strip()
-        tail = text[text.index("# 当前人格"):].strip() if "# 当前人格" in text else ""
-        body = header.strip() + "\n\n" + current
+            if key == style and name in spans:
+                start, end = spans[name]
+                # 段落尾部截到「# 当前人格」之前（若其位于正文中间）
+                tail_idx = text.find("# 当前人格")
+                if 0 < tail_idx < end:
+                    end = tail_idx
+                current = text[start:end].strip()
+        tail = text[text.find("# 当前人格"):].strip() if "# 当前人格" in text else ""
+        body = header + "\n\n" + current
         if tail:
             body += "\n\n" + tail
         return "\n\n" + body.format(style=label)
 
-    @staticmethod
-    def _load_persona(path: str | None) -> str:
+    def _load_persona(self, path: str | None) -> str:
         if path:
-            with open(path, encoding="utf-8") as f:
-                return f.read().strip()
+            return self._read_prompt_file(path).strip()
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         default = os.path.join(here, "prompts", "system.md")
-        with open(default, encoding="utf-8") as f:
-            return f.read().strip()
+        return self._read_prompt_file(default).strip()
 
     def _load_skills(self, style: str) -> str:
         """按当前导师的绑定技能清单，把对应技能指令注入 system prompt。
@@ -305,13 +344,21 @@ class TeachingAgent:
             path = os.path.join(base, f"{skill}.md")
             if os.path.isfile(path):
                 parts.append(f"## 技能：{skill}")
-                with open(path, encoding="utf-8") as f:
-                    parts.append(f.read().strip())
+                parts.append(self._read_prompt_file(path).strip())
         if not parts:
             return ""
         return "\n\n" + "\n\n".join(parts)
 
     # ---------- 工具执行 ----------
+
+    def _default_confirm(self, name: str, args: dict[str, Any]) -> bool:
+        """默认确认回调：CLI 场景用 input() 交互，Web 可注入自己的回调替代。"""
+        detail = args.get("command") or args.get("path") or json.dumps(args, ensure_ascii=False)
+        try:
+            resp = input(f"[确认] 执行 {name}: {detail}\n[y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return False
+        return resp in ("y", "yes")
 
     def _execute_tool(self, name: str, arguments: dict[str, Any]) -> str:
         if name == "rag_search" and not self._rag_enabled:
@@ -326,6 +373,10 @@ class TeachingAgent:
         if err:
             self.logger.warning("工具 %s 参数校验失败: %s", name, err)
             return f"参数校验失败: {err}"
+        # 交互确认工具（run/edit/write）进入 PENDING_CONFIRM，确认后回执行态
+        if self.interactive_confirm and name in {"run", "edit", "write"}:
+            if self.state_machine.can_transit(AgentState.PENDING_CONFIRM):
+                self.state_machine.transit(AgentState.PENDING_CONFIRM, reason=f"工具 {name} 待确认")
         try:
             result = tool.handler(arguments)
         except ValueError as e:
@@ -334,6 +385,12 @@ class TeachingAgent:
         except Exception as e:  # noqa: BLE001 - 工具异常注入上下文而非中断
             self.logger.error("工具 %s 执行异常: %s", name, e)
             return f"工具执行异常: {e}"
+        finally:
+            # 确认工具执行完毕：从 PENDING_CONFIRM 回到对应工作态
+            if self.interactive_confirm and name in {"run", "edit", "write"}:
+                target = self._phase_to_state()
+                if self.state_machine.can_transit(target):
+                    self.state_machine.transit(target, reason=f"工具 {name} 确认完成")
         # 关键操作落日志（修改/运行/记忆）
         if name in {"edit", "run", "memory_save"}:
             self.logger.info("工具 %s args=%s", name, json.dumps(arguments, ensure_ascii=False)[:500])
@@ -422,11 +479,40 @@ class TeachingAgent:
 
     @staticmethod
     def _is_run_failure(result: str) -> bool:
-        """判断 run 工具结果是否失败（用于调试闭环）。"""
+        """判断 run 工具结果是否失败（用于调试闭环）。
+
+        run 工具在失败时返回结构化标记 "[run-failed] "；此处优先匹配该标记，
+        旧标记保留作为防御性兜底（兼容历史记忆/回放场景）。
+        """
+        if result.startswith("[run-failed] "):
+            return True
         markers = ("安全拒绝", "超时", "命令执行失败", "执行出错", "命令不存在", "Traceback", "Error", "error:")
         return any(m in result for m in markers)
 
     # ---------- 主循环 ----------
+
+    def _trim_history(self) -> None:
+        """按字符上限修剪对话历史：超出时移除最早的非 system 消息，保留最近消息。
+
+        长对话防 token 爆炸：system prompt + 历史超出 LLM 上下文上限时，
+        最早的对话会被静默丢弃。保留最近 max_history_chars 字符。
+        """
+        if self.max_history_chars <= 0:
+            return
+        while len(self.messages) > 1:
+            total = sum(len(str(m.get("content", ""))) for m in self.messages)
+            if total <= self.max_history_chars:
+                return
+            # 移除最早的非 system 消息（优先 tool/assistant 对，避免拆散一轮）
+            for i, m in enumerate(self.messages):
+                if m.get("role") == "system":
+                    continue
+                if i + 1 < len(self.messages) and self.messages[i + 1].get("role") == "tool":
+                    del self.messages[i : i + 2]
+                else:
+                    del self.messages[i]
+                break
+        self.logger.info("对话历史已修剪（上限 %d 字符）", self.max_history_chars)
 
     def reset(self) -> None:
         self.messages = []
@@ -448,8 +534,9 @@ class TeachingAgent:
         on_text = on_stream or (lambda _: None)
         on_tool_cb = on_tool or (lambda _: None)
         self.messages.append({"role": "user", "content": user_message})
+        self._trim_history()
         # 进入工作状态：plan 阶段 → PLANNING，execute 阶段 → EXECUTING
-        target = AgentState.PLANNING if self.phase == "plan" else AgentState.EXECUTING
+        target = self._phase_to_state()
         if self.state_machine.can_transit(target):
             self.state_machine.transit(target, reason="收到用户任务")
         debug_rounds = 0
@@ -539,10 +626,12 @@ class TeachingAgent:
         on_text(msg)
         return msg
 
-    def stream(self, user_message: str):
-        """生成器版流式响应，供 Web SSE 使用。产出 ('text'|'tool', payload)。
+    def stream(self, user_message: str, cancel_event=None, timeout: float | None = None):
+        """生成器版流式响应，供 Web SSE 使用。产出 ('text'|'tool'|'error', payload)。
 
         在独立线程中跑 chat()（其回调把事件塞入队列），本生成器按顺序产出。
+        cancel_event: threading.Event，置位后停止取事件并终止后台线程（页面刷新时用）。
+        timeout: 等待事件的超时秒数；超时产出 ('error', 'timeout')。
         """
         import queue
         import threading
@@ -563,8 +652,18 @@ class TeachingAgent:
 
         thread = threading.Thread(target=worker, daemon=True)
         thread.start()
+        deadline = time.monotonic() + timeout if timeout else None
         while True:
-            kind, payload = events.get()
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                yield ("error", "timeout")
+                break
+            try:
+                # 短轮询：让 cancel_event/超时能及时响应，而不是阻塞在 get() 上
+                kind, payload = events.get(timeout=0.1)
+            except queue.Empty:
+                continue
             if kind == "done":
                 break
             yield kind, payload

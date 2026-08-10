@@ -26,6 +26,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "agent": {
         "max_turns": 12,
         "max_debug_rounds": 3,
+        "max_history_chars": 16000,  # 对话历史字符上限，超出修剪最早消息
         "persona_path": None,  # None → luna_agent/prompts/system.md
         "skills_dir": None,  # None → luna_agent/prompts/skills
     },

@@ -293,6 +293,22 @@ class RagHit:
 # ═══════════════════════════════════════════════════════════════════════
 
 
+class _EmptyVector:
+    """向量索引不可用时的占位：任何检索返回空，仅 BM25 参与融合。"""
+
+    def search(self, query: str, top_k: int = 5) -> list[tuple[int, float]]:
+        return []
+
+    def add(self, texts: list[str]) -> None:
+        pass
+
+    def vectors(self) -> list[list[float]]:
+        return []
+
+    def set_vectors(self, vecs: list[list[float]]) -> None:
+        pass
+
+
 class KnowledgeBase:
     def __init__(
         self,
@@ -351,9 +367,23 @@ class KnowledgeBase:
 
         texts = [c.text for c in self.chunks]
         self.bm25.add_documents(texts)
-        self.vector.add(texts)
+        try:
+            self.vector.add(texts)
+        except Exception:  # noqa: BLE001 - 向量索引失败不阻断 BM25 可用
+            self._persist_bm25_only()
+            return len(self.chunks)
         self._persist()
         return len(self.chunks)
+
+    def _persist_bm25_only(self) -> None:
+        """向量索引构建失败时，仅持久化 chunks，检索走纯 BM25。"""
+        import json
+
+        os.makedirs(self.cache_dir, exist_ok=True)
+        with open(os.path.join(self.cache_dir, "chunks.json"), "w", encoding="utf-8") as f:
+            json.dump([{"section": c.section, "text": c.text} for c in self.chunks], f, ensure_ascii=False)
+        with open(os.path.join(self.cache_dir, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump({"mtime": self._source_mtime(), "count": len(self.chunks)}, f)
 
     def _persist(self) -> None:
         import json
@@ -384,7 +414,10 @@ class KnowledgeBase:
         with open(chunks_path, encoding="utf-8") as f:
             data = json.load(f)
         self.chunks = [Chunk(section=d["section"], text=d["text"]) for d in data]
-        self.vector.set_vectors(np.load(vectors_path, allow_pickle=False).tolist())
+        try:
+            self.vector.set_vectors(np.load(vectors_path, allow_pickle=False).tolist())
+        except Exception:  # noqa: BLE001 - 向量缓存损坏时仅用 BM25，不阻断加载
+            self.vector = _EmptyVector()
         self.bm25.add_documents([c.text for c in self.chunks])  # BM25 轻量，重建快
         return True
 
@@ -412,7 +445,11 @@ class KnowledgeBase:
                 return []
         top_k = top_k or self.top_k
         bm25_rank = self.bm25.retrieve(query, top_k=max(top_k * 2, 8))
-        vec_rank = self.vector.search(query, top_k=max(top_k * 2, 8))
+        # 向量路异常（embedding 模型加载失败/索引损坏）时回退纯 BM25，保证检索可用
+        try:
+            vec_rank = self.vector.search(query, top_k=max(top_k * 2, 8))
+        except Exception:  # noqa: BLE001
+            vec_rank = []
         fused = _rrf_merge(bm25_rank, vec_rank)[:top_k]
 
         # 为每个命中计算真实 RRF 分：两条路径各自的名次倒数加和

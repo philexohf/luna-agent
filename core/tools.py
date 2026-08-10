@@ -29,6 +29,8 @@ class Tool:
     description: str
     parameters: dict[str, Any]
     handler: Callable[[dict[str, Any]], str]
+    # 只读工具：不修改磁盘/系统状态。规划阶段只暴露只读工具。
+    readonly: bool = False
 
     def schema(self) -> dict[str, Any]:
         required = [n for n, s in self.parameters.items() if not s.get("optional")]
@@ -85,6 +87,7 @@ def _resolve_path(root: str, rel: str) -> str:
 def make_tools(
     project_root: str,
     interactive_confirm: bool = False,
+    confirm: Callable[[str, dict[str, Any]], bool] | None = None,
     snapshot_manager=None,
     memory_store=None,
     editable_exts: tuple[str, ...] = (".py", ".yaml", ".yml", ".md", ".txt", ".json"),
@@ -166,13 +169,12 @@ def make_tools(
     def run(args: dict[str, Any]) -> str:
         cmd = args["command"]
         timeout = int(args.get("timeout", 10))
-        if interactive_confirm:
-            confirm = input(f"[确认] 执行命令: {cmd}\n[y/N] ")
-            if confirm.strip().lower() not in ("y", "yes"):
-                return "用户取消了命令执行"
+        if confirm and not confirm("run", args):
+            return "用户取消了命令执行"
         result = run_command(cmd, cwd=root, timeout=timeout, policy=policy)
         if not result.ok:
-            return result.error or result.output or "命令执行失败"
+            # 结构化失败标记：agent 调试闭环据此判定失败，不再靠子串猜
+            return f"[run-failed] {result.error or result.output or '命令执行失败'}"
         return result.output or "（无输出）"
 
     def edit(args: dict[str, Any]) -> str:
@@ -186,6 +188,8 @@ def make_tools(
         rel = os.path.relpath(path, root)
         if any(seg in rel.split(os.sep) for seg in protected_substrings if seg in rel):
             return f"该路径位于受保护区域，禁止修改: {args['path']}"
+        if confirm and not confirm("edit", args):
+            return "用户取消了文件修改"
 
         old = args.get("old_string", "")
         new = args.get("new_string", "")
@@ -225,6 +229,8 @@ def make_tools(
             return f"禁止创建此类型文件（{ext}）。可创建类型: {', '.join(editable_exts)}"
         if os.path.exists(path):
             return f"文件已存在: {args['path']}（如需修改请用 edit 工具）"
+        if confirm and not confirm("write", args):
+            return "用户取消了创建文件"
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         content = args.get("content", "")
         with open(path, "w", encoding="utf-8") as f:
@@ -285,6 +291,7 @@ def make_tools(
                 "line_range": {"type": "string", "description": "行范围，如 '1-50' 或 '10'（可选）", "optional": True},
             },
             handler=read_file,
+            readonly=True,
         ),
         Tool(
             name="grep",
@@ -294,6 +301,7 @@ def make_tools(
                 "path": {"type": "string", "description": "搜索子目录（可选，默认整个项目）", "optional": True},
             },
             handler=grep,
+            readonly=True,
         ),
         Tool(
             name="list",
@@ -302,6 +310,7 @@ def make_tools(
                 "path": {"type": "string", "description": "目录路径（可选，默认根目录）", "optional": True},
             },
             handler=list_dir,
+            readonly=True,
         ),
         Tool(
             name="run",
@@ -345,6 +354,7 @@ def make_tools(
                 "query": {"type": "string", "description": "搜索关键词/问题描述"},
             },
             handler=memory_search,
+            readonly=True,
         ),
         Tool(
             name="memory_save",
@@ -368,6 +378,7 @@ def make_tools(
                     "query": {"type": "string", "description": "搜索关键词/问题描述"},
                 },
                 handler=rag_search,
+                readonly=True,
             )
         )
     return tools

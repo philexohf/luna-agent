@@ -35,12 +35,14 @@ class MemoryStore:
         self.memory_dir = memory_dir
         self.max_hits = max_hits
         self.namespace = namespace
+        self._content_cache: dict[str, tuple[float, str]] = {}  # path -> (mtime, content)
         self._set_base()
 
     def _set_base(self) -> None:
         """按当前 namespace 计算存储目录；空 namespace 保持原路径（兼容旧数据）。"""
         self.base = os.path.join(self.root, self.memory_dir, self.namespace) if self.namespace else os.path.join(self.root, self.memory_dir)
         os.makedirs(self.base, exist_ok=True)
+        self._content_cache = {}  # 目录切换后清空缓存
 
     def set_namespace(self, namespace: str) -> None:
         """切换记忆库命名空间（用于四人格各自独立的长期记忆）。"""
@@ -54,6 +56,23 @@ class MemoryStore:
         if not safe:
             safe = "misc"
         return os.path.join(self.base, f"{safe}.md")
+
+    def _read(self, path: str) -> str:
+        """带 mtime 缓存读取：文件未变直接返回，避免 search 反复读盘。"""
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return ""
+        cached = self._content_cache.get(path)
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        with open(path, encoding="utf-8", errors="replace") as f:
+            content = f.read()
+        self._content_cache[path] = (mtime, content)
+        return content
+
+    def _invalidate(self, topic: str) -> None:
+        self._content_cache.pop(self._topic_path(topic), None)
 
     def save(self, topic: str, content: str, append: bool = True) -> str:
         """保存记忆条目。append=True 时在已有文件末尾追加（用于迭代沉淀）。"""
@@ -71,6 +90,7 @@ class MemoryStore:
         else:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(header + block)
+        self._invalidate(topic)
         return path
 
     def topics(self) -> list[str]:
@@ -80,6 +100,7 @@ class MemoryStore:
         path = self._topic_path(topic)
         if os.path.isfile(path):
             os.remove(path)
+            self._invalidate(topic)
             return True
         return False
 
@@ -103,8 +124,7 @@ class MemoryStore:
                 continue
             topic = os.path.splitext(fname)[0]
             path = os.path.join(self.base, fname)
-            with open(path, encoding="utf-8", errors="replace") as f:
-                content = f.read()
+            content = self._read(path)
             score = self._score_topic(topic, query)
             # 内容关键词加分（轻度）
             for kw in re.findall(r"[\w\u4e00-\u9fff]{2,}", query.lower()):

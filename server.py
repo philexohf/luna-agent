@@ -8,14 +8,16 @@
 """
 
 import argparse
+import asyncio
 import json
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -332,12 +334,18 @@ def set_tools(req: ToolsRequest) -> dict:
 
 
 @app.post("/api/chat")
-def chat(req: ChatRequest) -> StreamingResponse:
+async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     agent = get_agent()
+    cancel = threading.Event()
 
-    def event_stream():
+    async def event_stream():
+        # 客户端断开（刷新/关闭页面）时置位取消，终止后台生成线程
+        disconnect = asyncio.create_task(request.is_disconnected())
         try:
-            for kind, payload in agent.stream(req.message):
+            for kind, payload in agent.stream(req.message, cancel_event=cancel):
+                if await request.is_disconnected():
+                    cancel.set()
+                    break
                 if kind == "text":
                     yield sse_pack("text", {"content": payload})
                 elif kind == "tool":
@@ -346,6 +354,8 @@ def chat(req: ChatRequest) -> StreamingResponse:
                     yield sse_pack("error", {"message": payload})
         except Exception as e:  # noqa: BLE001
             yield sse_pack("error", {"message": str(e)})
+        finally:
+            disconnect.cancel()
         yield sse_pack("done", {})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
