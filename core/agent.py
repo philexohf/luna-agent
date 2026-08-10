@@ -534,9 +534,12 @@ class TeachingAgent:
 
         长对话防 token 爆炸：system prompt + 历史超出 LLM 上下文上限时，
         最早的对话会被静默丢弃。保留最近 max_history_chars 字符。
+        同时清理孤儿 tool 消息（其前无 assistant 带 tool_calls 的配对）。
         """
         if self.max_history_chars <= 0:
             return
+        # 防御性清理：移除所有孤儿 tool 消息
+        self._purge_orphan_tools()
         while len(self.messages) > 1:
             total = sum(len(str(m.get("content", ""))) for m in self.messages)
             if total <= self.max_history_chars:
@@ -551,6 +554,31 @@ class TeachingAgent:
                     del self.messages[i]
                 break
         self.logger.info("对话历史已修剪（上限 %d 字符）", self.max_history_chars)
+
+    def _purge_orphan_tools(self) -> None:
+        """移除所有前无 assistant(tool_calls) 配对的孤儿 tool 消息。"""
+        i = 0
+        while i < len(self.messages):
+            if self.messages[i].get("role") != "tool":
+                i += 1
+                continue
+            # 向前查找最近的 assistant 消息是否包含对应 tool_call_id
+            orphaned = True
+            tc_id = self.messages[i].get("tool_call_id", "")
+            for j in range(i - 1, -1, -1):
+                prev = self.messages[j]
+                if prev.get("role") == "assistant" and prev.get("tool_calls"):
+                    for tc in prev["tool_calls"]:
+                        if tc.get("id") == tc_id:
+                            orphaned = False
+                            break
+                if prev.get("role") == "assistant":
+                    break  # 只查到最近一个 assistant
+            if orphaned:
+                self.logger.warning("移除孤儿 tool 消息（tool_call_id=%s）", tc_id)
+                del self.messages[i]
+            else:
+                i += 1
 
     def _maybe_synthesize_profile(self) -> None:
         """检查是否需要更新 L3 学习者画像，如需则触发 LLM 综合。"""
@@ -667,6 +695,7 @@ class TeachingAgent:
                 )
                 self.logger.warning("轮次将尽，强制收尾（第 %d/%d 轮）", turn_idx + 1, self.max_turns)
                 final_tool_calls, final_text = self._stream_turn(on_text)
+                self._append_assistant(final_text, final_tool_calls)
                 # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
                 if final_tool_calls:
                     self._append_tool_results(final_tool_calls, on_tool=on_tool_cb)
@@ -691,14 +720,57 @@ class TeachingAgent:
                             for tc in tool_calls.values() if tc.get("name"))
                 )
                 if _should_reflect:
+                    # 收集本轮工具执行摘要，供自检上下文参考
+                    _tool_lines: list[str] = []
+                    for tc in tool_calls.values():
+                        if not tc.get("name"):
+                            continue
+                        try:
+                            args = json.loads(tc["arguments"]) if tc.get("arguments") else {}
+                        except json.JSONDecodeError:
+                            args = {}
+                        # 只保留有价值的关键参数
+                        _key_args = {k: v for k, v in args.items()
+                                     if k in ("path", "command", "regex", "pattern", "query")}
+                        _arg_str = json.dumps(_key_args, ensure_ascii=False) if _key_args else ""
+                        _tool_lines.append(f"  {tc['name']} {_arg_str}".rstrip())
+                    _tool_summary = "\n".join(_tool_lines) if _tool_lines else "（上一步无关键操作）"
                     self.messages.append({
                         "role": "system",
                         "content": (
                             "[执行自检 — 内部判断，不要对用户输出这段话]\n"
-                            "检查上一步结果：是否达到预期？学生理解程度如何？"
-                            "下一步需要调整吗？\n"
+                            f"上一步操作:\n{_tool_summary}\n"
+                            "检查：结果是否达到预期？学生理解程度如何？下一步需要调整吗？\n"
                             "→ 一切正常：直接继续，不提\"自检\"二字\n"
                             "→ 需要调整：自然地改变策略，不显式说\"我调整了计划\""
+                        ),
+                    })
+
+            # ── 快照自动回滚（v3）：edit/write 后 run 失败时恢复文件 ──
+            if run_failure:
+                _rolled_back: list[str] = []
+                for tc in tool_calls.values():
+                    if tc.get("name") not in ("edit", "write") or not tc.get("arguments"):
+                        continue
+                    try:
+                        args = json.loads(tc["arguments"]) if tc["arguments"] else {}
+                    except json.JSONDecodeError:
+                        continue
+                    rel = args.get("path", "")
+                    if not rel:
+                        continue
+                    try:
+                        if self.snapshot.undo_last_edit(rel):
+                            _rolled_back.append(rel)
+                    except Exception:
+                        pass
+                if _rolled_back:
+                    self.logger.warning("自动回滚 %d 个文件: %s", len(_rolled_back), ", ".join(_rolled_back))
+                    self.messages.append({
+                        "role": "system",
+                        "content": (
+                            f"⚠️ run 执行失败，已自动回滚以下文件到修改前状态: "
+                            f"{', '.join(_rolled_back)}。请基于原始代码重新分析问题。"
                         ),
                     })
 

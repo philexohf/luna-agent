@@ -4,7 +4,7 @@ api_key.json
 # Runtime memory (chat traces / session state / learner profile)
 memory/*/traces/
 memory/*/quiz-session.json
-memory/luna/learner-profile.md
+memory/*/learner-profile.md
 
 # Python
 __pycache__/

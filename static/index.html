@@ -180,6 +180,10 @@
   let currentAvatar = personaAvatars.luna;
   let currentStyle = "luna";
 
+  function currentMentorName() {
+    return styleSel.selectedOptions[0] ? styleSel.selectedOptions[0].textContent : "Luna";
+  }
+
   function applyAvatar() {
     chat.querySelectorAll(".row:not(.user) .avatar").forEach(av => {
       av.src = currentAvatar;
@@ -381,13 +385,13 @@
       const av = document.createElement("img");
       av.className = "avatar";
       av.src = "/images/user3.png?v=2";
-      av.alt = "Moon";
+      av.alt = "user";
       row.appendChild(av);
     } else {
       const av = document.createElement("img");
       av.className = "avatar style-" + currentStyle;
       av.src = currentAvatar;
-      av.alt = "Luna";
+      av.alt = currentMentorName();
       row.appendChild(av);
       if (cls === "tool") row.classList.add("tool");
     }
@@ -409,10 +413,10 @@
   function addSystemBubble(text) {
     const row = document.createElement("div");
     row.className = "row bot-bubble";
-    const av = document.createElement("img");
-    av.className = "avatar style-" + currentStyle;
-    av.src = currentAvatar;
-    av.alt = "Luna";
+      const av = document.createElement("img");
+      av.className = "avatar style-" + currentStyle;
+      av.src = currentAvatar;
+      av.alt = currentMentorName();
     row.appendChild(av);
     const b = document.createElement("div");
     b.className = "msg bot phase-" + phase + " style-" + currentStyle;
@@ -452,7 +456,7 @@
       const av = document.createElement("img");
       av.className = "avatar style-" + currentStyle;
       av.src = currentAvatar;
-      av.alt = "Luna";
+      av.alt = currentMentorName();
       row.appendChild(av);
       const b = document.createElement("div");
       b.className = "msg bot phase-" + phase + " style-" + currentStyle;
