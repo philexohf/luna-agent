@@ -262,6 +262,155 @@ def make_tools(
             path = memory_store.save(topic, content, append=True)
         return f"已保存记忆: {os.path.relpath(path, root)}"
 
+    def quiz_start(args: dict[str, Any]) -> str:
+        """从 RAG 知识库或项目源码生成结构化测验，并持久化会话状态。"""
+        import json as _json
+        import time as _time
+
+        topic = args["topic"]
+        count = int(args.get("count", 5))
+        source = args.get("source", "rag")
+        if source == "rag" and rag_kb:
+            hits = rag_kb.search(topic, top_k=max(count * 2, 8))
+            if not hits:
+                return f"RAG 知识库中未找到与「{topic}」相关的内容。"
+            context = "\n\n".join(
+                f"【{h.section}】\n{h.text[:800]}" for h in hits
+            )
+            source_label = f"RAG 知识库（{', '.join(h.section for h in hits[:5])}）"
+        elif source == "code":
+            return "代码出题暂未实现，请先用 source=rag。"
+        else:
+            return "缺少出题素材。"
+        # 持久化测验会话：防止对话裁剪后状态丢失
+        session = {
+            "topic": topic,
+            "source": source_label,
+            "count": count,
+            "context": context[:3000],
+            "questions": [],
+            "answers": [],
+            "current": 0,
+            "status": "active",
+            "started_at": _time.strftime("%Y-%m-%dT%H:%M:%S"),
+        }
+        if memory_store:
+            session_path = os.path.join(memory_store.base, "quiz-session.json")
+            try:
+                with open(session_path, "w", encoding="utf-8") as f:
+                    _json.dump(session, f, ensure_ascii=False, indent=2)
+            except OSError:
+                pass
+        return (
+            f"[quiz-context]\n"
+            f"主题: {topic} | 来源: {source_label} | 题目数: {count}\n\n"
+            f"{context}\n\n"
+            f"[quiz-instruction]\n"
+            f"请基于以上素材生成 {count} 道结构化题目，覆盖「基础→进阶→挑战」三梯度。\n"
+            f"题型按难度分配：基础=选择题、进阶=填空题、挑战=简答题。\n"
+            f"每道题用 JSON 格式输出：\n"
+            f'{{"qid":"q-1","qtype":"choice|fill|short","topic":"主题","difficulty":1-5,'
+            f'"question":"题目","options":["A","B","C","D"],"answer":"正确答案","explanation":"解析"}}\n'
+            f"每出一题后等待学生作答（学生用 quiz_answer 提交答案），不要一次出完。"
+            f"出题结束请明确说「开始答题」。"
+        )
+
+    def quiz_answer(args: dict[str, Any]) -> str:
+        """提交当前测验题的答案，持久化答题记录。"""
+        import json as _json
+        import time as _time
+
+        answer = args["answer"]
+        session_info = ""
+        if memory_store:
+            session_path = os.path.join(memory_store.base, "quiz-session.json")
+            if os.path.isfile(session_path):
+                try:
+                    with open(session_path, encoding="utf-8") as f:
+                        session = _json.load(f)
+                    session["answers"].append({
+                        "answer": answer[:500],
+                        "ts": _time.strftime("%Y-%m-%dT%H:%M:%S"),
+                        "question_index": session["current"],
+                    })
+                    session["current"] += 1
+                    total = session["count"]
+                    current = session["current"]
+                    with open(session_path, "w", encoding="utf-8") as f:
+                        _json.dump(session, f, ensure_ascii=False, indent=2)
+                    session_info = f"（答题进度: {current}/{total}）"
+                except (OSError, json.JSONDecodeError):
+                    pass
+        return (
+            f"[quiz-answer] 学生答案已提交 {session_info}\n"
+            f"学生回答: {answer[:500]}\n"
+            "1. 对照上一题的正确答案判定对错\n"
+            "2. 给出详细解析（对在哪 / 错在哪）\n"
+            "3. 如果答错，把这道题 + 正确答案 + 错误分析用 memory_save 沉淀到「quiz-wrong-<话题>」\n"
+            "4. 推进到下一题，或全部答完后给出总结报告（正确率 / 薄弱环节 / 建议）\n"
+            "5. 如果全部答完，用 learning_path(action='update') 更新当前学习路径节点状态"
+        )
+
+    def learning_path(args: dict[str, Any]) -> str:
+        """生成或查看知识驱动的学习路径，状态持久化到 learning-path.json。"""
+        import json as _json
+        import time as _time
+
+        action = args.get("action", "view")
+        topic = args.get("topic", "")
+        if not rag_kb:
+            return "RAG 知识库未启用，无法构建学习路径。"
+        tree: dict[str, list[str]] = {}
+        seen: set[str] = set()
+        for c in rag_kb.chunks:
+            parts = c.section.split("#")
+            if len(parts) < 2:
+                continue
+            chapter = parts[0].replace(".md", "")
+            section = parts[1].strip()
+            key = f"{chapter}#{section}"
+            if key not in seen:
+                seen.add(key)
+                tree.setdefault(chapter, []).append(section)
+        if not tree:
+            return "无法从知识库提取章节结构。请先在 RAG/ 目录放入教学文档。"
+        # 读取持久化状态
+        statuses: dict[str, str] = {}
+        if memory_store:
+            state_path = os.path.join(memory_store.base, "learning-path.json")
+            if os.path.isfile(state_path):
+                try:
+                    with open(state_path, encoding="utf-8") as f:
+                        data = _json.load(f)
+                    statuses = data.get("nodes", {})
+                except (OSError, json.JSONDecodeError):
+                    pass
+        if action == "update":
+            if not topic:
+                return "update 操作需要 topic 参数指定知识点名称。"
+            statuses[topic] = args.get("status", "mastered")
+            if memory_store:
+                state_path = os.path.join(memory_store.base, "learning-path.json")
+                try:
+                    with open(state_path, "w", encoding="utf-8") as f:
+                        _json.dump({"nodes": statuses, "updated_at": _time.strftime("%Y-%m-%dT%H:%M:%S")}, f, ensure_ascii=False, indent=2)
+                except OSError:
+                    pass
+            return f"✅ 已更新学习路径: {topic} → {statuses[topic]}"
+        if action == "view" or action == "plan":
+            icon_map = {"mastered": "✅", "learning": "🟡", "not_started": "⏳"}
+            lines: list[str] = []
+            for ch, sections in tree.items():
+                lines.append(f"\n## {ch}")
+                for s in sections:
+                    node_id = f"{ch}#{s}"
+                    st = statuses.get(s, statuses.get(node_id, "not_started"))
+                    icon = icon_map.get(st, "⬜")
+                    lines.append(f"  {icon} {s}")
+            header = "📚 学习路径:\n" if action == "view" else f"📖 到达「{topic}」的学习路径:\n"
+            return header + "\n".join(lines)
+        return "action 仅支持 view / plan / update"
+
     def rag_search(args: dict[str, Any]) -> str:
         """从 RAG 知识库（大模型教程第 6 章）检索相关片段，返回带来源章节的上下文。"""
         if not rag_kb:
@@ -366,6 +515,38 @@ def make_tools(
                 "overwrite": {"type": "boolean", "description": "true 时覆盖同话题旧内容", "optional": True},
             },
             handler=memory_save,
+        ),
+        Tool(
+            name="quiz_start",
+            description="基于 RAG 知识库或项目源码生成结构化测验。"
+            "参数 topic 为主题关键词（如 'Transformer'），count 为题目数（默认 5），source 为 rag 或 code。"
+            "生成后系统自动推进答题流程，学生逐题作答。",
+            parameters={
+                "topic": {"type": "string", "description": "测验主题关键词"},
+                "count": {"type": "integer", "description": "题目数量（默认 5）", "optional": True},
+                "source": {"type": "string", "description": "出题素材来源: rag（知识库）或 code（源码）", "optional": True},
+            },
+            handler=quiz_start,
+        ),
+        Tool(
+            name="quiz_answer",
+            description="提交当前测验题的答案。系统自动判定对错、给出解析，错题自动沉淀到记忆库。"
+            "全部答完后输出总结报告（正确率 / 薄弱环节）。",
+            parameters={
+                "answer": {"type": "string", "description": "学生的答案"},
+            },
+            handler=quiz_answer,
+        ),
+        Tool(
+            name="learning_path",
+            description="从 RAG 知识库章节结构生成学习路径。action='view' 查看章节索引，"
+            "'plan' 规划到达某话题的路径，'update' 更新知识点掌握状态。",
+            parameters={
+                "action": {"type": "string", "description": "view / plan / update"},
+                "topic": {"type": "string", "description": "目标话题（plan/update 时必填）", "optional": True},
+            },
+            handler=learning_path,
+            readonly=True,
         ),
     ]
     if rag_kb is not None:

@@ -339,8 +339,6 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     cancel = threading.Event()
 
     async def event_stream():
-        # 客户端断开（刷新/关闭页面）时置位取消，终止后台生成线程
-        disconnect = asyncio.create_task(request.is_disconnected())
         try:
             for kind, payload in agent.stream(req.message, cancel_event=cancel):
                 if await request.is_disconnected():
@@ -354,8 +352,6 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                     yield sse_pack("error", {"message": payload})
         except Exception as e:  # noqa: BLE001
             yield sse_pack("error", {"message": str(e)})
-        finally:
-            disconnect.cancel()
         yield sse_pack("done", {})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

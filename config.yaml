@@ -16,6 +16,8 @@ mentors:
     role: 理性架构导师
     style: luna
     skills:
+    - readiness
+    - gleamlm
     - snapshot
     - decompose
     - source-trace
@@ -26,6 +28,7 @@ mentors:
     role: 实干执行导师
     style: artemis
     skills:
+    - readiness
     - scaffold
     - scenario
     - quiz
@@ -34,6 +37,7 @@ mentors:
     role: 攻坚鞭策导师
     style: ishtar
     skills:
+    - readiness
     - diagnose
     - deep-probe
     - escalate
@@ -42,6 +46,7 @@ mentors:
     role: 远景规划导师
     style: aurora
     skills:
+    - readiness
     - plan
     - target
     - moderate
@@ -50,6 +55,7 @@ mentors:
     role: 轻松启蒙导师
     style: ostara
     skills:
+    - readiness
     - fun
     - translate
     - rebuild
@@ -125,3 +131,14 @@ logging:
   dir: logs
   file: luna_agent.log
   level: INFO
+# -------- 学习增强（v2）--------
+quiz:
+  enabled: true
+learning_path:
+  enabled: true
+traces:
+  enabled: true
+  keep_days: 7      # L1 追踪保留天数，超过自动清理
+profile:
+  enabled: true
+  threshold: 20     # L3 画像合成阈值：累计 N 条事件后触发

@@ -28,6 +28,7 @@ from .context import agent_root, build_system_prompt, find_project_root
 from .llm import LLMClient
 from .logging_setup import setup_logger
 from .memory import MemoryStore
+from .memory_v2 import LearnerProfile, TraceEvent, TraceWriter
 from .rag import KnowledgeBase
 from .safety import SafetyPolicy
 from .snapshot import SnapshotManager
@@ -87,6 +88,9 @@ class TeachingAgent:
             max_hits=int(mem_cfg.get("max_hits", 3)),
             namespace=STYLE_NAMESPACES.get(self.style, ""),
         )
+        mem_base = os.path.join(self.agent_root, "memory", STYLE_NAMESPACES.get(self.style, ""))
+        self.tracer = TraceWriter(mem_base)
+        self.profile = LearnerProfile(mem_base)
         self.logger = setup_logger(
             self.agent_root,
             log_dir=log_cfg.get("dir", "logs"),
@@ -206,6 +210,12 @@ class TeachingAgent:
             target = AgentState.PLANNING if phase == "plan" else AgentState.EXECUTING
             if self.state_machine.can_transit(target):
                 self.state_machine.transit(target, reason=f"阶段切换 → {phase}")
+        self.tracer.append(TraceEvent(
+            ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            event_type="phase_change", surface="chat",
+            summary=f"阶段切换 → {phase}",
+            detail={"from": self.phase, "to": phase},
+        ))
         self.logger.info("阶段切换 → %s（状态 %s）", phase, self.state)
 
     def set_style(self, style: str) -> None:
@@ -219,10 +229,20 @@ class TeachingAgent:
             raise ValueError(f"未知教学人格: {style}（可选 luna / artemis / ishtar / aurora / ostara）")
         if style == self.style:
             return
+        old_style = self.style
         self.style = style
         self.memory.set_namespace(STYLE_NAMESPACES.get(style, ""))
+        mem_base = os.path.join(self.agent_root, "memory", STYLE_NAMESPACES.get(style, ""))
+        self.tracer = TraceWriter(mem_base)
+        self.profile = LearnerProfile(mem_base)
         self.system_prompt = self._build_system_prompt()
         self.messages = []  # 性格切换即新基调，重置对话历史
+        self.tracer.append(TraceEvent(
+            ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            event_type="style_change", surface="chat",
+            summary=f"切换教学人格 → {style}",
+            detail={"from": old_style, "to": style},
+        ))
         self.logger.info("教学性格切换 → %s（重置会话历史，切换记忆库）", style)
 
     @property
@@ -279,10 +299,11 @@ class TeachingAgent:
                 "**必须先调用 rag_search 检索对应内容**，引用原文再展开讲解，不要凭空发挥。"
                 "检索结果会带来源文档/章节。若 rag_search 无结果，再改用 read 读源码或文档。"
             )
+        profile_block = self.profile.as_prompt_block()
         return build_system_prompt(
             self.project_root,
             persona=persona,
-            extra_skills=skills + style_block + memory_block + rag_block + self.phase_prompt,
+            extra_skills=skills + style_block + memory_block + rag_block + profile_block + self.phase_prompt,
         )
 
     def _load_style(self, style: str) -> str:
@@ -361,6 +382,17 @@ class TeachingAgent:
         return resp in ("y", "yes")
 
     def _execute_tool(self, name: str, arguments: dict[str, Any]) -> str:
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        surface = "code" if name in ("read", "grep", "list", "run", "edit", "write") else (
+            "memory" if name.startswith("memory_") else (
+                "quiz" if name.startswith("quiz_") else "chat"
+            )
+        )
+        self.tracer.append(TraceEvent(
+            ts=ts, event_type="tool_call", surface=surface,
+            summary=f"{name} {json.dumps(arguments, ensure_ascii=False)[:120]}",
+            detail={"tool": name, "args": {k: str(v)[:200] for k, v in arguments.items()}},
+        ))
         if name == "rag_search" and not self._rag_enabled:
             return "RAG 知识库已关闭，无法检索。可在界面右上角重新开启 RAG。"
         tool = self.tool_map.get(name)
@@ -514,6 +546,45 @@ class TeachingAgent:
                 break
         self.logger.info("对话历史已修剪（上限 %d 字符）", self.max_history_chars)
 
+    def _maybe_synthesize_profile(self) -> None:
+        """检查是否需要更新 L3 学习者画像，如需则触发 LLM 综合。"""
+        event_count = self.tracer.event_count()
+        if not self.profile.needs_update(event_count, threshold=20):
+            return
+        recent = self.tracer.recent_events(n=30)
+        if not recent:
+            return
+        summary_lines = []
+        for e in recent:
+            surface_icon = {"chat": "💬", "code": "🔧", "quiz": "📝", "memory": "🧠"}.get(e.get("surface", ""), "")
+            summary_lines.append(
+                f"- [{e.get('ts', '')[:16]}] {surface_icon} {e.get('summary', '')}"
+            )
+        prompt = (
+            "基于以下今日学习活动记录，更新学习者画像（learner-profile.md）:\n\n"
+            + "\n".join(summary_lines)
+            + "\n\n请用简短中文总结（Markdown 格式，每类 3-5 条要点）:\n"
+            "# 今日学习主题\n# 强项\n# 弱项\n# 学习偏好\n# 下一步建议"
+        )
+        try:
+            messages = [
+                {"role": "system", "content": "你是学习分析助手，根据活动记录总结学习者档案。只输出 Markdown。"},
+                {"role": "user", "content": prompt},
+            ]
+            response = self.llm.chat(messages) if hasattr(self.llm, "chat") else None
+            if not response:
+                # 降级：用 chat_stream 收集
+                parts: list[str] = []
+                for chunk in self.llm.chat_stream(messages):
+                    if chunk.choices and chunk.choices[0].delta.content:
+                        parts.append(chunk.choices[0].delta.content)
+                response = "".join(parts)
+            if response and response.strip():
+                self.profile.write(response.strip())
+                self.logger.info("L3 学习者画像已自动更新（%d 条事件）", event_count)
+        except Exception:  # noqa: BLE001 - 画像合成失败不阻断主流程
+            self.logger.debug("L3 画像合成跳过（LLM 不可用或失败）")
+
     def reset(self) -> None:
         self.messages = []
         self.state_machine.reset()
@@ -534,6 +605,12 @@ class TeachingAgent:
         on_text = on_stream or (lambda _: None)
         on_tool_cb = on_tool or (lambda _: None)
         self.messages.append({"role": "user", "content": user_message})
+        self.tracer.append(TraceEvent(
+            ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            event_type="user_msg", surface="chat",
+            summary=user_message[:200],
+            detail={"length": len(user_message)},
+        ))
         self._trim_history()
         # 进入工作状态：plan 阶段 → PLANNING，execute 阶段 → EXECUTING
         target = self._phase_to_state()
@@ -544,6 +621,7 @@ class TeachingAgent:
         # 本轮结束回到 IDLE（历史保留，供可观测面板查看流转）
         if self.state_machine.can_transit(AgentState.IDLE):
             self.state_machine.transit(AgentState.IDLE, reason="本轮任务结束")
+        self._maybe_synthesize_profile()
         return result
 
     def _chat_loop(
@@ -558,6 +636,13 @@ class TeachingAgent:
         for turn_idx in range(turn_start, self.max_turns):
             tool_calls, text = self._stream_turn(on_text)
             self._append_assistant(text, tool_calls)
+            if text and text.strip():
+                self.tracer.append(TraceEvent(
+                    ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    event_type="assistant_msg", surface="chat",
+                    summary=text[:200].replace("\n", " "),
+                    detail={"length": len(text), "turn": turn_idx + 1},
+                ))
             if not tool_calls:
                 return text
             # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
