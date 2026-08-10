@@ -300,34 +300,49 @@
       return;
     }
     if (e.target.closest("#projectBadge")) {
-      const current = "";
-      const input = window.prompt("输入要教学的项目目录路径（绝对路径，对话与 RAG 将重置）:", current);
-      if (!input) return;
-      fetch("/api/project", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: input.trim() }),
-      }).then(r => r.json()).then(d => {
-        if (!d.ok) { alert("切换失败：" + (d.error || "未知错误")); return; }
-        chat.innerHTML = "";
-        toolPanel.innerHTML = "";
-        addSystemBubble(`已切换到项目：**${d.project_root}**，对话已重置，开始提问吧~`);
-        fetch("/api/info").then(r => r.json()).then(i => {
-          phase = i.phase || "plan";
-          currentStyle = i.style || "warm";
-          currentAvatar = personaAvatars[i.style] || personaAvatars.warm;
-          // 更新项目 badge
-          const pb = document.getElementById("projectBadge");
-          if (pb) { pb.querySelector("b").textContent = i.project_root.split("\\").pop(); pb.querySelector("b").title = i.project_root; }
-          renderPhase();
-          renderRagToggle(!!i.rag_enabled);
-          renderToolToggle(!!i.tools_enabled);
-          applyAvatar();
-        });
-      }).catch(() => alert("无法连接服务"));
+      pickProject();
       return;
     }
   });
+
+  async function pickProject() {
+    let path = "";
+    // 优先用后端原生文件夹选择器（拿到完整绝对路径）
+    try {
+      const resp = await fetch("/api/browse-folder", { method: "POST" });
+      const data = await resp.json();
+      if (data.ok && data.path) path = data.path;
+    } catch (e) { /* 降级到手动输入 */ }
+    if (!path) {
+      path = window.prompt("输入要教学的项目目录路径（绝对路径，对话与 RAG 将重置）:", "");
+      if (!path) return;
+    }
+    switchProject(path);
+  }
+
+  function switchProject(path) {
+    fetch("/api/project", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: path.trim() }),
+    }).then(r => r.json()).then(d => {
+      if (!d.ok) { alert("切换失败：" + (d.error || "未知错误")); return; }
+      chat.innerHTML = "";
+      toolPanel.innerHTML = "";
+      addSystemBubble(`已切换到项目：**${d.project_root}**，对话已重置，开始提问吧~`);
+      fetch("/api/info").then(r => r.json()).then(i => {
+        phase = i.phase || "plan";
+        currentStyle = i.style || "warm";
+        currentAvatar = personaAvatars[i.style] || personaAvatars.warm;
+        const pb = document.getElementById("projectBadge");
+        if (pb) { pb.querySelector("b").textContent = i.project_root.split("\\").pop(); pb.querySelector("b").title = i.project_root; }
+        renderPhase();
+        renderRagToggle(!!i.rag_enabled);
+        renderToolToggle(!!i.tools_enabled);
+        applyAvatar();
+      });
+    }).catch(() => alert("无法连接服务"));
+  }
 
   styleSel.addEventListener("change", () => {
     const next = styleSel.value;

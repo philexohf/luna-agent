@@ -242,6 +242,24 @@ def reset_conversation() -> dict:
     return {"ok": True, "phase": agent.phase, "style": agent.style}
 
 
+@app.post("/api/browse-folder")
+def browse_folder() -> dict:
+    """打开原生文件夹选择器，返回完整绝对路径。"""
+    import tkinter as tk
+    from tkinter import filedialog
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        folder = filedialog.askdirectory(title="选择项目目录")
+        root.destroy()
+    except Exception:
+        folder = None
+    if folder:
+        return {"ok": True, "path": folder}
+    return {"ok": False, "path": None}
+
+
 @app.post("/api/project")
 def set_project(req: ProjectRequest) -> dict:
     """切换教学项目：重建 agent（保留人格/阶段/API Key），对话与 RAG 索引重置。"""

@@ -15,6 +15,7 @@ mentors:
     role: 理性架构导师
     style: warm
     skills:
+    - gleamlm
     - snapshot
     - decompose
     - source-trace
@@ -25,6 +26,7 @@ mentors:
     role: 实干执行导师
     style: strict
     skills:
+    - gleamlm
     - scaffold
     - scenario
     - quiz
@@ -33,6 +35,7 @@ mentors:
     role: 攻坚鞭策导师
     style: blunt
     skills:
+    - gleamlm
     - diagnose
     - deep-probe
     - escalate
@@ -41,6 +44,7 @@ mentors:
     role: 远景规划导师
     style: aurora
     skills:
+    - gleamlm
     - plan
     - target
     - moderate
@@ -49,6 +53,7 @@ mentors:
     role: 轻松启蒙导师
     style: spring
     skills:
+    - gleamlm
     - fun
     - translate
     - rebuild
@@ -68,6 +73,10 @@ permissions:
   - __pycache__
   - data
   - node_modules
+  - core
+  - prompts
+  - api_key.json
+  - rag_index
   deny_fragments:
   - rm -rf
   - del /s

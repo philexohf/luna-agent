@@ -34,33 +34,33 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "luna": {
             "role": "理性架构导师",
             "style": "warm",
-            "skills": ["snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
+            "skills": ["gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
         },
         "artemis": {
             "role": "实干执行导师",
             "style": "strict",
-            "skills": ["scaffold", "scenario", "quiz", "plan"],
+            "skills": ["gleamlm", "scaffold", "scenario", "quiz", "plan"],
         },
         "ishtar": {
             "role": "攻坚鞭策导师",
             "style": "blunt",
-            "skills": ["diagnose", "deep-probe", "escalate", "correct"],
+            "skills": ["gleamlm", "diagnose", "deep-probe", "escalate", "correct"],
         },
         "aurora": {
             "role": "远景规划导师",
             "style": "aurora",
-            "skills": ["plan", "target", "moderate", "review"],
+            "skills": ["gleamlm", "plan", "target", "moderate", "review"],
         },
         "ostara": {
             "role": "轻松启蒙导师",
             "style": "spring",
-            "skills": ["fun", "translate", "rebuild", "simplify"],
+            "skills": ["gleamlm", "fun", "translate", "rebuild", "simplify"],
         },
     },
     "permissions": {
         "interactive_confirm": False,
         "editable_exts": [".py", ".yaml", ".yml", ".md", ".txt", ".json"],
-        "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules"],
+        "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules", "core", "prompts", "api_key.json", "rag_index"],
         "deny_fragments": [
             "rm -rf", "del /s", "format", "shutdown", "taskkill",
             ">", ">>", "|", "&&", "||", "&",
