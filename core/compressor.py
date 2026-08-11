@@ -1,0 +1,153 @@
+"""上下文压缩器 —— LLM 驱动的对话历史摘要压缩。
+
+不引入额外模型，直接用 agent 已有的 LLM 生成结构化摘要，
+替代「超出上限即丢弃」的简单截断。压缩失败时自动降级为截断。
+
+使用方式：
+    compressor = ContextCompressor(llm_client)
+    messages = compressor.compress(messages)
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+COMPRESSION_PROMPT = """请将以下教学对话历史压缩为结构化摘要。保留所有关键信息，不要遗漏任何决策和结论。
+
+输出格式（Markdown）：
+
+## 教学主题与目标
+学生问了什么、想学什么、选了什么方向。
+
+## 关键决策与代码修改
+- 改了哪些文件、为什么改、结果如何（成功/失败）
+- 重要的命令行操作与输出
+
+## 学生理解状态
+- 暴露了哪些薄弱点、哪些概念已纠正
+- 学生提出的具体疑问
+
+## 测验与进度
+- quiz_start 出的题目列表、当前进度
+- learning_path 的学习路径节点状态
+- todo_write 清单中尚未完成的任务
+
+## 工具调用摘要
+按时间列出本轮用到的关键工具及其结果（只保留影响后续决策的调用）。
+
+压缩字数限制：不超过 500 字中文。只输出上述格式的 Markdown，不要任何额外解释或前缀。"""
+
+
+class ContextCompressor:
+    """用 LLM 压缩对话历史的早期部分为结构化摘要。
+
+    读 .llm 做压缩调用；不依赖外部摘要模型。
+    """
+
+    def __init__(self, llm_client: Any):
+        self.llm = llm_client
+
+    # -----------------------------------------------------------------
+    # Public API
+    # -----------------------------------------------------------------
+
+    def compress(
+        self,
+        messages: list[dict[str, Any]],
+        keep_recent: int = 6,
+    ) -> list[dict[str, Any]]:
+        """压缩 messages，返回新的消息列表。
+
+        1) 测算待压缩区间（前 N 轮 vs 保留最近 K 轮）
+        2) 调 LLM 生成摘要
+        3) 摘要注入 system 消息，旧消息移除
+
+        keep_recent: 保留最近 N 条消息不压缩（默认 6，
+                     即至少保留最近 3 轮 user/assistant 对）。
+        LLM 调用失败时回退到简单截断（保留最近 keep_recent 条）。
+        """
+        if len(messages) <= keep_recent:
+            return messages
+
+        # 定位 system 消息结束位置和待压缩的起始位置
+        sys_end = 0
+        for i, m in enumerate(messages):
+            if m.get("role") == "system":
+                sys_end = i + 1
+            else:
+                break
+
+        # 压缩区间：[sys_end, total - keep_recent)，保留区间：[total - keep_recent, total]
+        compress_from = sys_end
+        compress_to = max(sys_end, len(messages) - keep_recent)
+
+        if compress_to <= compress_from:
+            return messages  # 没有足够消息可压缩
+
+        to_compress = messages[compress_from:compress_to]
+        to_keep = messages[compress_to:]
+
+        summary_text = self._summarize(to_compress)
+        if not summary_text:
+            # 压缩失败：降级为简单截断
+            return messages[sys_end : sys_end + 1] + to_keep
+
+        # 构建新消息列表：[system] + [摘要] + [保留区]
+        result: list[dict[str, Any]] = []
+        result.extend(messages[:sys_end])  # system 消息
+        # 把摘要注入为 system 消息（追加到现有的 system 区块）
+        result.append({
+            "role": "system",
+            "content": f"[上下文摘要 — 早期对话已压缩]\n\n{summary_text}\n\n[摘要结束 — 以下为最近的实时对话]",
+        })
+        result.extend(to_keep)
+        return result
+
+    # -----------------------------------------------------------------
+    # Internal helpers
+    # -----------------------------------------------------------------
+
+    def _summarize(self, messages: list[dict[str, Any]]) -> str:
+        """调 LLM 生成对话摘要；失败返回空字符串。"""
+        compressed = self._build_compression_text(messages)
+        if not compressed:
+            return ""
+        try:
+            response = self.llm.chat([
+                {"role": "system", "content": COMPRESSION_PROMPT},
+                {"role": "user", "content": compressed},
+            ])
+        except Exception:  # noqa: BLE001 — 压缩失败不阻断主流程
+            return ""
+        if not response or not response.strip():
+            return ""
+        return response.strip()[:1500]  # 硬截断防 LLM 超长
+
+    @staticmethod
+    def _build_compression_text(messages: list[dict[str, Any]]) -> str:
+        """把消息序列化为可发 LLM 的纯文本，过滤 tool 执行噪音。"""
+        parts: list[str] = []
+        for m in messages:
+            role = m.get("role", "")
+            content = m.get("content", "")
+            if not content:
+                continue
+            text = str(content).strip()
+            if not text:
+                continue
+            if role == "user":
+                parts.append(f"[学生] {text[:500]}")
+            elif role == "assistant":
+                # 去 tool_calls JSON 噪音，保留文本回复
+                clean = text.replace("\n", " ").strip()
+                parts.append(f"[AI] {clean[:600]}")
+            elif role == "tool":
+                # 截断超长 tool 结果
+                parts.append(f"[工具结果] {text[:300]}")
+            elif role == "system":
+                # 跳过系统提示（LLM 已知自身角色）
+                if text.startswith("[上下文摘要") or text.startswith("[执行自检"):
+                    parts.append(f"[内部指令] {text[:200]}")
+                # 纯 system prompt 不传给压缩（太大且无信息增量）
+        return "\n".join(parts)

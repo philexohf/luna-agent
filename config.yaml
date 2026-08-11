@@ -11,6 +11,11 @@ agent:
   max_history_chars: 16000
   persona_path: null
   skills_dir: null
+# -------- 上下文压缩（v2.3）--------
+context:
+  compression:
+    enabled: true          # 开关：对话过长时 LLM 生成摘要替代简单截断
+    keep_recent: 6         # 保留最近 N 条消息不压缩
 mentors:
   luna:
     role: 理性架构导师

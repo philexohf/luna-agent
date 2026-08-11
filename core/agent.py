@@ -36,6 +36,7 @@ from .safety import SafetyPolicy
 from .snapshot import SnapshotManager
 from .state import AgentState, TaskStateMachine
 from .tools import TodoList, Tool, make_tools
+from .compressor import ContextCompressor
 
 # 规划阶段只暴露只读工具（Tool.readonly）；写工具（run/edit/write/memory_save）仅执行阶段可用
 
@@ -74,6 +75,19 @@ class TeachingAgent:
         self._confirm_callback = confirm_callback or self._default_confirm
         self._ask_callback = ask_callback or self._default_ask
         self.todo_list = TodoList()
+
+        # 上下文压缩（v2.3）：LLM 生成结构化摘要替代简单截断
+        compression_cfg: dict = {}
+        ctx_cfg = cfg.get("context")
+        if hasattr(ctx_cfg, "get"):
+            c = ctx_cfg.get("compression")
+            if hasattr(c, "to_dict"):
+                compression_cfg = c.to_dict()
+            elif isinstance(c, dict):
+                compression_cfg = c
+        self.compression_enabled = bool(compression_cfg.get("enabled", True))
+        self._compression_keep_recent = int(compression_cfg.get("keep_recent", 6))
+        self._compressor = ContextCompressor(self.llm) if self.compression_enabled else None
 
         # 快照 / 记忆 / RAG / 日志 —— 运行时数据固定落在智能体包根，随包移动
         snap_cfg = cfg.get("snapshot").to_dict() if hasattr(cfg, "get") else {}
@@ -600,16 +614,36 @@ class TeachingAgent:
     # ---------- 主循环 ----------
 
     def _trim_history(self) -> None:
-        """按字符上限修剪对话历史：超出时移除最早的非 system 消息，保留最近消息。
+        """对话历史管理：LLM 压缩 + 硬截断兜底。
 
-        长对话防 token 爆炸：system prompt + 历史超出 LLM 上下文上限时，
-        最早的对话会被静默丢弃。保留最近 max_history_chars 字符。
-        同时清理孤儿 tool 消息（其前无 assistant 带 tool_calls 的配对）。
+        正常流：超出 max_history_chars 时，调压缩器生成早期对话的结构化摘要，
+        保留最近 N 轮不压缩。压缩失败时自动降级为简单截断。
         """
         if self.max_history_chars <= 0:
             return
-        # 防御性清理：双向修复消息一致性（孤儿 tool / 无响应 tool_calls）
         self._repair_messages()
+
+        total = sum(len(str(m.get("content", ""))) for m in self.messages)
+        if total <= self.max_history_chars:
+            return
+
+        # 阶段 1：LLM 压缩
+        if self._compressor is not None:
+            try:
+                self.messages = self._compressor.compress(
+                    self.messages,
+                    keep_recent=self._compression_keep_recent,
+                )
+                total = sum(len(str(m.get("content", ""))) for m in self.messages)
+                if total <= self.max_history_chars:
+                    self.logger.info("对话历史已压缩（%d 字符 → %d 字符）",
+                                    self.max_history_chars, total)
+                    return
+            except Exception as e:  # noqa: BLE001
+                self.logger.warning("上下文压缩失败，回退到简单截断: %s", e)
+                self._compressor = None  # 后续不再尝试
+
+        # 阶段 2：硬截断兜底（压缩未启用或压缩后仍超限）
         while len(self.messages) > 1:
             total = sum(len(str(m.get("content", ""))) for m in self.messages)
             if total <= self.max_history_chars:
