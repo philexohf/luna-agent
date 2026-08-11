@@ -1,4 +1,4 @@
-﻿"""路径作用域验证单元测试 — core/path_scope.py 与 core/tools.py 集成。"""
+"""路径作用域验证单元测试 — core/path_scope.py 与 core/tools.py 集成。"""
 
 import os
 import sys

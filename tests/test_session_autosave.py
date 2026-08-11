@@ -1,4 +1,4 @@
-﻿"""会话自动保存/恢复测试 — core/session.py autosave 与 agent 级恢复。"""
+"""会话自动保存/恢复测试 — core/session.py autosave 与 agent 级恢复。"""
 
 import os
 import sys
@@ -111,7 +111,7 @@ class TestAgentAutosave:
         agent._autosave()
 
         fresh_agent = self._mk_agent(tmp_path, monkeypatch)
-        assert len(fresh_agent.messages) == 2  # 自动恢复
+        assert len(fresh_agent.messages) == 3  # 2 条历史 + 1 条恢复提示
         assert fresh_agent.messages[0]["content"] == "你好"
 
     def test_fresh_skips_restore(self, tmp_path, monkeypatch):
@@ -158,7 +158,7 @@ class TestAgentAutosave:
             config_path=str(tmp_path / "nonexistent.yaml"),
             fresh=False,
         )
-        assert len(fresh_agent.messages) == 1
+        assert len(fresh_agent.messages) == 2  # 1 条历史 + 1 条恢复提示
 
     def test_restore_switches_style_and_tracer_profile(self, tmp_path, monkeypatch):
         """autosave 中 style 与构造时不同：跨 style 恢复 + tracer/profile 跟随新 style。"""
@@ -178,8 +178,48 @@ class TestAgentAutosave:
         fresh_agent = TeachingAgent(**base_kwargs, fresh=False)
         assert fresh_agent.style == "aurora"
         assert fresh_agent.memory.namespace == "aurora"
-        assert len(fresh_agent.messages) == 1
+        assert len(fresh_agent.messages) == 2  # 1 条历史 + 1 条恢复提示
         # tracer/profile 应指向 aurora 的记忆目录（旧 bug：仍指向 luna）
         mem_base_aurora = os.path.join(str(tmp_path / "agent_root"), "memory", "aurora")
         assert fresh_agent.tracer.base == mem_base_aurora
         assert fresh_agent.profile.base == mem_base_aurora
+
+    def test_restore_injects_capability_hint(self, tmp_path, monkeypatch):
+        """恢复后注入「能力以当前系统提示为准」指令，破除历史自我锚定。"""
+        from luna_agent.core.agent import TeachingAgent
+
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+        base_kwargs = dict(
+            project_root=str(tmp_path / "proj"),
+            config_path=str(tmp_path / "nonexistent.yaml"),
+        )
+        agent = TeachingAgent(**base_kwargs, fresh=True)
+        agent.messages = [{"role": "user", "content": "帮我删除文件"}, {"role": "assistant", "content": "我删不了文件"}]
+        agent._autosave()
+
+        fresh_agent = TeachingAgent(**base_kwargs, fresh=False)
+        hint = [m for m in fresh_agent.messages if m.get("role") == "system" and "会话恢复" in str(m.get("content", ""))]
+        assert len(hint) == 1
+        assert "当前工具清单" in hint[0]["content"]
+        # 历史中的旧能力陈述仍保留（供模型参考），只是指令要求以当前为准
+        assert any("删不了文件" in str(m.get("content", "")) for m in fresh_agent.messages)
+
+    def test_restore_repairs_orphan_tools(self, tmp_path, monkeypatch):
+        """恢复的消息含孤儿 tool 消息时被 _repair_messages 清理。"""
+        from luna_agent.core.agent import TeachingAgent
+
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+        base_kwargs = dict(
+            project_root=str(tmp_path / "proj"),
+            config_path=str(tmp_path / "nonexistent.yaml"),
+        )
+        agent = TeachingAgent(**base_kwargs, fresh=True)
+        agent.messages = [
+            {"role": "user", "content": "看下文件"},
+            {"role": "tool", "content": "孤儿工具结果", "tool_call_id": "call_orphan"},
+        ]
+        agent._autosave()
+
+        fresh_agent = TeachingAgent(**base_kwargs, fresh=False)
+        tools = [m for m in fresh_agent.messages if m.get("role") == "tool"]
+        assert tools == []  # 无配对的孤儿 tool 被清理

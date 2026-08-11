@@ -839,6 +839,21 @@ class TeachingAgent:
             self.profile = LearnerProfile(mem_base)
         self.system_prompt = self._build_system_prompt()
         self.state_machine = TaskStateMachine(self._phase_to_state())
+        # 历史锚定修复：恢复的历史里可能含 agent 旧的能力陈述（如「我删不了文件」），
+        # 会压制当前工具能力——注入一条内部指令以当前系统提示为准。
+        self.messages.append({
+            "role": "system",
+            "content": (
+                "[会话恢复 — 内部提示，不要对用户输出这段话]\n"
+                "这是从上次会话恢复的历史记录。其中若包含对自身能力的旧描述"
+                "（如「不能删除文件」「没有某某工具」），一律以当前工具清单和系统提示为准，"
+                "它们可能已经过时。按用户当前请求实际调用可用工具，需要审批的操作会弹窗确认。"
+            ),
+        })
+        # 上下文健康：恢复的历史消息先做一致性修复（孤儿 tool 等），
+        # 超长时再走压缩/截断兜底。
+        self._repair_messages()
+        self._trim_history()
         self.logger.info(
             "已自动恢复会话（%s，%d 条消息，阶段 %s，导师 %s）",
             data.get("title", "未命名"), len(messages), self.phase, self.style,
