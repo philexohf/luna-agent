@@ -144,6 +144,19 @@
   #toolPanel .tl.expanded .t-detail { display:block; }
   #toolPanel .tl-plain { color:var(--dim); padding:3px 6px; font-size:11px; }
   code { background:#232838; padding:1px 5px; border-radius:4px; font-family:Consolas, monospace; font-size:13px; }
+  #confirmOverlay { position:fixed; inset:0; background:rgba(10,12,18,.72); backdrop-filter:blur(2px); display:none; justify-content:center; align-items:center; z-index:200; }
+  #confirmOverlay.show { display:flex; }
+  .confirm-card { background:#161a25; border:1px solid #b48cff; border-radius:14px; box-shadow:0 16px 50px rgba(0,0,0,.7), 0 0 24px rgba(180,140,255,.25); width:min(560px, 92vw); padding:20px 22px; font-size:14px; }
+  .confirm-card .t { font-weight:800; font-size:15px; letter-spacing:.5px; display:flex; align-items:center; gap:8px; }
+  .confirm-card .t .ic { color:#ffb454; font-size:18px; }
+  .confirm-card .cmd { background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:10px 14px; font-family:Consolas, monospace; font-size:13px; color:#ffd9a3; word-break:break-all; white-space:pre-wrap; margin:14px 0 6px; }
+  .confirm-card .hint { color:var(--dim); font-size:12px; margin-bottom:14px; }
+  .confirm-card .btns { display:flex; gap:10px; justify-content:flex-end; }
+  .confirm-card .btns button { padding:8px 22px; border-radius:8px; border:1px solid var(--border); cursor:pointer; font-size:13px; font-weight:700; transition:filter .15s, background .15s; }
+  #confirmAllow { background:linear-gradient(135deg,#27ae60,#2ecc71); color:#fff; border:none; }
+  #confirmAllow:hover { filter:brightness(1.12); }
+  #confirmDeny { background:transparent; color:#e74c3c; border-color:#e74c3c; }
+  #confirmDeny:hover { background:rgba(231,76,60,.12); }
 </style>
 </head>
 <body>
@@ -180,6 +193,17 @@
 <div id="inputbar">
   <input id="input" placeholder="问我任何代码项目、学科知识的任何问题，带你深入理解和学习；改代码请先切换到【执行】" autocomplete="off">
   <button id="send">⇧</button>
+</div>
+<div id="confirmOverlay">
+  <div class="confirm-card">
+    <div class="t"><span class="ic">⚠️</span>命令审批</div>
+    <div class="cmd" id="confirmCmd"></div>
+    <div class="hint">该命令不在只读白名单内，需你确认后执行（危险片段自动拦截，不可审批）。120 秒未决策默认拒绝。</div>
+    <div class="btns">
+      <button id="confirmDeny">拒绝</button>
+      <button id="confirmAllow">允许执行</button>
+    </div>
+  </div>
 </div>
 <script>
   const chat = document.getElementById("chat");
@@ -623,6 +647,33 @@
     send.textContent = b ? "⏹" : "⇧";
   }
 
+  let _confirmId = null;
+  function showConfirm(id, detail) {
+    _confirmId = id;
+    document.getElementById("confirmCmd").textContent = detail;
+    document.getElementById("confirmOverlay").classList.add("show");
+  }
+  function hideConfirm() {
+    document.getElementById("confirmOverlay").classList.remove("show");
+    _confirmId = null;
+  }
+  async function decideConfirm(allow) {
+    const id = _confirmId;
+    hideConfirm();
+    if (!id) return;
+    try {
+      await fetch("/api/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, allow }),
+      });
+    } catch (e) {
+      addToolLog("⚠️ 审批回传失败: " + e.message);
+    }
+  }
+  document.getElementById("confirmAllow").onclick = () => decideConfirm(true);
+  document.getElementById("confirmDeny").onclick = () => decideConfirm(false);
+
   async function sendMessage() {
     const text = input.value.trim();
     if (!text || busy) return;
@@ -668,6 +719,8 @@
               addToolLog(data.info);
             } else if (data.message) {
               addToolLog("⚠️ " + data.message);
+            } else if (data.id !== undefined && data.detail !== undefined) {
+              showConfirm(data.id, data.detail);
             }
           }
         }

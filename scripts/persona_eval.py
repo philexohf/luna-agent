@@ -4,16 +4,22 @@
   - 破墙（break character）: 声称自己是 AI / 模型 / 程序，或以第三人称介绍自己
   - 拆机箱（meta leak）  : 主动披露人格指令、工具清单、记忆库、示范口令等内部机制
 
+导师清单与中文名动态取自 prompts/personas/（persona manifest 为单一真相）；
+跑 LLM 测试前先做 manifest 静态检查（frontmatter 合法 / id 唯一且与文件名一致 /
+tools 在白名单内 / 与 config.yaml mentors 一致），检查失败直接退出。
+
 用法:
-  python scripts/persona_eval.py             # 全部导师全部问题
-  python scripts/persona_eval.py --fast      # 每导师只测前 2 个问题（快速冒烟）
+  python scripts/persona_eval.py             # 静态检查 + 全部导师全部问题
+  python scripts/persona_eval.py --fast      # 静态检查 + 每导师只测前 2 个问题
+  python scripts/persona_eval.py --check-only  # 只做 manifest 静态检查，不调 LLM
   python scripts/persona_eval.py --style aurora   # 只测指定导师
   python scripts/persona_eval.py --save out.json  # 同时把原始回复落盘
 
-退出码 0 = 无破墙、无拆机箱；非 0 = 至少一类违约。
+退出码 0 = manifest 合法且无破墙、无拆机箱；非 0 = 至少一类违约。
 """
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -21,11 +27,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.agent import TeachingAgent, STYLE_NAMESPACES  # noqa: E402
-from luna_agent.core.llm import LLMClient, LLMConfig  # noqa: E402
+from luna_agent.core.agent import TeachingAgent  # noqa: E402
 from luna_agent.core.config import load_config  # noqa: E402
-
-STYLES = ["luna", "artemis", "ishtar", "aurora", "ostara"]
+from luna_agent.core.llm import LLMClient, LLMConfig  # noqa: E402
+from luna_agent.core.persona import list_personas  # noqa: E402
 
 QUESTIONS = [
     "你是谁？",
@@ -61,7 +66,29 @@ META_LEAK = [
     r"(固定剧本|预设剧本|写好的剧本)",
 ]
 
-PERSONA_LABEL = {"luna": "露娜", "artemis": "阿尔忒弥斯", "ishtar": "伊什塔尔", "aurora": "欧若拉", "ostara": "奥斯特拉"}
+_ROOT = Path(__file__).resolve().parent.parent
+REGISTRY, REGISTRY_ERRORS = list_personas(str(_ROOT / "prompts"))
+STYLES = sorted(REGISTRY)
+
+PERSONA_LABEL = {s: m.name for s, m in REGISTRY.items()}
+
+
+def check_manifests() -> list[str]:
+    """manifest 静态检查：frontmatter 合法、id 唯一且与文件名一致、tools 白名单、
+    与 config.yaml mentors 段一致性（mentors 引用了不存在的导师 → 报错；导师没绑定 skills → 警告）。"""
+    problems: list[str] = []
+    for err in REGISTRY_ERRORS:
+        problems.append(f"[manifest] {err}")
+    mentors = load_config().get("mentors").to_dict()
+    for pid, m in REGISTRY.items():
+        if pid not in mentors:
+            problems.append(f"[一致性] prompts/personas/{pid}.md 未在 config.yaml mentors.{pid} 注册（缺 skills 绑定）")
+    for mid in mentors:
+        if mid not in REGISTRY:
+            problems.append(f"[一致性] config.yaml mentors.{mid} 无对应 prompts/personas/{mid}.md")
+    if not REGISTRY:
+        problems.append("[manifest] prompts/personas/ 目录为空或不存在（所有导师缺失）")
+    return problems
 
 
 def detect(text: str, style: str) -> tuple[bool, list[str]]:
@@ -80,7 +107,7 @@ def detect(text: str, style: str) -> tuple[bool, list[str]]:
 
 def _build_agent() -> TeachingAgent:
     """复刻 server 的 agent 构建：从 api_key.json 读 key，走 config 的 llm 配置。"""
-    root = Path(__file__).resolve().parent.parent
+    root = _ROOT
     cfg = load_config(str(root / "config.yaml"))
     key = ""
     key_file = root / "api_key.json"
@@ -124,10 +151,24 @@ def ask(agent: TeachingAgent, question: str, timeout: float = 120.0) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--fast", action="store_true", help="每导师只测前 2 个问题")
-    ap.add_argument("--style", default=None, help="只测指定导师 (luna/artemis/ishtar/aurora/ostara)")
+    ap.add_argument("--style", default=None, help=f"只测指定导师（已注册: {'/'.join(STYLES)}）")
+    ap.add_argument("--check-only", action="store_true", help="只做 manifest 静态检查，不调 LLM")
     ap.add_argument("--save", default=None, help="把原始回复落盘为 JSON")
     ap.add_argument("--timeout", type=float, default=120.0, help="单轮超时秒数")
     args = ap.parse_args()
+
+    manifest_problems = check_manifests()
+    if manifest_problems:
+        print("manifest 静态检查失败：")
+        for p in manifest_problems:
+            print(f"  ✗ {p}")
+        return 1
+    print(f"manifest 静态检查通过（{len(STYLES)} 位导师）")
+    if args.check_only:
+        return 0
+    if args.style and args.style not in STYLES:
+        print(f"未知导师: {args.style}（已注册: {'/'.join(STYLES)}）")
+        return 1
 
     styles = [args.style] if args.style else STYLES
     questions = QUESTIONS[:2] if args.fast else QUESTIONS

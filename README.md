@@ -13,7 +13,9 @@ luna_agent/
 ├── config.yaml             # 单一 YAML 配置（模型/权限/快照/记忆/日志）
 ├── static/index.html       # 单页前端（无构建工具）
 ├── prompts/
-│   ├── system.md           # 教学人设（角色/原则/知识边界）
+│   ├── system.md           # 教学人设总纲（角色/原则/知识边界/人格纪律）
+│   ├── personas/           # 导师人格清单（每位导师一个 manifest：frontmatter + 指令）
+│   ├── styles.md           # 旧人格文件（仅作缺失 personas/ 时的兼容回退）
 │   ├── phases.md           # 规划/执行双阶段指令（plan 只读 / execute 全部工具）
 │   └── skills/             # 教学方法（讲解/逐行/诊断/出题）
 └── core/
@@ -60,6 +62,29 @@ python luna_agent/cli.py --phase execute  # 指定初始阶段（默认 plan）
 python luna_agent/server.py --port 8000 --phase execute
 # 浏览器打开 http://127.0.0.1:8000（页面右上角按钮可切换阶段）
 ```
+
+## 导师人格（Persona Manifest）
+
+每位导师一个独立文件 `prompts/personas/{id}.md`，**该目录是导师的单一真相来源**（导师清单/中文名/记忆命名空间/工具白名单全部由此发现，无硬编码）：
+
+```markdown
+---
+id: aurora                    # 小写 slug，须与文件名一致
+name: 欧若拉
+role: 远景规划
+tagline: 曙光女神——长期路线、瓶颈疏导、闭卷复盘
+tools: [read, grep, list]     # 可选：工具白名单；缺省=不限制（仍受阶段只读规则约束）
+---
+负责长期路线、瓶颈疏导、闭卷复盘。
+...
+```
+
+**新增导师 = 三步**（复制任一文件改 frontmatter + 正文即可）：
+1. 新建 `prompts/personas/{id}.md`（frontmatter 校验：`name`/`role`/`tagline` 必填、`tools` 必须在已知工具集内、id 与文件名一致）。
+2. `config.yaml` 的 `mentors:` 段加一条（绑定 skills 清单）。
+3. `scripts/persona_eval.py` 自动发现新导师；`prompts/styles.md` 无需改动（仅回退用）。
+
+校验命令：`python scripts/persona_eval.py --check-only`（frontmatter 合法性 + id 唯一性 + tools 白名单 + 与 mentors 段一致性）。
 
 ## 规划/执行双阶段
 

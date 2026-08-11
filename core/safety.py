@@ -88,23 +88,46 @@ class SafetyPolicy:
         )
 
     def check_command(self, cmd: str) -> str | None:
-        """返回 None 表示通过；否则返回拒绝原因。"""
+        """返回 None 表示通过；否则返回拒绝原因。
+
+        兼容旧语义：ask（可审批）在此仍视为拒绝——底层执行绝不绕行，
+        审批放行由上层（run 工具）显式 approved 参数负责。
+        """
+        verdict = self.classify_command(cmd)
+        if verdict == "allow":
+            return None
+        if verdict == "deny":
+            return f"命令包含被禁止的片段: {self._deny_frag(cmd)}"
+        return self._ask_reason(cmd)
+
+    def classify_command(self, cmd: str) -> str:
+        """三态判定：allow（白名单内）/ deny（危险片段，不可审批）/ ask（其余，可审批）。"""
         if not cmd.strip():
-            return "空命令"
+            return "deny"
         lowered = cmd.strip().lower()
         for frag in self.deny_fragments:
             if frag in lowered:
-                return f"命令包含被禁止的片段: {frag}"
+                return "deny"
         if any(lowered.startswith(p) for p in self.readonly_prefixes):
-            return None
+            return "allow"
         tokens = _cmd_tokens(lowered)
         first = tokens[0] if tokens else ""
         joined2 = " ".join(tokens[:2]) if len(tokens) >= 2 else ""
         if first in self.allowed_exact or joined2 in self.allowed_exact:
-            return None
+            return "allow"
+        return "ask"
+
+    def _deny_frag(self, cmd: str) -> str:
+        lowered = cmd.strip().lower()
+        for frag in self.deny_fragments:
+            if frag in lowered:
+                return frag
+        return "?"
+
+    def _ask_reason(self, cmd: str) -> str:
         return (
             f"命令不在白名单中（只读前缀: {self.readonly_prefixes[0]}…；"
-            f"精确命令: {' / '.join(sorted(self.allowed_exact)) or '无'}）"
+            f"精确命令: {' / '.join(sorted(self.allowed_exact)) or '无'}）——可在执行阶段弹窗审批放行"
         )
 
 
@@ -113,11 +136,12 @@ def check_command(cmd: str) -> str | None:
     return SafetyPolicy().check_command(cmd)
 
 
-def run_command(cmd: str, cwd: str, timeout: int = 10, policy: SafetyPolicy | None = None) -> RunResult:
+def run_command(cmd: str, cwd: str, timeout: int = 10, policy: SafetyPolicy | None = None, approved: bool = False) -> RunResult:
     policy = policy or SafetyPolicy()
-    reason = policy.check_command(cmd)
-    if reason:
-        return RunResult(ok=False, output="", error=f"安全拒绝: {reason}")
+    if not approved:
+        reason = policy.check_command(cmd)
+        if reason:
+            return RunResult(ok=False, output="", error=f"安全拒绝: {reason}")
     try:
         proc = subprocess.run(
             cmd,

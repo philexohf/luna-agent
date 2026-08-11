@@ -265,9 +265,24 @@ def make_tools(
     protected_substrings: tuple[str, ...] = ("checkpoints", ".git", "__pycache__", "data", "node_modules"),
     policy: SafetyPolicy | None = None,
     rag_kb=None,
+    protected_root: str | None = None,
+    approve_commands: bool = False,
 ) -> list[Tool]:
     root = os.path.abspath(project_root)
     policy = policy or SafetyPolicy()
+
+    def _guard_rel(path: str) -> str | None:
+        """返回相对「受保护根」的路径段用于清单匹配；不在受保护根内返回 None（不拦截）。
+
+        受保护清单只为保护智能体自身核心文件而设：学习者项目（agent_root 之外）只受
+        editable_exts / 快照约束，不受开发期清单误伤（如外部项目里恰好有 README.md）。
+        未指定 protected_root 时沿用旧行为（以项目根为受保护根）。
+        """
+        guard_base = os.path.abspath(protected_root) if protected_root else root
+        rel = os.path.relpath(path, guard_base)
+        if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+            return None
+        return rel
 
     def read_file(args: dict[str, Any]) -> str:
         path = _resolve_path(root, args["path"])
@@ -340,9 +355,18 @@ def make_tools(
     def run(args: dict[str, Any]) -> str:
         cmd = args["command"]
         timeout = int(args.get("timeout", 10))
-        if confirm and not confirm("run", args):
-            return "用户取消了命令执行"
-        result = run_command(cmd, cwd=root, timeout=timeout, policy=policy)
+        verdict = policy.classify_command(cmd)
+        if verdict == "deny":
+            return f"该命令包含被禁止的片段，不可审批放行: {cmd}"
+        approved = False
+        if verdict == "ask":
+            if approve_commands and confirm is not None:
+                approved = confirm("run", args)
+                if not approved:
+                    return "用户拒绝了命令审批"
+            else:
+                return f"安全拒绝: 命令不在白名单中（审批未开启或不可用）: {cmd}"
+        result = run_command(cmd, cwd=root, timeout=timeout, policy=policy, approved=approved)
         if not result.ok:
             # 结构化失败标记：agent 调试闭环据此判定失败，不再靠子串猜
             return f"[run-failed] {result.error or result.output or '命令执行失败'}"
@@ -356,10 +380,12 @@ def make_tools(
         ext = os.path.splitext(path)[1].lower()
         if ext not in editable_exts:
             return f"禁止修改此类型文件（{ext}）。可编辑类型: {', '.join(editable_exts)}"
-        rel = os.path.relpath(path, root)
-        if any(seg in rel.split(os.sep) for seg in protected_substrings if seg in rel):
+        guard_rel = _guard_rel(path)
+        if guard_rel is not None and any(
+            seg in guard_rel.split(os.sep) for seg in protected_substrings if seg in guard_rel
+        ):
             return f"该路径位于受保护区域，禁止修改: {args['path']}"
-        if confirm and not confirm("edit", args):
+        if interactive_confirm and confirm and not confirm("edit", args):
             return "用户取消了文件修改"
 
         old = args.get("old_string", "")
@@ -393,14 +419,17 @@ def make_tools(
         rel = os.path.relpath(path, root)
         if rel.startswith(".."):
             return f"路径越出项目根目录: {args['path']}"
-        if any(seg in rel.split(os.sep) for seg in protected_substrings if seg in rel):
+        guard_rel = _guard_rel(path)
+        if guard_rel is not None and any(
+            seg in guard_rel.split(os.sep) for seg in protected_substrings if seg in guard_rel
+        ):
             return f"该路径位于受保护区域，禁止写入: {args['path']}"
         ext = os.path.splitext(path)[1].lower()
         if ext and ext not in editable_exts:
             return f"禁止创建此类型文件（{ext}）。可创建类型: {', '.join(editable_exts)}"
         if os.path.exists(path):
             return f"文件已存在: {args['path']}（如需修改请用 edit 工具）"
-        if confirm and not confirm("write", args):
+        if interactive_confirm and confirm and not confirm("write", args):
             return "用户取消了创建文件"
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         content = args.get("content", "")

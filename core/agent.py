@@ -30,6 +30,7 @@ from .llm import LLMClient
 from .logging_setup import setup_logger
 from .memory import MemoryStore
 from .memory_v2 import LearnerProfile, TraceEvent, TraceWriter
+from .persona import ManifestError, PersonaManifest, format_persona_block, list_personas, parse_persona
 from .rag import KnowledgeBase
 from .safety import SafetyPolicy
 from .snapshot import SnapshotManager
@@ -38,8 +39,7 @@ from .tools import Tool, make_tools
 
 # 规划阶段只暴露只读工具（Tool.readonly）；写工具（run/edit/write/memory_save）仅执行阶段可用
 
-# 教学人格 → 记忆库命名空间（各导师各自独立的长期记忆）
-STYLE_NAMESPACES = {"luna": "luna", "artemis": "artemis", "ishtar": "ishtar", "aurora": "aurora", "ostara": "ostara"}
+# 导师 id → 记忆库命名空间：人格档案按 prompts/personas/ 发现，记忆命名空间与其一一对应
 
 
 class TeachingAgent:
@@ -81,15 +81,21 @@ class TeachingAgent:
             self.agent_root,
             snapshot_dir=snap_cfg.get("dir", "snapshots"),
             max_keep=int(snap_cfg.get("max_keep", 50)),
+            watch_root=self.project_root,
         )
         self.style = style if style in ("luna", "artemis", "ishtar", "aurora", "ostara") else "luna"
+        # 人格注册表：以 prompts/personas/ 目录扫描为单一真相，styles.md 仅作回退
+        self._persona_registry, persona_errors = list_personas(os.path.join(self.agent_root, "prompts"))
+        self.valid_styles = set(self._persona_registry) or {"luna"}
+        if self.style not in self.valid_styles:
+            self.style = "luna"
         self.memory = MemoryStore(
             self.agent_root,
             memory_dir=mem_cfg.get("dir", "memory"),
             max_hits=int(mem_cfg.get("max_hits", 3)),
-            namespace=STYLE_NAMESPACES.get(self.style, ""),
+            namespace=self.style,
         )
-        mem_base = os.path.join(self.agent_root, "memory", STYLE_NAMESPACES.get(self.style, ""))
+        mem_base = os.path.join(self.agent_root, "memory", self.style)
         self.tracer = TraceWriter(mem_base)
         self.profile = LearnerProfile(mem_base)
         self.logger = setup_logger(
@@ -99,6 +105,8 @@ class TeachingAgent:
             level=log_cfg.get("level", "INFO"),
             enabled=bool(log_cfg.get("enabled", True)),
         )
+        for err in persona_errors:
+            self.logger.warning("Persona manifest 问题: %s", err)
 
         # RAG 知识库（懒加载：模型在首次检索时才加载）
         # 仅当 RAG 目录存在且含文档时才构建，否则置空——避免无文档项目触发模型加载（联网探测卡顿）
@@ -125,17 +133,20 @@ class TeachingAgent:
 
         # 权限策略与工具
         perm = cfg.get("permissions").to_dict() if hasattr(cfg, "get") else {}
+        self.approve_commands = bool(perm.get("approve_commands", False))
         self.policy = SafetyPolicy.from_config(cfg)
         self._all_tools = make_tools(
             self.project_root,
             interactive_confirm=self.interactive_confirm,
-            confirm=self._confirm_callback if self.interactive_confirm else None,
+            confirm=self._confirm_callback if (self.interactive_confirm or self.approve_commands) else None,
             snapshot_manager=self.snapshot if snap_cfg.get("enabled", True) else None,
             memory_store=self.memory if mem_cfg.get("enabled", True) else None,
             editable_exts=tuple(perm.get("editable_exts", [])),
             protected_substrings=tuple(perm.get("protected_substrings", [])),
             policy=self.policy,
             rag_kb=self.rag,
+            protected_root=self.agent_root,
+            approve_commands=self.approve_commands,
         )
         self.tool_map: dict[str, Tool] = {t.name: t for t in self._all_tools}
         # 运行时开关：工具调用默认开启（CLI/库默认），RAG 默认由构造参数决定（web 传入 False 则关闭）
@@ -173,7 +184,28 @@ class TeachingAgent:
             base = [t for t in self._all_tools if t.readonly]
         if not self._rag_enabled:
             base = [t for t in base if t.name != "rag_search"]
+        manifest = self._persona_manifest(self.style)
+        if manifest is not None and manifest.tools:
+            # 工具白名单：manifest 声明 tools 时叠加过滤（阶段只读规则仍未覆盖到的那部分）
+            allowed = set(manifest.tools)
+            base = [t for t in base if t.name in allowed]
         return base
+
+    def _persona_manifest(self, style: str) -> PersonaManifest | None:
+        """解析 prompts/personas/{style}.md → PersonaManifest；文件缺失或非法返回 None（回退旧路径）。"""
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(here, "prompts", "personas", f"{style}.md")
+        text = self._read_prompt_file(path)
+        if not text:
+            return None
+        try:
+            manifest = parse_persona(text, fallback_id=style, source=path)
+            if manifest.id != style:
+                raise ManifestError(f"{path}: frontmatter id（{manifest.id}）与文件名（{style}）不一致")
+            return manifest
+        except ManifestError as e:
+            self.logger.warning("Persona manifest 无效，回退 styles.md: %s", e)
+            return None
 
     @property
     def tools_enabled(self) -> bool:
@@ -229,20 +261,20 @@ class TeachingAgent:
         self.logger.info("阶段切换 → %s（状态 %s）", phase, self.state)
 
     def set_style(self, style: str) -> None:
-        """切换教学性格（luna/artemis/ishtar/aurora/ostara），重建 system prompt。
+        """切换教学性格（personas 注册的导师 id），重建 system prompt。
 
         切换会重置对话历史：模型对旧性格的自述（如「我平时用温润温和」）有强惯性，
         仅更新 system prompt 不足以覆盖；重置历史保证新性格立即生效。
         底层铁律（只读/权限/严谨性）由系统 prompt 固定，不随性格改变。
         """
-        if style not in ("luna", "artemis", "ishtar", "aurora", "ostara"):
-            raise ValueError(f"未知教学人格: {style}（可选 luna / artemis / ishtar / aurora / ostara）")
+        if style not in self.valid_styles:
+            raise ValueError(f"未知教学人格: {style}（已注册: {' / '.join(sorted(self.valid_styles))}）")
         if style == self.style:
             return
         old_style = self.style
         self.style = style
-        self.memory.set_namespace(STYLE_NAMESPACES.get(style, ""))
-        mem_base = os.path.join(self.agent_root, "memory", STYLE_NAMESPACES.get(style, ""))
+        self.memory.set_namespace(style)
+        mem_base = os.path.join(self.agent_root, "memory", style)
         self.tracer = TraceWriter(mem_base)
         self.profile = LearnerProfile(mem_base)
         self.system_prompt = self._build_system_prompt()
@@ -317,13 +349,17 @@ class TeachingAgent:
         )
 
     def _load_style(self, style: str) -> str:
+        manifest = self._persona_manifest(style)
+        if manifest is not None:
+            return format_persona_block(manifest)
+        # 回退：无 personas 目录时按旧 styles.md 段落提取（styles.md 为兼容遗留物）
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         path = os.path.join(here, "prompts", "styles.md")
         if not os.path.isfile(path):
             return f"\n\n# 当前人格：{style}"
         text = self._read_prompt_file(path)
-        key_map = {"luna": "露娜", "artemis": "阿尔忒弥斯", "ishtar": "伊什塔尔", "aurora": "欧若拉", "ostara": "奥斯特拉"}
-        label = key_map.get(style, style)
+        manifest = self._persona_registry.get(style)
+        label = manifest.name if manifest else style
         # 一次正则扫描定位所有「## 人格名（」标题的偏移，O(n) 而非逐段 index 全量搜
         matches = list(re.finditer(r"^## ([^（\n]+)（", text, re.M))
         spans: dict[str, tuple[int, int]] = {}
@@ -367,7 +403,7 @@ class TeachingAgent:
         cfg_dir = self.config.get("agent").get("skills_dir")
         if cfg_dir:
             base = cfg_dir if os.path.isabs(cfg_dir) else os.path.join(here, cfg_dir)
-        namespace = STYLE_NAMESPACES.get(style, style)
+        namespace = style
         mentors = self.config.get("mentors").to_dict() if hasattr(self.config.get("mentors"), "to_dict") else {}
         names = (mentors.get(namespace) or {}).get("skills") or []
         parts: list[str] = []
@@ -415,8 +451,9 @@ class TeachingAgent:
         if err:
             self.logger.warning("工具 %s 参数校验失败: %s", name, err)
             return f"参数校验失败: {err}"
-        # 交互确认工具（run/edit/write）进入 PENDING_CONFIRM，确认后回执行态
-        if self.interactive_confirm and name in {"run", "edit", "write"}:
+        # 交互确认工具（run/edit/write）进入 PENDING_CONFIRM，确认后回执行态；
+        # 命令审批场景（approve_commands）下 run 同样视为待确认操作
+        if (self.interactive_confirm or (self.approve_commands and name == "run")) and name in {"run", "edit", "write"}:
             if self.state_machine.can_transit(AgentState.PENDING_CONFIRM):
                 self.state_machine.transit(AgentState.PENDING_CONFIRM, reason=f"工具 {name} 待确认")
         try:
@@ -429,7 +466,7 @@ class TeachingAgent:
             return f"工具执行异常: {e}"
         finally:
             # 确认工具执行完毕：从 PENDING_CONFIRM 回到对应工作态
-            if self.interactive_confirm and name in {"run", "edit", "write"}:
+            if (self.interactive_confirm or (self.approve_commands and name == "run")) and name in {"run", "edit", "write"}:
                 target = self._phase_to_state()
                 if self.state_machine.can_transit(target):
                     self.state_machine.transit(target, reason=f"工具 {name} 确认完成")
@@ -448,6 +485,9 @@ class TeachingAgent:
         allow_tools=False 时以纯文本模式调用（不传 tools），
         用于强制收尾阶段，防止模型无限调用工具。
         """
+        # 防御：发送前确保无孤儿 tool 消息（修剪/中断等场景可能产生），
+        # 否则 API 400 "tool must be a response to a preceding tool_calls"
+        self._purge_orphan_tools()
         messages = [{"role": "system", "content": self.system_prompt}, *self.messages]
         tools = [t.schema() for t in self.tools] if (allow_tools and self._tools_enabled) else None
         response = self.llm.chat_stream(messages, tools=tools)
@@ -553,7 +593,12 @@ class TeachingAgent:
                 if m.get("role") == "system":
                     continue
                 if i + 1 < len(self.messages) and self.messages[i + 1].get("role") == "tool":
-                    del self.messages[i : i + 2]
+                    # assistant 可能带多个并行 tool_calls → 其后有多条连续 tool 响应；
+                    # 必须全部一起删除，否则残留的 tool 消息失去配对成为孤儿
+                    n = 1
+                    while i + 1 + n < len(self.messages) and self.messages[i + 1 + n].get("role") == "tool":
+                        n += 1
+                    del self.messages[i : i + 1 + n]
                 else:
                     del self.messages[i]
                 break

@@ -30,8 +30,17 @@ class Checkpoint:
 
 
 class SnapshotManager:
-    def __init__(self, project_root: str, snapshot_dir: str = "luna_agent/snapshots", max_keep: int = 50):
+    def __init__(
+        self,
+        project_root: str,
+        snapshot_dir: str = "luna_agent/snapshots",
+        max_keep: int = 50,
+        watch_root: str | None = None,
+    ):
+        # root=快照数据存储根（智能体自身目录）；watch=被追踪修改的项目根
+        # 教学外部项目时两者分离：文件备份落智能体目录，恢复落学习者项目根
         self.root = os.path.abspath(project_root)
+        self.watch = os.path.abspath(watch_root) if watch_root else self.root
         self.base = os.path.join(self.root, snapshot_dir)
         self.before_dir = os.path.join(self.base, "before")
         self.checkpoints_dir = os.path.join(self.base, "checkpoints")
@@ -45,9 +54,9 @@ class SnapshotManager:
 
     def _rel(self, abs_path: str) -> str:
         abs_path = os.path.abspath(abs_path)
-        if not abs_path.startswith(self.root):
+        if not abs_path.startswith(self.watch):
             raise ValueError(f"快照只覆盖项目根内文件: {abs_path}")
-        return os.path.relpath(abs_path, self.root)
+        return os.path.relpath(abs_path, self.watch)
 
     def _before_path(self, rel: str) -> str:
         return os.path.join(self.before_dir, rel)
@@ -91,7 +100,7 @@ class SnapshotManager:
         for rel in rels:
             src = self._before_path(rel)  # 回滚基准：检查点记录修改前的版本
             if not os.path.exists(src):
-                src = os.path.join(self.root, rel)
+                src = os.path.join(self.watch, rel)
             if os.path.exists(src):
                 dest = self._checkpoint_path(cid, rel)
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -136,7 +145,7 @@ class SnapshotManager:
             src = self._before_path(rel)
             if not os.path.isfile(src):
                 continue
-            dest = os.path.join(self.root, rel)
+            dest = os.path.join(self.watch, rel)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             shutil.copy2(src, dest)
             restored.append(rel)
@@ -151,7 +160,7 @@ class SnapshotManager:
         for dirpath, _, filenames in os.walk(cp_dir):
             for fn in filenames:
                 rel = os.path.relpath(os.path.join(dirpath, fn), cp_dir)
-                dest = os.path.join(self.root, rel)
+                dest = os.path.join(self.watch, rel)
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 shutil.copy2(os.path.join(dirpath, fn), dest)
                 restored.append(rel)
@@ -162,7 +171,7 @@ class SnapshotManager:
         src = self._before_path(rel)
         if not os.path.isfile(src):
             return False
-        dest = os.path.join(self.root, rel)
+        dest = os.path.join(self.watch, rel)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copy2(src, dest)
         return True

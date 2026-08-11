@@ -6,7 +6,7 @@ llm:
   temperature: 0.4
   max_tokens: 2048
 agent:
-  max_turns: 12
+  max_turns: 100          # 单轮对话内最大工具调用轮数（批量重构任务调高）
   max_debug_rounds: 3
   max_history_chars: 16000
   persona_path: null
@@ -72,6 +72,8 @@ mentors:
     - simplify
 permissions:
   interactive_confirm: false
+  approve_commands: true   # 非白名单命令（如 del）：approve 时进入确认，deny 片段仍不可审批
+  approve_timeout: 120     # 审批等待秒数，超时默认拒绝
   editable_exts:
   - .py
   - .yaml

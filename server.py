@@ -30,6 +30,12 @@ _agent: TeachingAgent | None = None
 _config_path: str | None = None
 _base_overrides: dict = {}
 
+# 命令审批：run 工具命中「可审批」命令时，worker 线程发 SSE confirm 事件并阻塞，
+# 前端弹窗后 POST /api/confirm 解锁。单用户场景，全局一份。
+_pending_confirms: dict[str, dict] = {}
+_active_stream_queue: asyncio.Queue | None = None
+_active_loop: asyncio.AbstractEventLoop | None = None
+_approve_timeout = 120.0
 
 class ChatRequest(BaseModel):
     message: str
@@ -89,11 +95,12 @@ def save_api_key(api_key: str) -> None:
 
 
 def init_agent(args: argparse.Namespace) -> None:
-    global _agent, _config_path, _base_overrides
+    global _agent, _config_path, _base_overrides, _approve_timeout
     from luna_agent.core.config import load_config
 
     _config_path = args.config or str(Path(__file__).resolve().parent / "config.yaml")
     _base_overrides = {}
+    _approve_timeout = float(load_config(_config_path, overrides=None).get("permissions").get("approve_timeout", 120.0))
     if args.provider:
         _base_overrides["llm"] = {"provider": args.provider}
     if args.base_url:
@@ -144,6 +151,7 @@ def _build_agent(
         style=style or "luna",
         tools_enabled=True,
         rag_enabled=False,
+        confirm_callback=_web_confirm,
     )
 
 
@@ -335,12 +343,55 @@ def set_tools(req: ToolsRequest) -> dict:
     }
 
 
+def _web_confirm(name: str, args: dict) -> bool:
+    """Web 确认回调（在 agent 的 worker 线程执行）：发 SSE confirm 事件并阻塞等用户决策。
+
+    超时未决策默认拒绝；批准后 run 工具才真正执行（ask 级别命令）。
+    """
+    import time
+    import uuid
+
+    req_id = uuid.uuid4().hex[:12]
+    detail = args.get("command") or args.get("path") or json.dumps(args, ensure_ascii=False)
+    event = threading.Event()
+    _pending_confirms[req_id] = {"event": event, "allow": False}
+    q = _active_stream_queue
+    loop = _active_loop
+    if q is not None and loop is not None:
+        loop.call_soon_threadsafe(
+            q.put_nowait, ("confirm", {"id": req_id, "name": name, "detail": detail})
+        )
+    event.wait(timeout=_approve_timeout)
+    allow = _pending_confirms.get(req_id, {}).get("allow", False)
+    _pending_confirms.pop(req_id, None)
+    return allow
+
+
+class ConfirmRequest(BaseModel):
+    id: str
+    allow: bool
+
+
+@app.post("/api/confirm")
+def confirm_decision(req: ConfirmRequest) -> dict:
+    """前端弹窗后回传审批决策；解锁等待中的 run 工具。"""
+    pending = _pending_confirms.get(req.id)
+    if pending is None:
+        return {"ok": False, "error": f"未知或已超时的审批请求: {req.id}"}
+    pending["allow"] = req.allow
+    pending["event"].set()
+    return {"ok": True, "allow": req.allow}
+
+
 @app.post("/api/chat")
 async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     agent = get_agent()
     cancel = threading.Event()
     loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue()
+    global _active_stream_queue, _active_loop
+    _active_stream_queue = q
+    _active_loop = loop
 
     # 同步生成器迭代放独立线程，事件经 asyncio.Queue 桥接；
     # 否则 agent.stream 内部忙循环会锁死事件循环（如 RAG 首次加载模型期间无事件产出）。
@@ -368,6 +419,8 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                 yield sse_pack("text", {"content": payload})
             elif kind == "tool":
                 yield sse_pack("tool", {"info": payload})
+            elif kind == "confirm":
+                yield sse_pack("confirm", payload)
             elif kind == "error":
                 yield sse_pack("error", {"message": payload})
             elif kind == "done":

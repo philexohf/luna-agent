@@ -24,7 +24,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_tokens": 2048,
     },
     "agent": {
-        "max_turns": 12,
+        "max_turns": 100,
         "max_debug_rounds": 3,
         "max_history_chars": 16000,  # 对话历史字符上限，超出修剪最早消息
         "persona_path": None,  # None → luna_agent/prompts/system.md
@@ -60,6 +60,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "permissions": {
         "interactive_confirm": False,
+        "approve_commands": True,
+        "approve_timeout": 120,
         "editable_exts": [".py", ".yaml", ".yml", ".md", ".txt", ".json"],
         "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules", "core", "prompts", "api_key.json", "rag_index", "config.yaml", "memory", "snapshots", "RAG", "server.py", "cli.py", "scripts", "docs", "logs", "luna_agent.egg-info", ".pytest_cache", ".vscode", "math-bench.json", "README.md"],
         "deny_fragments": [
