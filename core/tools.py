@@ -12,6 +12,7 @@ agent 主循环将其作为 tool 消息注入上下文。参数校验复用 JSON
   memory  记忆检索 / 沉淀（长记忆：高频报错、新手坑、案例）
 """
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -289,6 +290,7 @@ def make_tools(
     protected_root: str | None = None,
     approve_commands: bool = False,
     todo_list: TodoList | None = None,
+    ask_callback: Callable[[str, list[str], bool, bool], dict] | None = None,
 ) -> list[Tool]:
     root = os.path.abspath(project_root)
     policy = policy or SafetyPolicy()
@@ -652,6 +654,40 @@ def make_tools(
             parts.append(f"【{h.section}】(相关度 {h.score:.3f})\n{text}")
         return "\n\n".join(parts)
 
+    def ask_user(args: dict[str, Any]) -> str:
+        """向学生提问（带可选答案），等待交互式作答。
+
+        question: 问题文本 | options: 选项列表 | multi: 是否多选（默认 false）
+        allow_skip: 是否允许跳过（默认 true）。
+        """
+        question = args.get("question", "")
+        options = args.get("options", [])
+        multi = bool(args.get("multi", False))
+        allow_skip = bool(args.get("allow_skip", True))
+        if not question:
+            return "参数错误: question 不能为空"
+        if not isinstance(options, list) or len(options) == 0:
+            return "参数错误: options 不能为空且必须是数组"
+        if ask_callback is None:
+            lines = [f"问题: {question}", ""]
+            for opt in options:
+                lines.append(f"  {opt}")
+            if allow_skip:
+                lines.append("  (输入 'skip' 跳过)")
+            lines.append("\n请在聊天中直接回复选项（如 A、B）或输入 'skip' 跳过:")
+            return "\n".join(lines)
+        result = ask_callback(question, options, multi, allow_skip)
+        if result.get("skipped"):
+            return "学生选择跳过。请尊重选择，给一个简短提示后继续下一个知识点。"
+        answer = result.get("answer", "")
+        return (
+            f"[ask-result]\n"
+            f"学生选择: {answer}\n"
+            f"原题: {question}\n"
+            f"正确选项: {json.dumps(options, ensure_ascii=False)}\n"
+            "请判定对错、给出解析、推进教学。多选需逐个选项核查。"
+        )
+
     def todo_write(args: dict[str, Any]) -> str:
         """更新结构化任务清单。每项包含 content（描述）和 status（pending/doing/done/skipped）。
 
@@ -751,6 +787,25 @@ def make_tools(
                 "overwrite": {"type": "boolean", "description": "true 时覆盖同话题旧内容", "optional": True},
             },
             handler=memory_save,
+        ),
+        Tool(
+            name="ask_user",
+            description="向学生提问（带选项），等待交互式作答。"
+            "用于教学过程中需要学生选择的场景：选择题、判断对错、确认理解。"
+            "学生点击选项后结果回传给 agent，据此判定对错、给解析。"
+            "选择题必须用本工具呈现选项，不要让学生打字输入选项字母。",
+            parameters={
+                "question": {"type": "string", "description": "问题文本，如「Transformer 的 Q、K、V 代表什么？」"},
+                "options": {
+                    "type": "array",
+                    "description": "选项列表，如 ['A. Query, Key, Value', 'B. Queue, Kernel, Vector']",
+                    "items": {"type": "string"},
+                },
+                "multi": {"type": "boolean", "description": "是否多选（默认 false）", "optional": True},
+                "allow_skip": {"type": "boolean", "description": "是否允许跳过（默认 true）", "optional": True},
+            },
+            handler=ask_user,
+            readonly=True,
         ),
         Tool(
             name="todo_write",

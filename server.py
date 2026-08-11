@@ -33,6 +33,9 @@ _base_overrides: dict = {}
 # 命令审批：run 工具命中「可审批」命令时，worker 线程发 SSE confirm 事件并阻塞，
 # 前端弹窗后 POST /api/confirm 解锁。单用户场景，全局一份。
 _pending_confirms: dict[str, dict] = {}
+# 交互式提问：ask_user 工具调用时 worker 线程发 SSE ask 事件并阻塞，
+# 前端弹卡后 POST /api/answer 解锁。单用户场景，全局一份。
+_pending_asks: dict[str, dict] = {}
 _active_stream_queue: asyncio.Queue | None = None
 _active_loop: asyncio.AbstractEventLoop | None = None
 _approve_timeout = 120.0
@@ -152,6 +155,7 @@ def _build_agent(
         tools_enabled=True,
         rag_enabled=False,
         confirm_callback=_web_confirm,
+        ask_callback=_web_ask,
     )
 
 
@@ -354,9 +358,10 @@ def _web_confirm(name: str, args: dict) -> bool:
     req_id = uuid.uuid4().hex[:12]
     detail = args.get("command") or args.get("path") or json.dumps(args, ensure_ascii=False)
     event = threading.Event()
-    _pending_confirms[req_id] = {"event": event, "allow": False}
     q = _active_stream_queue
     loop = _active_loop
+    # 队列绑定到本次请求：并发请求覆盖全局时，事件仍推入本请求的流
+    _pending_confirms[req_id] = {"event": event, "allow": False, "q": q, "loop": loop}
     if q is not None and loop is not None:
         loop.call_soon_threadsafe(
             q.put_nowait, ("confirm", {"id": req_id, "name": name, "detail": detail})
@@ -365,6 +370,30 @@ def _web_confirm(name: str, args: dict) -> bool:
     allow = _pending_confirms.get(req_id, {}).get("allow", False)
     _pending_confirms.pop(req_id, None)
     return allow
+
+
+def _web_ask(question: str, options: list[str], multi: bool, allow_skip: bool) -> dict:
+    """Web 提问回调（在 agent 的 worker 线程执行）：发 SSE ask 事件并阻塞等用户作答。
+
+    超时未作答默认跳过；用户作答后 POST /api/answer 解锁。
+    """
+    import uuid
+
+    req_id = uuid.uuid4().hex[:12]
+    event = threading.Event()
+    q = _active_stream_queue
+    loop = _active_loop
+    # 队列绑定到本次请求：并发请求覆盖全局时，事件仍推入本请求的流
+    _pending_asks[req_id] = {"event": event, "answer": None, "skipped": False, "q": q, "loop": loop}
+    if q is not None and loop is not None:
+        loop.call_soon_threadsafe(
+            q.put_nowait, ("ask", {"id": req_id, "question": question, "options": options, "multi": multi, "allow_skip": allow_skip})
+        )
+    event.wait(timeout=_approve_timeout)
+    entry = _pending_asks.pop(req_id, None)
+    if entry is None or entry.get("answer") is None:
+        return {"skipped": True}
+    return {"answer": entry["answer"], "skipped": entry.get("skipped", False)}
 
 
 class ConfirmRequest(BaseModel):
@@ -381,6 +410,27 @@ def confirm_decision(req: ConfirmRequest) -> dict:
     pending["allow"] = req.allow
     pending["event"].set()
     return {"ok": True, "allow": req.allow}
+
+
+class AnswerRequest(BaseModel):
+    id: str
+    answer: str | None = None  # None 或空字符串表示跳过
+    skipped: bool = False
+
+
+@app.post("/api/answer")
+def submit_answer(req: AnswerRequest) -> dict:
+    """前端弹卡后回传作答；解锁等待中的 ask_user 工具。"""
+    pending = _pending_asks.get(req.id)
+    if pending is None:
+        return {"ok": False, "error": f"未知或已超时的提问: {req.id}"}
+    if req.skipped:
+        pending["skipped"] = True
+    else:
+        pending["answer"] = req.answer
+        pending["skipped"] = req.skipped
+    pending["event"].set()
+    return {"ok": True, "skipped": req.skipped}
 
 
 @app.post("/api/chat")
@@ -423,6 +473,8 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                 yield sse_pack("confirm", payload)
             elif kind == "todo":
                 yield sse_pack("todo", {"items": payload})
+            elif kind == "ask":
+                yield sse_pack("ask", payload)
             elif kind == "error":
                 yield sse_pack("error", {"message": payload})
             elif kind == "done":

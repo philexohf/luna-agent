@@ -50,6 +50,7 @@ class TeachingAgent:
         config_path: str | None = None,
         interactive_confirm: bool | None = None,
         confirm_callback: Callable[[str, dict[str, Any]], bool] | None = None,
+        ask_callback: Callable[[str, list[str], bool, bool], dict] | None = None,
         phase: str = "plan",
         style: str = "luna",
         tools_enabled: bool = True,
@@ -71,6 +72,7 @@ class TeachingAgent:
             else bool(cfg.get("permissions").get("interactive_confirm", False))
         )
         self._confirm_callback = confirm_callback or self._default_confirm
+        self._ask_callback = ask_callback or self._default_ask
         self.todo_list = TodoList()
 
         # 快照 / 记忆 / RAG / 日志 —— 运行时数据固定落在智能体包根，随包移动
@@ -149,6 +151,7 @@ class TeachingAgent:
             protected_root=self.agent_root,
             approve_commands=self.approve_commands,
             todo_list=self.todo_list,
+            ask_callback=self._ask_callback,
         )
         self.tool_map: dict[str, Tool] = {t.name: t for t in self._all_tools}
         # 运行时开关：工具调用默认开启（CLI/库默认），RAG 默认由构造参数决定（web 传入 False 则关闭）
@@ -429,6 +432,24 @@ class TeachingAgent:
             return False
         return resp in ("y", "yes")
 
+    def _default_ask(self, question: str, options: list[str], multi: bool, allow_skip: bool) -> dict:
+        """默认提问回调：CLI 场景打印选项等待输入，Web 可注入自己的回调替代。"""
+        print(f"\n📋 {question}")
+        letters = "ABCDEFGHIJ"
+        for i, opt in enumerate(options):
+            print(f"  {letters[i] if i < len(letters) else i+1}. {opt}")
+        if allow_skip:
+            print("  输入 'skip' 跳过")
+        if multi:
+            print("  (多选: 用逗号分隔，如 A,C)")
+        try:
+            resp = input("你的选择: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return {"skipped": True}
+        if allow_skip and resp.lower() == "skip":
+            return {"skipped": True}
+        return {"answer": resp, "skipped": False}
+
     def _execute_tool(self, name: str, arguments: dict[str, Any]) -> str:
         ts = time.strftime("%Y-%m-%dT%H:%M:%S")
         surface = "code" if name in ("read", "grep", "list", "run", "edit", "write") else (
@@ -487,9 +508,9 @@ class TeachingAgent:
         allow_tools=False 时以纯文本模式调用（不传 tools），
         用于强制收尾阶段，防止模型无限调用工具。
         """
-        # 防御：发送前确保无孤儿 tool 消息（修剪/中断等场景可能产生），
+        # 防御：发送前双向修复消息一致性（孤儿 tool / 无响应 tool_calls），
         # 否则 API 400 "tool must be a response to a preceding tool_calls"
-        self._purge_orphan_tools()
+        self._repair_messages()
         messages = [{"role": "system", "content": self.system_prompt}, *self.messages]
         tools = [t.schema() for t in self.tools] if (allow_tools and self._tools_enabled) else None
         response = self.llm.chat_stream(messages, tools=tools)
@@ -587,8 +608,8 @@ class TeachingAgent:
         """
         if self.max_history_chars <= 0:
             return
-        # 防御性清理：移除所有孤儿 tool 消息
-        self._purge_orphan_tools()
+        # 防御性清理：双向修复消息一致性（孤儿 tool / 无响应 tool_calls）
+        self._repair_messages()
         while len(self.messages) > 1:
             total = sum(len(str(m.get("content", ""))) for m in self.messages)
             if total <= self.max_history_chars:
@@ -609,8 +630,49 @@ class TeachingAgent:
                 break
         self.logger.info("对话历史已修剪（上限 %d 字符）", self.max_history_chars)
 
-    def _purge_orphan_tools(self) -> None:
-        """移除所有前无 assistant(tool_calls) 配对的孤儿 tool 消息。"""
+    def _repair_messages(self) -> None:
+        """发送给 LLM 前保证消息历史一致（双向修复，循环至不动点）：
+
+        1) 摘除 assistant 中缺少 tool 响应的 tool_calls
+           （否则 API 400: "insufficient tool messages following tool_calls"）
+        2) 删除前无 assistant(tool_calls) 配对的孤儿 tool 消息
+           （否则 API 400: "tool must be a response to a preceding tool_calls"）
+        """
+        for _ in range(4):  # 有限迭代：两类修复互为因果，正常 2 遍内稳定
+            removed = self._strip_orphan_calls()
+            purged = self._purge_orphan_tools_once()
+            if not removed and not purged:
+                break
+
+    def _strip_orphan_calls(self) -> int:
+        """摘除 assistant 消息中无 tool 响应配对的 tool_calls。返回摘除数。"""
+        removed = 0
+        for i, m in enumerate(self.messages):
+            if m.get("role") != "assistant" or not m.get("tool_calls"):
+                continue
+            responded: set[str] = set()
+            for j in range(i + 1, len(self.messages)):
+                nxt = self.messages[j]
+                if nxt.get("role") in ("assistant", "user"):
+                    break  # 只认紧接的连续 tool 块
+                if nxt.get("role") == "tool" and nxt.get("tool_call_id"):
+                    responded.add(nxt["tool_call_id"])
+            kept = [tc for tc in m["tool_calls"] if tc.get("id") in responded]
+            if len(kept) != len(m["tool_calls"]):
+                self.logger.warning(
+                    "摘除 %d 个无响应的 tool_calls（assistant #%d）",
+                    len(m["tool_calls"]) - len(kept), i,
+                )
+                removed += len(m["tool_calls"]) - len(kept)
+            if kept:
+                m["tool_calls"] = kept
+            else:
+                m.pop("tool_calls", None)
+        return removed
+
+    def _purge_orphan_tools_once(self) -> int:
+        """删除前无 assistant(tool_calls) 配对的孤儿 tool 消息。返回删除数。"""
+        purged = 0
         i = 0
         while i < len(self.messages):
             if self.messages[i].get("role") != "tool":
@@ -631,8 +693,10 @@ class TeachingAgent:
             if orphaned:
                 self.logger.warning("移除孤儿 tool 消息（tool_call_id=%s）", tc_id)
                 del self.messages[i]
+                purged += 1
             else:
                 i += 1
+        return purged
 
     def _maybe_synthesize_profile(self) -> None:
         """检查是否需要更新 L3 学习者画像，如需则触发 LLM 综合。"""
@@ -683,6 +747,7 @@ class TeachingAgent:
         on_stream: Callable[[str], None] | None = None,
         on_tool: Callable[[str], None] | None = None,
         on_todo: Callable[[list[dict]], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> str:
         """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。
 
@@ -690,6 +755,8 @@ class TeachingAgent:
         最多重试 max_debug_rounds 轮（防死循环）。
         状态机：收到任务进入 PLANNING/EXECUTING，工具调用时保持执行态，
         本轮结束回到 IDLE（多轮对话逐轮迁移，避免长任务卡死状态）。
+        cancel_event：客户端断开/取消时置位，在轮次边界提前终止
+        （终止当前 LLM 调用之前已 append 的消息由 _repair_messages 兜底修复）。
         """
         on_text = on_stream or (lambda _: None)
         on_tool_cb = on_tool or (lambda _: None)
@@ -706,7 +773,10 @@ class TeachingAgent:
         if self.state_machine.can_transit(target):
             self.state_machine.transit(target, reason="收到用户任务")
         debug_rounds = 0
-        result = self._chat_loop(on_text, debug_rounds=debug_rounds, turn_start=0, on_tool=on_tool_cb, on_todo=on_todo)
+        result = self._chat_loop(
+            on_text, debug_rounds=debug_rounds, turn_start=0,
+            on_tool=on_tool_cb, on_todo=on_todo, cancel_event=cancel_event,
+        )
         # 本轮结束回到 IDLE（历史保留，供可观测面板查看流转）
         if self.state_machine.can_transit(AgentState.IDLE):
             self.state_machine.transit(AgentState.IDLE, reason="本轮任务结束")
@@ -720,10 +790,14 @@ class TeachingAgent:
         turn_start: int,
         on_tool: Callable[[str], None] | None = None,
         on_todo: Callable[[list[dict]], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> str:
         """工具调用循环：多轮 LLM ↔ 工具执行，最多 max_turns 轮。返回最终文本。"""
         on_tool_cb = on_tool or (lambda _: None)
         for turn_idx in range(turn_start, self.max_turns):
+            if cancel_event is not None and cancel_event.is_set():
+                self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
+                return ""
             tool_calls, text = self._stream_turn(on_text)
             self._append_assistant(text, tool_calls)
             if text and text.strip():
@@ -869,7 +943,7 @@ class TeachingAgent:
         return msg
 
     def stream(self, user_message: str, cancel_event=None, timeout: float | None = None):
-        """生成器版流式响应，供 Web SSE 使用。产出 ('text'|'tool'|'todo'|'error', payload)。
+        """生成器版流式响应，供 Web SSE 使用。产出 ('text'|'tool'|'todo'|'ask'|'error', payload)。
 
         在独立线程中跑 chat()（其回调把事件塞入队列），本生成器按顺序产出。
         cancel_event: threading.Event，置位后停止取事件并终止后台线程（页面刷新时用）。
@@ -887,6 +961,7 @@ class TeachingAgent:
                     on_stream=lambda t: events.put(("text", t)),
                     on_tool=lambda t: events.put(("tool", t)),
                     on_todo=lambda t: events.put(("todo", t)),
+                    cancel_event=cancel_event,
                 )
             except Exception as e:  # noqa: BLE001
                 events.put(("error", str(e)))

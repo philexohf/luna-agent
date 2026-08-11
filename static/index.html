@@ -157,6 +157,28 @@
   #confirmAllow:hover { filter:brightness(1.12); }
   #confirmDeny { background:transparent; color:#e74c3c; border-color:#e74c3c; }
   #confirmDeny:hover { background:rgba(231,76,60,.12); }
+  #askOverlay { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; align-items:center; justify-content:center; z-index:100; }
+  #askOverlay.show { display:flex; }
+  #askCard { background:linear-gradient(135deg,#1a1f30,#1e2438); border:1px solid var(--border); border-radius:14px; padding:24px 28px; max-width:520px; width:90%; box-shadow:0 8px 32px rgba(0,0,0,.5); }
+  #askCard .t { display:flex; align-items:center; gap:8px; font-size:16px; font-weight:700; color:var(--text); margin-bottom:4px; }
+  #askCard .t .ic { font-size:18px; }
+  #askCard .q { color:var(--text); font-size:15px; line-height:1.6; margin:12px 0 8px; }
+  #askCard .timer { display:flex; align-items:center; gap:4px; font-size:12px; color:var(--dim); margin-bottom:14px; }
+  #askCard .timer.warn { color:#ffb454; }
+  #askCard .timer.danger { color:#e74c3c; }
+  #askCard .opts { display:flex; flex-direction:column; gap:8px; margin-bottom:16px; }
+  #askCard .ask-opt { display:flex; align-items:center; gap:10px; padding:10px 14px; border-radius:10px; border:1px solid var(--border); cursor:pointer; color:var(--text); font-size:14px; transition:background .15s,border-color .15s; background:#141a26; }
+  #askCard .ask-opt:hover { border-color:#5b73e7; background:#1b2240; }
+  #askCard .ask-opt.picked { border-color:#5b73e7; background:rgba(91,115,231,.18); color:#8ca0ff; }
+  #askCard .ask-opt .mc { width:20px; height:20px; border-radius:50%; border:2px solid var(--border); flex:none; display:flex; align-items:center; justify-content:center; font-size:11px; transition:all .15s; }
+  #askCard .ask-opt.picked .mc { border-color:#5b73e7; background:#5b73e7; color:#fff; }
+  #askCard .ask-multi .ask-opt .mc { border-radius:4px; }
+  #askCard .acts { display:flex; align-items:center; gap:10px; justify-content:flex-end; }
+  #askCard .acts button { padding:8px 22px; border-radius:8px; border:1px solid var(--border); cursor:pointer; font-size:13px; font-weight:700; transition:filter .15s,background .15s; }
+  #askCard #askSubmit { background:linear-gradient(135deg,#5b73e7,#8ca0ff); color:#fff; border:none; display:none; }
+  #askCard #askSubmit:hover { filter:brightness(1.12); }
+  #askCard #askSkip { background:transparent; color:var(--dim); border-color:var(--border); }
+  #askCard #askSkip:hover { background:rgba(255,255,255,.06); }
   #todoPanel { background:#10131b; border-bottom:1px solid var(--border); padding:8px 20px; font-size:13px; display:none; }
   #todoPanel .todo-header { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:11px; font-weight:700; letter-spacing:.5px; margin-bottom:6px; }
   #todoPanel .todo-item { display:flex; align-items:center; gap:8px; padding:3px 0; color:var(--text); }
@@ -215,6 +237,18 @@
     <div class="btns">
       <button id="confirmDeny">拒绝</button>
       <button id="confirmAllow">允许执行</button>
+    </div>
+  </div>
+</div>
+<div id="askOverlay">
+  <div id="askCard" class="ask-card">
+    <div class="t"><span class="ic">📋</span>课堂提问</div>
+    <div class="q" id="askQ"></div>
+    <div class="timer" id="askTimer"><span>⏱</span><span id="askSec">120</span>s</div>
+    <div class="opts" id="askOpts"></div>
+    <div class="acts">
+      <button id="askSkip">跳过</button>
+      <button id="askSubmit">提交</button>
     </div>
   </div>
 </div>
@@ -704,6 +738,84 @@
   document.getElementById("confirmAllow").onclick = () => decideConfirm(true);
   document.getElementById("confirmDeny").onclick = () => decideConfirm(false);
 
+  // ── 交互式提问（ask_user）──
+  let _askId = null;
+  let _askMulti = false;
+  let _askPicked = [];
+  let _askTimer = null;
+  let _askSec = 0;
+
+  function showAsk(data) {
+    _askId = data.id;
+    _askMulti = !!data.multi;
+    _askPicked = [];
+    document.getElementById("askQ").textContent = data.question;
+    const optsEl = document.getElementById("askOpts");
+    const letters = "ABCDEFGHIJ";
+    optsEl.innerHTML = (data.options || []).map((o, i) =>
+      `<div class="ask-opt" data-idx="${i}"><span class="mc">${letters[i] || i+1}</span><span>${escHtml(o)}</span></div>`
+    ).join("");
+    document.getElementById("askSubmit").style.display = _askMulti ? "inline-block" : "none";
+    document.getElementById("askSkip").style.display = data.allow_skip !== false ? "inline-block" : "none";
+    const card = document.getElementById("askCard");
+    card.classList.toggle("ask-multi", _askMulti);
+    document.getElementById("askOverlay").classList.add("show");
+    // 选项点击
+    optsEl.querySelectorAll(".ask-opt").forEach(el => {
+      el.onclick = () => {
+        const idx = parseInt(el.dataset.idx);
+        if (_askMulti) {
+          const pos = _askPicked.indexOf(idx);
+          if (pos >= 0) _askPicked.splice(pos, 1);
+          else _askPicked.push(idx);
+          el.classList.toggle("picked", pos < 0);
+          document.getElementById("askSubmit").style.display = _askPicked.length > 0 ? "inline-block" : "none";
+        } else {
+          _askPicked = [idx];
+          optsEl.querySelectorAll(".ask-opt").forEach(e => e.classList.remove("picked"));
+          el.classList.add("picked");
+          submitAsk();
+        }
+      };
+    });
+    // 倒计时
+    _askSec = 120;
+    const secEl = document.getElementById("askSec");
+    const timerEl = document.getElementById("askTimer");
+    secEl.textContent = _askSec;
+    timerEl.classList.remove("warn", "danger");
+    if (_askTimer) clearInterval(_askTimer);
+    _askTimer = setInterval(() => {
+      _askSec--;
+      secEl.textContent = _askSec;
+      if (_askSec <= 15) timerEl.classList.add("danger");
+      else if (_askSec <= 30) timerEl.classList.add("warn");
+      if (_askSec <= 0) { hideAsk(true); }
+    }, 1000);
+  }
+
+  function hideAsk(skipped = false) {
+    document.getElementById("askOverlay").classList.remove("show");
+    if (_askTimer) { clearInterval(_askTimer); _askTimer = null; }
+    const id = _askId;
+    _askId = null;
+    if (!id) return;
+    const letters = "ABCDEFGHIJ";
+    const answer = skipped ? null : _askPicked.map(i => letters[i] || String(i+1)).join(",");
+    fetch("/api/answer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, answer, skipped }),
+    }).catch(e => addToolLog("⚠️ 作答回传失败: " + e.message));
+  }
+
+  function submitAsk() {
+    hideAsk(false);
+  }
+
+  document.getElementById("askSubmit").onclick = submitAsk;
+  document.getElementById("askSkip").onclick = () => hideAsk(true);
+
   async function sendMessage() {
     const text = input.value.trim();
     if (!text || busy) return;
@@ -753,13 +865,15 @@
               showConfirm(data.id, data.detail);
             } else if (data.items !== undefined) {
               renderTodo(data.items);
+            } else if (data.question !== undefined) {
+              showAsk(data);
             }
           }
         }
       }
       renderBubbles(anchor, mdBuf, false);
     } catch (e) {
-      renderBubbles(anchor, mdBuf + "\n\n⚠️ 读取中断", false);
+      renderBubbles(anchor, mdBuf + "\n\n⚠️ 读取中断: " + (e && e.message ? e.message : String(e)), false);
     }
     setBusy(false);
     input.focus();
