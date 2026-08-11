@@ -37,6 +37,7 @@ from .snapshot import SnapshotManager
 from .state import AgentState, TaskStateMachine
 from .tools import TodoList, Tool, make_tools
 from .compressor import ContextCompressor
+from .session import SessionManager
 
 # 规划阶段只暴露只读工具（Tool.readonly）；写工具（run/edit/write/memory_save）仅执行阶段可用
 
@@ -88,6 +89,9 @@ class TeachingAgent:
         self.compression_enabled = bool(compression_cfg.get("enabled", True))
         self._compression_keep_recent = int(compression_cfg.get("keep_recent", 6))
         self._compressor = ContextCompressor(self.llm) if self.compression_enabled else None
+
+        # 会话持久化（v2.4）：保存/恢复完整教学对话
+        self._session_mgr = SessionManager(self.agent_root)
 
         # 快照 / 记忆 / RAG / 日志 —— 运行时数据固定落在智能体包根，随包移动
         snap_cfg = cfg.get("snapshot").to_dict() if hasattr(cfg, "get") else {}
@@ -975,6 +979,34 @@ class TeachingAgent:
         msg = "（已达到最大工具轮数，未得到文本响应）"
         on_text(msg)
         return msg
+
+    def save_session(self, title: str = "") -> str:
+        """保存当前对话为会话，返回 session_id。"""
+        # 提取第一条用户消息作为默认标题
+        if not title:
+            for m in self.messages:
+                if m.get("role") == "user":
+                    title = str(m.get("content", ""))[:100]
+                    break
+        title = title.strip()[:100] or "未命名会话"
+        return self._session_mgr.save(
+            messages=self.messages,
+            style=self.style,
+            phase=self.phase,
+            title=title,
+        )
+
+    def load_session(self, session_id: str) -> bool:
+        """加载会话，恢复 messages + phase + style。返回是否成功。"""
+        data = self._session_mgr.load(session_id)
+        if data is None:
+            return False
+        self.messages = data.get("messages", [])
+        self.phase = data.get("phase", "plan")
+        loaded_style = data.get("style", "luna")
+        if loaded_style in self.valid_styles:
+            self.set_style(loaded_style)
+        return True
 
     def stream(self, user_message: str, cancel_event=None, timeout: float | None = None):
         """生成器版流式响应，供 Web SSE 使用。产出 ('text'|'tool'|'todo'|'ask'|'error', payload)。

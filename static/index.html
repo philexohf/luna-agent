@@ -107,6 +107,8 @@
   #stateBtn.st-executing { color:#2ecc71; border-color:#2ecc71; }
   #stateBtn.st-rollback { color:#e74c3c; border-color:#e74c3c; }
   #stateBtn.on { box-shadow:0 0 10px currentColor; }
+  #sessionsBtn { width:32px; height:32px; border-radius:8px; background:var(--panel); border:1px solid var(--border); cursor:pointer; font-size:14px; display:flex; align-items:center; justify-content:center; padding:0; transition:border-color .2s,color .2s; flex:none; color:var(--dim); margin-right:8px; }
+  #sessionsBtn:hover { color:var(--accent); border-color:var(--accent); }
   #toolToggle { width:32px; height:32px; border-radius:50%; background:var(--panel); color:var(--dim); border:1px solid var(--border); cursor:pointer; font-size:16px; display:flex; align-items:center; justify-content:center; padding:0; transition:border-color .2s,box-shadow .2s,color .2s; flex:none; }
   #toolToggle:hover { border-color:var(--accent); color:#fff; }
   #toolToggle.on { color:var(--accent); border-color:var(--accent); box-shadow:0 0 8px rgba(91,140,255,.35); }
@@ -191,17 +193,37 @@
   #todoPanel .todo-item.done .ic { color:#2ecc71; }
   #todoPanel .todo-item.skipped { color:#5b6a85; text-decoration:line-through; }
   #todoPanel .todo-item.skipped .ic { color:#5b6a85; }
+  /* ── 会话面板 ─────────────────────────── */
+  #sessionsPanOverlay { position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:90; display:none; }
+  #sessionsPanOverlay.show { display:block; }
+  #sessionsPanel { position:fixed; left:-340px; top:0; bottom:0; width:340px; background:#10131b; border-right:1px solid var(--border); z-index:91; padding:14px 16px; overflow-y:auto; transition:left .25s ease; box-shadow:4px 0 24px rgba(0,0,0,.5); }
+  #sessionsPanel.open { left:0; }
+  #sessionsPanel .s-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+  #sessionsPanel .s-head h3 { font-size:14px; color:var(--text); margin:0; }
+  #sessionsPanel .s-head button { background:none; border:1px solid var(--border); color:var(--dim); padding:4px 10px; border-radius:6px; cursor:pointer; font-size:11px; transition:color .15s,border-color .15s; }
+  #sessionsPanel .s-head button:hover { color:var(--text); border-color:var(--text); }
+  #sessionsPanel .s-actions { display:flex; gap:6px; margin-bottom:12px; }
+  #sessionsPanel .s-actions button, #sessionsPanel .s-btn { padding:6px 12px; border-radius:7px; border:1px solid var(--border); cursor:pointer; font-size:11px; font-weight:700; transition:filter .15s,background .15s; }
+  #sessionsPanel #sSaveBtn { background:linear-gradient(135deg,#5b73e7,#8ca0ff); color:#fff; border:none; flex:1; }
+  #sessionsPanel #sSaveBtn:hover { filter:brightness(1.12); }
+  #sessionsPanel .s-list { display:flex; flex-direction:column; gap:4px; }
+  #sessionsPanel .s-item { border:1px solid var(--border); border-radius:8px; padding:8px 10px; cursor:pointer; transition:border-color .15s,background .15s; }
+  #sessionsPanel .s-item:hover { border-color:#5b73e7; background:rgba(91,115,231,.06); }
+  #sessionsPanel .s-item .si-row1 { display:flex; align-items:center; justify-content:space-between; margin-bottom:3px; }
+  #sessionsPanel .s-item .si-title { color:var(--text); font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:200px; }
+  #sessionsPanel .s-item .si-acts { display:flex; gap:2px; flex:none; }
+  #sessionsPanel .s-item .si-acts button { background:none; border:none; padding:2px 6px; cursor:pointer; font-size:13px; border-radius:4px; color:var(--dim); transition:color .15s,background .15s; }
+  #sessionsPanel .s-item .si-acts button:hover { color:var(--text); background:rgba(255,255,255,.06); }
+  #sessionsPanel .s-item .si-row2 { display:flex; gap:10px; font-size:11px; color:var(--dim); }
+  #sessionsPanel .s-item .si-style { color:var(--accent); }
+  #sessionsPanel .s-empty { color:var(--dim); text-align:center; padding:30px 0; font-size:13px; }
 </style>
 </head>
 <body>
 <header>
+  <button id="sessionsBtn" title="会话记录（保存/恢复/导出）">📂</button>
   <h1>GleamLM 露娜智能体</h1>
   <select id="styleSel" title="切换导师人格">
-    <option value="luna">露娜【温和】</option>
-    <option value="artemis">阿尔忒弥斯【严肃】</option>
-    <option value="ishtar">伊什塔尔【暴躁】</option>
-    <option value="aurora">欧若拉【阳光】</option>
-    <option value="ostara">奥斯特拉【幽默】</option>
   </select>
   <span id="phaseBadge" class="phase-planning">● 规划 · 只读</span>
   <span class="spacer"></span>
@@ -223,6 +245,17 @@
   </span>
 </header>
 <div id="statePanel" hidden></div>
+<div id="sessionsPanOverlay" hidden></div>
+<div id="sessionsPanel">
+  <div class="s-head">
+    <h3>📂 会话记录</h3>
+    <button id="sessionsCloseBtn">✕</button>
+  </div>
+  <div class="s-actions">
+    <button id="sSaveBtn">💾 保存当前对话</button>
+  </div>
+  <div class="s-list" id="sList"></div>
+</div>
 <div id="todoPanel"></div>
 <div id="chat"></div>
 <div id="inputbar">
@@ -269,15 +302,27 @@
   let busy = false;
   let phase = "plan";
 
-  const personaAvatars = {
-    luna: "/images/Luna.png?v=2",
-    artemis: "/images/Artemis.png?v=2",
-    ishtar: "/images/Ishtar.png?v=2",
-    aurora: "/images/Aurora.png?v=2",
-    ostara: "/images/Ostara.png?v=2",
-  };
-  let currentAvatar = personaAvatars.luna;
+  const personaAvatars = {};
+  let currentAvatar = "";
   let currentStyle = "luna";
+
+  function personaAvatarUrl(id) {
+    return `/images/${id.charAt(0).toUpperCase() + id.slice(1)}.png?v=2`;
+  }
+
+  function renderPersonas(personas, current) {
+    styleSel.innerHTML = "";
+    for (const p of (personas || [])) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = `${p.name}【${p.role}】`;
+      styleSel.appendChild(opt);
+      personaAvatars[p.id] = personaAvatarUrl(p.id);
+    }
+    styleSel.value = current || "luna";
+    currentStyle = current || "luna";
+    currentAvatar = personaAvatars[currentStyle] || personaAvatarUrl(currentStyle);
+  }
 
   function currentMentorName() {
     return styleSel.selectedOptions[0] ? styleSel.selectedOptions[0].textContent : "Luna";
@@ -494,14 +539,15 @@
       `<span class="meta-item clickable" id="projectBadge" title="点击切换项目"><span class="dot project"></span><span class="k">项目</span><b title="${d.project_root}">${d.project_root.split("\\").pop()}</b></span>` +
       `<span class="meta-item clickable${d.has_api_key ? " key-ok" : ""}" id="modelBadge" title="点击设置 API Key"><span class="dot model ${d.has_api_key ? "key-ok" : ""}"></span><span class="k">模型</span><b>${d.model}</b></span>`;
     phase = d.phase || "plan";
-    styleSel.value = d.style || "luna";
-    currentStyle = d.style || "luna";
-    currentAvatar = personaAvatars[d.style] || personaAvatars.luna;
     renderPhase();
     renderRagToggle(!!d.rag_enabled, d.rag_warm);
     if (d.rag_enabled && !d.rag_warm) pollRagStatus();
     renderToolToggle(!!d.tools_enabled);
-    applyAvatar();
+    // 导师列表从注册表动态渲染
+    fetch("/api/personas").then(r => r.json()).then(p => {
+      renderPersonas(p.personas, p.current);
+      applyAvatar();
+    });
   }).catch(() => meta.innerHTML = "无法连接服务");
 
   document.getElementById("meta").addEventListener("click", (e) => {
@@ -555,15 +601,17 @@
       addSystemBubble(`已切换到项目：**${d.project_root}**，对话已重置，开始提问吧~`);
       fetch("/api/info").then(r => r.json()).then(i => {
         phase = i.phase || "plan";
-        currentStyle = i.style || "luna";
-        currentAvatar = personaAvatars[i.style] || personaAvatars.luna;
         const pb = document.getElementById("projectBadge");
         if (pb) { pb.querySelector("b").textContent = i.project_root.split("\\").pop(); pb.querySelector("b").title = i.project_root; }
         renderPhase();
         renderRagToggle(!!i.rag_enabled, i.rag_warm);
         if (i.rag_enabled && !i.rag_warm) pollRagStatus();
         renderToolToggle(!!i.tools_enabled);
-        applyAvatar();
+        // 刷新导师列表
+        fetch("/api/personas").then(r => r.json()).then(p => {
+          renderPersonas(p.personas, p.current);
+          applyAvatar();
+        });
       });
     }).catch(() => alert("无法连接服务"));
   }
@@ -575,7 +623,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ style: next }),
     }).then(r => r.json()).then(d => {
-      if (!d.ok) { styleSel.value = "luna"; return; }
+      if (!d.ok) { styleSel.value = currentStyle; return; }
       currentStyle = d.style || "luna";
       currentAvatar = personaAvatars[d.style] || personaAvatars.luna;
       applyAvatar();
@@ -878,6 +926,128 @@
     setBusy(false);
     input.focus();
   }
+
+  // ── 会话面板 ───────────────────────────
+  const sessionsPanel = document.getElementById("sessionsPanel");
+  const sessionsOverlay = document.getElementById("sessionsPanOverlay");
+  const sessionsBtn = document.getElementById("sessionsBtn");
+  const sessionsCloseBtn = document.getElementById("sessionsCloseBtn");
+  const sList = document.getElementById("sList");
+  const sSaveBtn = document.getElementById("sSaveBtn");
+
+  function openSessionsPanel() {
+    sessionsPanel.classList.add("open");
+    sessionsOverlay.classList.add("show");
+    sessionsOverlay.hidden = false;
+    refreshSessionList();
+  }
+  function closeSessionsPanel() {
+    sessionsPanel.classList.remove("open");
+    sessionsOverlay.classList.remove("show");
+    sessionsOverlay.hidden = true;
+  }
+
+  async function refreshSessionList() {
+    try {
+      const r = await fetch("/api/sessions");
+      const d = await r.json();
+      if (d.sessions.length === 0) {
+        sList.innerHTML = '<div class="s-empty">暂无保存的会话</div>';
+        return;
+      }
+      sList.innerHTML = d.sessions.map(s => `
+        <div class="s-item" data-sid="${s.id}">
+          <div class="si-row1">
+            <span class="si-title" title="${s.title || ''}">${s.title || "未命名"}</span>
+            <span class="si-acts">
+              <button class="si-load" title="加载此会话">📋</button>
+              <button class="si-export" title="导出 Markdown">📥</button>
+              <button class="si-delete" title="删除">🗑</button>
+            </span>
+          </div>
+          <div class="si-row2">
+            <span class="si-style">${s.style}</span>
+            <span>${(s.created_at || "").slice(0, 16).replace("T", " ")}</span>
+            <span>${s.message_count} 条</span>
+          </div>
+        </div>
+      `).join("");
+
+      // 事件委托
+      sList.querySelectorAll(".s-item").forEach(el => {
+        const sid = el.dataset.sid;
+        el.querySelector(".si-load")?.addEventListener("click", e => { e.stopPropagation(); loadSession(sid); });
+        el.querySelector(".si-export")?.addEventListener("click", e => { e.stopPropagation(); exportSession(sid); });
+        el.querySelector(".si-delete")?.addEventListener("click", e => { e.stopPropagation(); deleteSession(sid); });
+        // 点击标题行加载
+        el.addEventListener("click", () => loadSession(sid));
+      });
+    } catch (e) {
+      sList.innerHTML = '<div class="s-empty">加载失败: ' + e.message + '</div>';
+    }
+  }
+
+  async function saveCurrentSession() {
+    const title = prompt("会话标题（可留空，将用首条消息作为标题）:") || "";
+    try {
+      const r = await fetch("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      const d = await r.json();
+      if (d.ok) {
+        addSystemBubble("✅ 会话已保存 → ID: " + d.session_id);
+        refreshSessionList();
+      }
+    } catch (e) {
+      addSystemBubble("⚠️ 保存失败: " + e.message);
+    }
+  }
+
+  async function loadSession(sid) {
+    if (!confirm("加载此会话将覆盖当前对话，确定？")) return;
+    try {
+      const r = await fetch(`/api/sessions/${sid}/load`, { method: "POST" });
+      const d = await r.json();
+      if (d.ok) {
+        // 刷新界面
+        history.replaceState(null, "", "?");
+        location.reload();
+      } else {
+        addSystemBubble("⚠️ 加载失败: 会话不存在");
+      }
+    } catch (e) {
+      addSystemBubble("⚠️ 加载失败: " + e.message);
+    }
+  }
+
+  async function deleteSession(sid) {
+    if (!confirm("确认删除此会话？此操作不可恢复。")) return;
+    try {
+      const r = await fetch(`/api/sessions/${sid}`, { method: "DELETE" });
+      const d = await r.json();
+      if (d.ok) {
+        addSystemBubble("🗑 会话已删除");
+        refreshSessionList();
+      }
+    } catch (e) {
+      addSystemBubble("⚠️ 删除失败: " + e.message);
+    }
+  }
+
+  function exportSession(sid) {
+    window.open(`/api/sessions/${sid}/export`, "_blank");
+  }
+
+  sessionsBtn.addEventListener("click", openSessionsPanel);
+  sessionsCloseBtn.addEventListener("click", closeSessionsPanel);
+  sessionsOverlay.addEventListener("click", closeSessionsPanel);
+  sSaveBtn.addEventListener("click", saveCurrentSession);
+  // 按 Esc 关闭
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && sessionsPanel.classList.contains("open")) closeSessionsPanel();
+  });
 
   send.onclick = sendMessage;
   input.addEventListener("keydown", e => { if (e.key === "Enter" && !busy) sendMessage(); });

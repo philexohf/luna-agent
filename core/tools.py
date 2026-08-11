@@ -575,6 +575,142 @@ def make_tools(
             "5. 如果全部答完，用 learning_path(action='update') 更新当前学习路径节点状态"
         )
 
+    def quiz_review(args: dict[str, Any]) -> str:
+        """艾宾浩斯间隔重复：从记忆库找出到期的错题，推送给学生复测。"""
+        import json as _json
+        import os as _os
+        import time as _time
+        import re as _re
+
+        if not memory_store:
+            return "记忆库未启用，无法进行错题复习。"
+
+        state_path = _os.path.join(memory_store.base, "quiz-review-state.json")
+        state: dict[str, dict] = {}
+        if _os.path.isfile(state_path):
+            try:
+                with open(state_path, encoding="utf-8") as f:
+                    state = _json.load(f)
+            except (_json.JSONDecodeError, OSError):
+                state = {}
+
+        now = _time.time()
+        action = args.get("action", "check")
+
+        # ── complete: 标记复习完成 ──
+        if action == "complete":
+            topic = args.get("topic", "").strip()
+            if topic:
+                full_topic = f"quiz-wrong-{topic}" if not topic.startswith("quiz-wrong-") else topic
+                info = state.get(full_topic, {})
+                info["review_count"] = int(info.get("review_count", 0)) + 1
+                info["last_review"] = _time.strftime("%Y-%m-%dT%H:%M:%S")
+                state[full_topic] = info
+                reviewed_count = info["review_count"]
+            else:
+                # 批量完成所有到期专题
+                reviewed_count = 0
+                wrong_topics = [t for t in memory_store.topics() if t.startswith("quiz-wrong-")]
+                for t in wrong_topics:
+                    path = memory_store._topic_path(t)
+                    content = memory_store._read(path) if _os.path.isfile(path) else ""
+                    if not content.strip():
+                        continue
+                    try:
+                        last_ts = _os.path.getmtime(path)
+                    except OSError:
+                        last_ts = 0
+                    info = state.get(t, {"review_count": 0, "last_review": ""})
+                    review_count = int(info.get("review_count", 0))
+                    INTERVALS = [86400, 259200, 604800, 2592000]
+                    interval = INTERVALS[min(review_count, len(INTERVALS) - 1)]
+                    if now - last_ts >= interval:
+                        info["review_count"] = review_count + 1
+                        info["last_review"] = _time.strftime("%Y-%m-%dT%H:%M:%S")
+                        state[t] = info
+                        reviewed_count += 1
+            with open(state_path, "w", encoding="utf-8") as f:
+                _json.dump(state, f, ensure_ascii=False, indent=2)
+            return (
+                f"✅ 错题复习状态已更新（{reviewed_count} 个专题）。"
+                f"下次复习间隔: 第{info.get('review_count',1)}轮"
+                if topic else f"✅ 批量更新完成（{reviewed_count} 个专题）。"
+            )
+
+        # ── check: 查找到期错题 ──
+        INTERVALS = [86400, 259200, 604800, 2592000]
+        wrong_topics = [t for t in memory_store.topics() if t.startswith("quiz-wrong-")]
+        if not wrong_topics:
+            return "📭 暂无已沉淀的错题。先做几次测验，答错的题目会自动沉淀到记忆库。"
+
+        due: list[dict] = []
+        all_count = 0
+        for topic_name in wrong_topics:
+            path = memory_store._topic_path(topic_name)
+            content = memory_store._read(path) if _os.path.isfile(path) else ""
+            if not content.strip():
+                continue
+            blocks = _re.split(r"\n## \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n", content)
+            actual_blocks = [b.strip() for b in blocks if b.strip() and not b.strip().startswith("# ")]
+            block_count = len(actual_blocks) if actual_blocks else 1
+
+            info = state.get(topic_name, {})
+            review_count = int(info.get("review_count", 0))
+            last_review = info.get("last_review", "")
+            if not last_review:
+                try:
+                    last_review = _time.strftime("%Y-%m-%dT%H:%M:%S", _time.localtime(_os.path.getmtime(path)))
+                except OSError:
+                    last_review = _time.strftime("%Y-%m-%dT%H:%M:%S")
+                info["last_review"] = last_review
+                state.setdefault(topic_name, info)
+
+            if review_count >= len(INTERVALS):
+                interval = INTERVALS[-1]
+            else:
+                interval = INTERVALS[review_count]
+
+            try:
+                last_ts = _time.mktime(_time.strptime(last_review[:19], "%Y-%m-%dT%H:%M:%S"))
+            except ValueError:
+                last_ts = 0
+
+            due_seconds = now - last_ts
+            if due_seconds >= interval:
+                due.append({
+                    "topic": topic_name,
+                    "count": block_count,
+                    "review_count": review_count,
+                    "next_level": review_count + 1,
+                    "hours_ago": round(due_seconds / 3600, 1),
+                })
+            all_count += block_count
+
+        if not due:
+            return (
+                f"📚 共有 {len(wrong_topics)} 个错题专题（{all_count} 道错题），"
+                f"当前没有到期的复习任务。最近沉淀的题目还需要更多时间消化。\n"
+                "可以主动用 quiz_start 开启新测验，或继续学习新内容。"
+            )
+
+        due.sort(key=lambda x: -x["hours_ago"])
+
+        lines = [f"📋 **到期错题复习** — 共 {len(due)} 个专题需要复测\n"]
+        lines.append("| 专题 | 错题数 | 已复习 | 距上次 |")
+        lines.append("|------|--------|--------|--------|")
+        for d in due:
+            topic_label = d["topic"].replace("quiz-wrong-", "")
+            lines.append(f"| {topic_label} | {d['count']} | {d['review_count']} 次 | {d['hours_ago']:.0f}h 前 |")
+        lines.append("")
+
+        lines.append("**指令**:")
+        lines.append("1. 按上表顺序逐专题复测，每个专题从记忆库随机抽 1-2 道原错题重新提问")
+        lines.append("2. 学生答对 → 出下一题；学生答错 → 再解析一遍")
+        lines.append("3. 全部复测完成后调用 quiz_review(action='complete', topic='<专题>') 更新间隔")
+        lines.append("")
+
+        return "\n".join(lines)
+
     def learning_path(args: dict[str, Any]) -> str:
         """生成或查看知识驱动的学习路径，状态持久化到 learning-path.json。"""
         import json as _json
@@ -849,6 +985,17 @@ def make_tools(
                 "answer": {"type": "string", "description": "学生的答案"},
             },
             handler=quiz_answer,
+        ),
+        Tool(
+            name="quiz_review",
+            description="艾宾浩斯间隔重复复习：从记忆库读取已沉淀错题，检查哪些需要复测，"
+            "返回到期列表。action='check'（默认）查看到期列表；action='complete' 标记复习完成并更新间隔。",
+            parameters={
+                "action": {"type": "string", "description": "check（查看到期列表）或 complete（标记完成）", "optional": True},
+                "topic": {"type": "string", "description": "完成复习的专题名（action=complete 时可指定，不指定则批量更新全部到期专题）", "optional": True},
+            },
+            handler=quiz_review,
+            readonly=True,
         ),
         Tool(
             name="learning_path",

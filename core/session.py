@@ -1,0 +1,183 @@
+"""会话持久化 —— 保存/恢复/导出教学对话。
+
+数据落盘格式:
+    sessions/
+      <style>/
+        <uuid>.json      ← 完整会话（messages + meta）
+        <uuid>.md         ← Markdown 导出（按需生成）
+
+用途：
+    SessionManager(agent_root).save(messages, style, phase, title) → session_id
+    SessionManager(agent_root).load(session_id) → dict（含 messages/meta）
+    SessionManager(agent_root).list(style) → [dict, ...]
+    SessionManager(agent_root).delete(session_id)
+    SessionManager(agent_root).export_markdown(session_id) → str
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import uuid
+from typing import Any
+
+
+class SessionManager:
+    """教学对话会话的保存/加载/导出管理器。"""
+
+    def __init__(self, agent_root: str):
+        self._base = os.path.join(agent_root, "sessions")
+        os.makedirs(self._base, exist_ok=True)
+
+    # -----------------------------------------------------------------
+    # CRUD
+    # -----------------------------------------------------------------
+
+    def save(
+        self,
+        messages: list[dict[str, Any]],
+        style: str,
+        phase: str,
+        title: str = "",
+    ) -> str:
+        """保存当前对话为会话文件，返回 session_id。"""
+        sid = uuid.uuid4().hex[:12]
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        session = {
+            "id": sid,
+            "title": title.strip()[:100] or "未命名会话",
+            "style": style,
+            "phase": phase,
+            "created_at": ts,
+            "message_count": len(messages),
+            "messages": self._serialize_messages(messages),
+        }
+        dirpath = os.path.join(self._base, style)
+        os.makedirs(dirpath, exist_ok=True)
+        fpath = os.path.join(dirpath, f"{sid}.json")
+        with open(fpath, "w", encoding="utf-8") as f:
+            json.dump(session, f, ensure_ascii=False, indent=2)
+        return sid
+
+    def load(self, session_id: str) -> dict[str, Any] | None:
+        """加载会话（含 messages 和 meta），不存在返回 None。"""
+        fpath = self._find(session_id)
+        if not fpath:
+            return None
+        with open(fpath, encoding="utf-8") as f:
+            data = json.load(f)
+        return data
+
+    def list_sessions(self, style: str | None = None) -> list[dict[str, Any]]:
+        """列出所有会话摘要（不含 messages）。"""
+        result: list[dict[str, Any]] = []
+        styles = [style] if style else os.listdir(self._base)
+        for st in styles:
+            d = os.path.join(self._base, st)
+            if not os.path.isdir(d):
+                continue
+            for fname in os.listdir(d):
+                if not fname.endswith(".json"):
+                    continue
+                fpath = os.path.join(d, fname)
+                try:
+                    with open(fpath, encoding="utf-8") as f:
+                        data = json.load(f)
+                except (json.JSONDecodeError, OSError):
+                    continue
+                result.append({
+                    "id": data.get("id", fname[:-5]),
+                    "title": data.get("title", ""),
+                    "style": data.get("style", ""),
+                    "phase": data.get("phase", "plan"),
+                    "created_at": data.get("created_at", ""),
+                    "message_count": data.get("message_count", 0),
+                })
+        result.sort(key=lambda s: s.get("created_at", ""), reverse=True)
+        return result
+
+    def delete(self, session_id: str) -> bool:
+        """删除会话文件。返回是否成功。"""
+        fpath = self._find(session_id)
+        if not fpath:
+            return False
+        os.remove(fpath)
+        # 同时删除导出的 markdown
+        mdpath = fpath[:-5] + ".md"
+        if os.path.isfile(mdpath):
+            os.remove(mdpath)
+        return True
+
+    # -----------------------------------------------------------------
+    # Export
+    # -----------------------------------------------------------------
+
+    def export_markdown(self, session_id: str) -> str | None:
+        """导出会话为 Markdown 格式。返回完整 Markdown 文本，失败返回 None。"""
+        session = self.load(session_id)
+        if session is None:
+            return None
+        lines: list[str] = []
+        lines.append(f"# {session.get('title', '教学对话')}")
+        lines.append("")
+        lines.append(f"**导师**: {session.get('style', 'luna')}　|　**阶段**: {session.get('phase', 'plan')}　|　**时间**: {session.get('created_at', '')}")
+        lines.append("")
+        lines.append("---")
+        lines.append("")
+        for msg in session.get("messages", []):
+            role = msg.get("role", "")
+            content = str(msg.get("content") or "").strip()
+            if not content:
+                continue
+            if role == "user":
+                lines.append(f"### 👤 学生")
+                lines.append("")
+                lines.append(content)
+                lines.append("")
+            elif role == "assistant":
+                lines.append(f"### 🤖 {session.get('style', 'AI').capitalize()}")
+                lines.append("")
+                lines.append(content)
+                lines.append("")
+            elif role == "tool":
+                lines.append(f"> 🔧 工具结果: _{content[:200]}…_" if len(content) > 200 else f"> 🔧 工具结果: {content}")
+                lines.append("")
+        mdpath = os.path.join(os.path.dirname(self._find(session_id) or ""), f"{session_id}.md")
+        mdtext = "\n".join(lines)
+        try:
+            with open(mdpath, "w", encoding="utf-8") as f:
+                f.write(mdtext)
+        except OSError:
+            pass
+        return mdtext
+
+    # -----------------------------------------------------------------
+    # Internal
+    # -----------------------------------------------------------------
+
+    def _find(self, session_id: str) -> str | None:
+        """在 sessions 目录下查找会话文件，返回完整路径。"""
+        for st in os.listdir(self._base):
+            d = os.path.join(self._base, st)
+            if not os.path.isdir(d):
+                continue
+            for fname in os.listdir(d):
+                if fname == f"{session_id}.json":
+                    return os.path.join(d, fname)
+        return None
+
+    @staticmethod
+    def _serialize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """序列化消息列表，截断过长内容。"""
+        out: list[dict[str, Any]] = []
+        for m in messages:
+            entry: dict[str, Any] = {"role": m.get("role", "")}
+            content = str(m.get("content") or "")
+            entry["content"] = content[:8000]  # 单条消息上限
+            if m.get("tool_calls"):
+                entry["tool_calls"] = m["tool_calls"]
+            if m.get("tool_call_id"):
+                entry["tool_call_id"] = m["tool_call_id"]
+            out.append(entry)
+        return out

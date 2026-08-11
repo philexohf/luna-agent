@@ -17,8 +17,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import uvicorn
-from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -66,6 +66,10 @@ class KeyRequest(BaseModel):
 
 class ProjectRequest(BaseModel):
     path: str
+
+
+class SaveSessionRequest(BaseModel):
+    title: str = ""
 
 
 def get_agent() -> TeachingAgent:
@@ -219,6 +223,24 @@ def state_history() -> dict:
             for f, t, r in agent.state_machine.history
         ],
     }
+
+
+@app.get("/api/personas")
+def list_personas_api() -> dict:
+    """返回导师注册表（v2.3：前端动态渲染，移除硬编码）。"""
+    agent = get_agent()
+    personas = []
+    for pid, m in (agent._persona_registry or {}).items():
+        personas.append({
+            "id": pid,
+            "name": m.name,
+            "role": m.role,
+            "tagline": m.tagline,
+        })
+    if not personas:
+        # 回退：无注册表时至少返回当前导师
+        personas.append({"id": agent.style, "name": agent.style.capitalize(), "role": "", "tagline": ""})
+    return {"personas": personas, "current": agent.style}
 
 
 @app.post("/api/phase")
@@ -482,6 +504,59 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
         yield sse_pack("done", {})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+# ── 会话持久化 API（v2.4） ──────────────────────────────────
+
+
+@app.get("/api/sessions")
+def list_sessions(style: str = "") -> dict:
+    """列出所有已保存的会话摘要。可筛选导师。"""
+    agent = get_agent()
+    mgr = agent._session_mgr
+    sessions = mgr.list_sessions(style or None)
+    return {"sessions": sessions, "current_style": agent.style}
+
+
+@app.post("/api/sessions")
+def save_session(req: SaveSessionRequest) -> dict:
+    """保存当前对话为会话。可选 {title: str}。"""
+    agent = get_agent()
+    sid = agent.save_session(req.title or "")
+    return {"ok": True, "session_id": sid}
+
+
+@app.post("/api/sessions/{session_id}/load")
+def load_session(session_id: str) -> dict:
+    """加载指定会话，恢复 messages + phase + style。"""
+    agent = get_agent()
+    ok = agent.load_session(session_id)
+    return {"ok": ok, "phase": agent.phase, "style": agent.style}
+
+
+@app.delete("/api/sessions/{session_id}")
+def delete_session(session_id: str) -> dict:
+    """删除指定会话。"""
+    agent = get_agent()
+    ok = agent._session_mgr.delete(session_id)
+    return {"ok": ok}
+
+
+@app.get("/api/sessions/{session_id}/export")
+def export_session(session_id: str) -> Response:
+    """导出会话为 Markdown 文件下载。"""
+    agent = get_agent()
+    md = agent._session_mgr.export_markdown(session_id)
+    if md is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return Response(
+        content=md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=luna_chat_{session_id}.md"},
+    )
+
+
+# ────────────────────────────────────────────
 
 
 def parse_args() -> argparse.Namespace:
