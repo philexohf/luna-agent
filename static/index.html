@@ -93,6 +93,16 @@
   body[data-phase="execute"] #send:hover:not(:disabled) { filter:brightness(1.12); box-shadow:0 3px 14px rgba(46,204,113,.5); }
   #send:active:not(:disabled) { transform:translateY(1px); }
   #send:disabled { opacity:.5; cursor:not-allowed; filter:grayscale(.4); box-shadow:none; }
+  /* 语音输入按钮（v2.5） */
+  #inputbar { position:relative; }
+  #micBtn { flex:none; width:40px; height:40px; border-radius:50%; border:1px solid var(--border); background:var(--panel); cursor:pointer; font-size:18px; transition:all .2s; display:flex; align-items:center; justify-content:center; padding:0; color:var(--dim); }
+  #micBtn:hover { border-color:var(--accent); color:var(--text); }
+  #micBtn.listening { color:#e74c3c; border-color:#e74c3c; animation:micPulse 1.2s ease-in-out infinite; box-shadow:0 0 14px rgba(231,76,60,.35); }
+  #micBtn:disabled { opacity:.3; cursor:not-allowed; }
+  @keyframes micPulse { 0%,100% { box-shadow:0 0 6px rgba(231,76,60,.2); } 50% { box-shadow:0 0 22px rgba(231,76,60,.55); } }
+  #micHint { position:absolute; bottom:calc(100% + 10px); left:12px; padding:6px 14px; background:#1b2240; border:1px solid var(--accent); border-radius:8px; font-size:13px; color:#c0cbff; display:none; white-space:nowrap; max-width:420px; overflow:hidden; text-overflow:ellipsis; z-index:10; }
+  #micHint.error { border-color:#e74c3c; color:#ffb4a2; }
+  #micHint.show { display:block; }
   #phaseBtn.switch { position:relative; display:flex; gap:0; align-items:center; background:var(--panel); border:1px solid var(--border); border-radius:20px; padding:3px; cursor:pointer; font-size:12px; overflow:hidden; }
   #phaseBtn.switch .opt { position:relative; z-index:2; padding:5px 14px; border-radius:16px; color:var(--dim); transition:color .25s; user-select:none; }
   #phaseBtn.switch .opt.active { color:#fff; }
@@ -265,7 +275,9 @@
 <div id="todoPanel"></div>
 <div id="chat"></div>
 <div id="inputbar">
+  <span id="micHint"></span>
   <input id="input" placeholder="问我任何代码项目、学科知识的任何问题，带你深入理解和学习；改代码请先切换到【执行】" autocomplete="off">
+  <button id="micBtn" title="语音输入（说话自动转文字）">🎤</button>
   <button id="send">⇧</button>
 </div>
 <div id="confirmOverlay">
@@ -1102,6 +1114,96 @@
   document.addEventListener("keydown", e => {
     if (e.key === "Escape" && sessionsPanel.classList.contains("open")) closeSessionsPanel();
   });
+
+  // ── 语音输入（v2.5） ────────────────────
+  const micBtn = document.getElementById("micBtn");
+  const micHint = document.getElementById("micHint");
+  let _listening = false;
+  let _silenceTimer = null;
+  let _recognition = null;
+
+  // 初始化包在 try/catch 里延迟执行：即使浏览器拒绝 SpeechRecognition，
+  // 也只禁用语音按钮，绝不阻断 send 等主脚本绑定（否则会"卡死、发不出消息"）。
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  try {
+    if (!SR) throw new Error("unsupported");
+    _recognition = new SR();
+    _recognition.lang = "zh-CN";
+    _recognition.interimResults = true;
+    _recognition.continuous = true;
+
+    _recognition.onresult = (e) => {
+      let final = "", interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const part = e.results[i];
+        if (part.isFinal) final += part[0].transcript;
+        else interim += part[0].transcript;
+      }
+      if (final) { input.value = (input.value + final).trim(); input.focus(); }
+      if (interim) {
+        micHint.textContent = interim;
+        micHint.className = "show";
+      } else {
+        micHint.className = "";
+      }
+      // 3s 无新中间结果 → 自动停止
+      clearTimeout(_silenceTimer);
+      _silenceTimer = setTimeout(() => { if (_listening) _recognition.stop(); }, 3000);
+    };
+
+    _recognition.onerror = (e) => {
+      if (e.error === "no-speech") { /* 静默忽略 */ }
+      else if (e.error === "aborted") { /* 手动停止 */ }
+      else if (e.error === "network" || e.error === "service-not-allowed") {
+        // Chrome 语音识别依赖 Google 云端服务，国内网络通常无法连接
+        micHint.textContent = "⚠️ 语音服务不可达：Chrome 识别走 Google 云端（国内常被墙）。请改用 Edge 浏览器，或手动打字";
+        micHint.className = "show error";
+        setTimeout(() => { micHint.className = ""; }, 5000);
+      }
+      else {
+        micHint.textContent = "⚠️ " + (e.error === "not-allowed" ? "麦克风权限未授权" : e.error);
+        micHint.className = "show error";
+        setTimeout(() => { micHint.className = ""; }, 2500);
+      }
+      stopListening();
+    };
+
+    _recognition.onend = () => stopListening();
+
+    micBtn.addEventListener("click", () => {
+      if (busy) return;
+      if (_listening) { _recognition.stop(); return; }
+      try {
+        _recognition.start();
+        _listening = true;
+        micBtn.classList.add("listening");
+        micBtn.textContent = "🔴";
+        micHint.textContent = "正在听…";
+        micHint.className = "show";
+        clearTimeout(_silenceTimer);
+        _silenceTimer = setTimeout(() => { if (_listening) _recognition.stop(); }, 15000); // 硬上限 15s
+      } catch (ex) {
+        micHint.textContent = "⚠️ 启动失败: " + (ex && ex.message || ex);
+        micHint.className = "show error";
+        setTimeout(() => { micHint.className = ""; }, 3000);
+      }
+    });
+  } catch (ex) {
+    // 构造失败/浏览器拦截：禁用按钮，主脚本继续
+    micBtn.title = "语音输入不可用: " + (ex && ex.message || ex);
+    micBtn.style.opacity = ".3";
+    micBtn.style.cursor = "not-allowed";
+    micBtn.disabled = true;
+  }
+
+  function stopListening() {
+    _listening = false;
+    micBtn.classList.remove("listening");
+    micBtn.textContent = "🎤";
+    micHint.className = "";
+    clearTimeout(_silenceTimer);
+    input.focus();
+  }
 
   send.onclick = sendMessage;
   input.addEventListener("keydown", e => { if (e.key === "Enter" && !busy) sendMessage(); });
