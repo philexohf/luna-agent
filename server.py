@@ -164,6 +164,8 @@ def _build_agent(
 
 
 def sse_pack(event: str, data: dict) -> str:
+    # v2.5: 前端需要区分事件类型，在 data 中注入 _ev 标记
+    data["_ev"] = event
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
@@ -489,8 +491,10 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                 continue
             if kind == "text":
                 yield sse_pack("text", {"content": payload})
+            elif kind == "tool_start":
+                yield sse_pack("tool_start", payload)
             elif kind == "tool":
-                yield sse_pack("tool", {"info": payload})
+                yield sse_pack("tool", payload)
             elif kind == "confirm":
                 yield sse_pack("confirm", payload)
             elif kind == "todo":

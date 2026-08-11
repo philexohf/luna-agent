@@ -145,6 +145,12 @@
   #toolPanel .tl .t-detail { display:none; width:100%; padding:4px 0 4px 18px; color:#6b7390; word-break:break-all; white-space:pre-wrap; line-height:1.5; font-size:10px; }
   #toolPanel .tl.expanded .t-detail { display:block; }
   #toolPanel .tl-plain { color:var(--dim); padding:3px 6px; font-size:11px; }
+  /* 工具 pending 态（v2.5: 流式工具展示） */
+  #toolPanel .tl.pending { opacity:.8; }
+  #toolPanel .tl.pending .t-arrow { animation:pulse 1s ease-in-out infinite; color:#ffb454; }
+  @keyframes pulse { 0%,100% { opacity:.4; } 50% { opacity:1; } }
+  #toolPanel .tl.pending .t-summary { color:#8b93a7; font-style:italic; }
+  #toolPanel .tl .t-arrow.done { color:var(--accent); }
   code { background:#232838; padding:1px 5px; border-radius:4px; font-family:Consolas, monospace; font-size:13px; }
   #confirmOverlay { position:fixed; inset:0; background:rgba(10,12,18,.72); backdrop-filter:blur(2px); display:none; justify-content:center; align-items:center; z-index:200; }
   #confirmOverlay.show { display:flex; }
@@ -423,6 +429,50 @@
       div.textContent = info;
       toolPanel.appendChild(div);
     }
+    toolPanel.scrollTop = toolPanel.scrollHeight;
+  }
+
+  // v2.5: 工具 pending 态（tool_start 事件渲染 loading 骨架）
+  function addToolPending(tcid, name, argsStr) {
+    if (toolPanel.hidden) {
+      toolPanel.hidden = false;
+      updateDropArrow();
+    }
+    ensureToolBar();
+
+    let summary;
+    try {
+      const args = JSON.parse(argsStr);
+      summary = Object.entries(args).map(([k, v]) => {
+        const vs = typeof v === "string" ? v : JSON.stringify(v);
+        return k + "=" + (vs.length > 50 ? vs.slice(0, 50) + "…" : vs);
+      }).join(", ");
+    } catch (e) {
+      summary = argsStr.length > 80 ? argsStr.slice(0, 80) + "…" : argsStr;
+    }
+
+    const div = document.createElement("div");
+    div.className = "tl pending";
+    div.setAttribute("data-tcid", tcid);
+    div.innerHTML =
+      '<span class="t-arrow">⏳</span>' +
+      '<span class="t-name">' + escHtml(name) + "</span>" +
+      '<span class="t-summary">' + escHtml(summary) + "</span>" +
+      '<span class="t-detail"></span>';
+    toolPanel.appendChild(div);
+    toolPanel.scrollTop = toolPanel.scrollHeight;
+  }
+
+  // v2.5: 工具完成，pending → done 转换
+  function completeToolEntry(tcid) {
+    const entry = toolPanel.querySelector('.tl.pending[data-tcid="' + tcid + '"]');
+    if (!entry) return;
+    entry.classList.remove("pending");
+    entry.querySelector(".t-arrow").textContent = "▶";
+    entry.querySelector(".t-arrow").classList.add("done");
+    entry.setAttribute("onclick", "_toggleToolEntry(this)");
+    // summary 已在 pending 阶段设置，保持原样
+    entry.querySelector(".t-summary").style.cssText = "";
     toolPanel.scrollTop = toolPanel.scrollHeight;
   }
 
@@ -905,6 +955,10 @@
               mdBuf += data.content;
               renderBubbles(anchor, mdBuf, true);
               chat.scrollTop = chat.scrollHeight;
+            } else if (data._ev === "tool_start" && data.id) {
+              addToolPending(data.id, data.name, data.args || "{}");
+            } else if (data._ev === "tool" && data.id) {
+              completeToolEntry(data.id);
             } else if (data.info) {
               addToolLog(data.info);
             } else if (data.message) {

@@ -573,33 +573,48 @@ class TeachingAgent:
     def _append_tool_results(
         self,
         tool_calls: dict[int, dict[str, Any]],
-        on_tool: Callable[[str], None] | None = None,
+        on_tool: Callable[[str, str, str], None] | None = None,
         on_todo: Callable[[list[dict]], None] | None = None,
+        on_tool_start: Callable[[str, str, str], None] | None = None,
     ) -> tuple[list[tuple[str, str]], str | None]:
         """执行工具并把结果追加进消息历史。
 
         返回 (结果摘要列表, run_失败错误信息)。若本轮 run 工具执行失败，
         返回失败信息供主循环触发调试重试。
+
+        v2.5: on_tool_start(tcid, name, args_str) 在工具执行前立即推送，
+        前端可渲染加载态；on_tool(tcid, name, args_str) 完成后替换。
         """
         results: list[tuple[str, str]] = []
         run_failure: str | None = None
         for tc in tool_calls.values():
             if not tc["id"] or not tc["name"]:
                 continue
+            tcid = tc["id"]
+            name = tc["name"]
             try:
                 arguments = json.loads(tc["arguments"]) if tc["arguments"] else {}
             except json.JSONDecodeError:
                 arguments = {}
             if not isinstance(arguments, dict):
                 arguments = {}
-            result = self._execute_tool(tc["name"], arguments)
+            args_str = json.dumps(arguments, ensure_ascii=False) if arguments else "{}"
+
+            # 流式通知：工具开始执行（前端渲染 loading 骨架）
+            if on_tool_start:
+                on_tool_start(tcid, name, args_str)
+
+            result = self._execute_tool(name, arguments)
+
+            # 流式通知：工具执行完成（前端替换为完整条目）
             if on_tool:
-                on_tool(f"{tc['name']} {json.dumps(arguments, ensure_ascii=False)}")
+                on_tool(tcid, name, args_str)
+
             self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
-            results.append((tc["name"], result[:300]))
+            results.append((name, result[:300]))
             if tc["name"] == "todo_write" and on_todo:
                 on_todo(self.todo_list.items)
-            if tc["name"] == "run" and self._is_run_failure(result):
+            if name == "run" and self._is_run_failure(result):
                 run_failure = run_failure or result
         return results, run_failure
 
@@ -783,8 +798,9 @@ class TeachingAgent:
         self,
         user_message: str,
         on_stream: Callable[[str], None] | None = None,
-        on_tool: Callable[[str], None] | None = None,
+        on_tool: Callable[[str, str, str], None] | None = None,
         on_todo: Callable[[list[dict]], None] | None = None,
+        on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> str:
         """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。
@@ -797,7 +813,7 @@ class TeachingAgent:
         （终止当前 LLM 调用之前已 append 的消息由 _repair_messages 兜底修复）。
         """
         on_text = on_stream or (lambda _: None)
-        on_tool_cb = on_tool or (lambda _: None)
+        on_tool_cb = on_tool or (lambda *_: None)
         self.messages.append({"role": "user", "content": user_message})
         self.tracer.append(TraceEvent(
             ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -813,7 +829,7 @@ class TeachingAgent:
         debug_rounds = 0
         result = self._chat_loop(
             on_text, debug_rounds=debug_rounds, turn_start=0,
-            on_tool=on_tool_cb, on_todo=on_todo, cancel_event=cancel_event,
+            on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event,
         )
         # 本轮结束回到 IDLE（历史保留，供可观测面板查看流转）
         if self.state_machine.can_transit(AgentState.IDLE):
@@ -826,8 +842,9 @@ class TeachingAgent:
         on_text: Callable[[str], None],
         debug_rounds: int,
         turn_start: int,
-        on_tool: Callable[[str], None] | None = None,
+        on_tool: Callable[[str, str, str], None] | None = None,
         on_todo: Callable[[list[dict]], None] | None = None,
+        on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> str:
         """工具调用循环：多轮 LLM ↔ 工具执行，最多 max_turns 轮。返回最终文本。"""
@@ -849,7 +866,7 @@ class TeachingAgent:
                 return text
             # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
             if turn_idx >= self.max_turns - 2:
-                self._append_tool_results(tool_calls, on_tool=on_tool_cb, on_todo=on_todo)
+                self._append_tool_results(tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
                 self.messages.append(
                     {
                         "role": "system",
@@ -866,7 +883,7 @@ class TeachingAgent:
                 self._append_assistant(final_text, final_tool_calls)
                 # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
                 if final_tool_calls:
-                    self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo)
+                    self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
                     final_tool_calls, final_text = self._stream_turn(on_text, allow_tools=False)
                     self._append_assistant(final_text, final_tool_calls)
                     if not final_tool_calls:
@@ -875,7 +892,7 @@ class TeachingAgent:
                     return final_text or text or "（已达到最大工具轮数，未得到文本响应）"
                 self._append_assistant(final_text, final_tool_calls)
                 return final_text or text
-            _, run_failure = self._append_tool_results(tool_calls, on_tool=on_tool_cb, on_todo=on_todo)
+            _, run_failure = self._append_tool_results(tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
 
             # ── Reflect 自检（v3）：execute 阶段每步后内部复盘 ──
             if self.reflect_enabled and self.phase == "execute":
@@ -1025,7 +1042,8 @@ class TeachingAgent:
                 self.chat(
                     user_message,
                     on_stream=lambda t: events.put(("text", t)),
-                    on_tool=lambda t: events.put(("tool", t)),
+                    on_tool=lambda tcid, name, args: events.put(("tool", {"id": tcid, "name": name, "args": args})),
+                    on_tool_start=lambda tcid, name, args: events.put(("tool_start", {"id": tcid, "name": name, "args": args})),
                     on_todo=lambda t: events.put(("todo", t)),
                     cancel_event=cancel_event,
                 )
