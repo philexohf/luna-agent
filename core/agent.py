@@ -57,6 +57,7 @@ class TeachingAgent:
         style: str = "luna",
         tools_enabled: bool = True,
         rag_enabled: bool = True,
+        fresh: bool = False,
     ):
         self.project_root = project_root or find_project_root()
         self.agent_root = agent_root()
@@ -184,6 +185,12 @@ class TeachingAgent:
         self.state_machine = TaskStateMachine(
             self._phase_to_state()
         )
+        # 会话自动保存/恢复（v2.5）：每轮对话落盘滚动会话，重启后恢复上下文
+        session_cfg = cfg.get("session")
+        session_cfg = session_cfg.to_dict() if hasattr(session_cfg, "to_dict") else {}
+        self.autosave_enabled = bool(session_cfg.get("autosave", True))
+        if self.autosave_enabled and not fresh:
+            self._autorestore()
 
     @property
     def state(self) -> str:
@@ -793,6 +800,60 @@ class TeachingAgent:
     def reset(self) -> None:
         self.messages = []
         self.state_machine.reset()
+        # 手动重置后清除自动保存，避免下次启动把已放弃的对话又恢复回来
+        if self.autosave_enabled:
+            try:
+                self._session_mgr.clear_autosave(self.style)
+            except OSError:
+                pass
+        self.logger.info("会话已重置（自动保存已清除）")
+
+    # -----------------------------------------------------------------
+    # 会话自动保存/恢复（v2.5）
+    # -----------------------------------------------------------------
+
+    def _autorestore(self) -> None:
+        """服务重启后自动恢复最近的自动保存会话（messages + phase + style）。"""
+        data = self._session_mgr.load_autosave(self.style)
+        if not data:
+            return
+        messages = data.get("messages", [])
+        if not messages:
+            return
+        self.messages = messages
+        phase = data.get("phase", "plan")
+        if phase in ("plan", "execute"):
+            self.phase = phase
+        saved_style = data.get("style", "")
+        if saved_style in self.valid_styles and saved_style != self.style:
+            # 切换记忆命名空间与 persona（不重置历史——set_style 会重置，这里直接对齐命名空间）
+            self.style = saved_style
+            self.memory.set_namespace(saved_style)
+        self.system_prompt = self._build_system_prompt()
+        self.state_machine = TaskStateMachine(self._phase_to_state())
+        self.logger.info(
+            "已自动恢复会话（%s，%d 条消息，阶段 %s）",
+            data.get("title", "未命名"), len(messages), self.phase,
+        )
+
+    def _autosave(self) -> None:
+        """当前对话写入滚动自动保存文件（每轮 chat 结束调用）。"""
+        if not self.autosave_enabled or not self.messages:
+            return
+        title = ""
+        for m in self.messages:
+            if m.get("role") == "user":
+                title = str(m.get("content", ""))[:100]
+                break
+        try:
+            self._session_mgr.save_autosave(
+                messages=self.messages,
+                style=self.style,
+                phase=self.phase,
+                title=title,
+            )
+        except OSError:
+            self.logger.debug("自动保存失败（IO 错误），跳过")
 
     def chat(
         self,
@@ -827,10 +888,14 @@ class TeachingAgent:
         if self.state_machine.can_transit(target):
             self.state_machine.transit(target, reason="收到用户任务")
         debug_rounds = 0
-        result = self._chat_loop(
-            on_text, debug_rounds=debug_rounds, turn_start=0,
-            on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event,
-        )
+        try:
+            result = self._chat_loop(
+                on_text, debug_rounds=debug_rounds, turn_start=0,
+                on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event,
+            )
+        finally:
+            # 无论正常结束还是取消/异常，都落盘当前进度——重启后能接着聊
+            self._autosave()
         # 本轮结束回到 IDLE（历史保留，供可观测面板查看流转）
         if self.state_machine.can_transit(AgentState.IDLE):
             self.state_machine.transit(AgentState.IDLE, reason="本轮任务结束")

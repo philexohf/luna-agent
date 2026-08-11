@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .path_scope import validate_command_paths
 from .safety import SafetyPolicy, run_command
 
 MAX_READ_LINES = 2000
@@ -269,10 +270,13 @@ class Tool:
 
 
 def _resolve_path(root: str, rel: str) -> str:
-    """把工具传入的路径解析为绝对路径，防止越出项目根目录。"""
-    joined = os.path.abspath(os.path.join(root, rel))
-    root_abs = os.path.abspath(root)
-    if not joined.startswith(root_abs):
+    """把工具传入的路径解析为绝对路径，防止越出项目根目录。
+
+    基于 realpath 规范化比较（展开 symlink / `..`），防止字符串前缀绕行。
+    """
+    joined = os.path.realpath(os.path.join(root, rel))
+    root_abs = os.path.realpath(root)
+    if not joined.startswith(root_abs + os.sep) and joined != root_abs:
         raise ValueError(f"路径越出项目根目录: {rel}")
     return joined
 
@@ -332,8 +336,9 @@ def make_tools(
     def grep(args: dict[str, Any]) -> str:
         pattern = args["pattern"]
         sub = args.get("path", ".")
-        search_root = os.path.abspath(os.path.join(root, sub))
-        if not search_root.startswith(root):
+        search_root = os.path.realpath(os.path.join(root, sub))
+        root_abs = os.path.realpath(root)
+        if not (search_root.startswith(root_abs + os.sep) or search_root == root_abs):
             return f"路径越出项目根目录: {sub}"
         results: list[str] = []
         try:
@@ -379,6 +384,9 @@ def make_tools(
     def run(args: dict[str, Any]) -> str:
         cmd = args["command"]
         timeout = int(args.get("timeout", 10))
+        scope = validate_command_paths(cmd, (root,))
+        if not scope.allowed:
+            return f"命令引用的路径越出工作区，已拦截: {scope.candidate}（解析为 {scope.resolved}）"
         verdict = policy.classify_command(cmd)
         if verdict == "deny":
             return f"该命令包含被禁止的片段，不可审批放行: {cmd}"

@@ -122,6 +122,7 @@ def init_agent(args: argparse.Namespace) -> None:
         phase=args.phase or "plan",
         style=None,
         api_key=None,
+        fresh=args.fresh,
     )
 
 
@@ -130,6 +131,7 @@ def _build_agent(
     phase: str,
     style: str | None,
     api_key: str | None,
+    fresh: bool = False,
 ) -> TeachingAgent:
     """构建/重建 TeachingAgent。project_root/style/api_key 可覆盖旧值。
 
@@ -574,6 +576,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", default=None)
     parser.add_argument("--phase", default=None, choices=["plan", "execute"])
     parser.add_argument("--project-root", default=None)
+    parser.add_argument("--fresh", action="store_true", help="不恢复上次自动保存的会话（全新开始）")
     return parser.parse_args()
 
 

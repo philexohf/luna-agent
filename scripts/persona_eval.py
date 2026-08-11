@@ -134,6 +134,7 @@ def _build_agent() -> TeachingAgent:
         style="luna",
         tools_enabled=True,
         rag_enabled=False,
+        fresh=True,
     )
 
 

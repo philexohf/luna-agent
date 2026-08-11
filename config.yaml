@@ -162,6 +162,9 @@ logging:
   dir: logs
   file: luna_agent.log
   level: INFO
+# -------- 会话自动保存/恢复（v2.5）--------
+session:
+  autosave: true        # 每轮对话自动保存滚动会话；重启后自动恢复最近的
 # -------- 学习增强（v2）--------
 quiz:
   enabled: true

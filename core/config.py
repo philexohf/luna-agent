@@ -99,6 +99,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "file": "luna_agent.log",
         "level": "INFO",
     },
+    "session": {
+        "autosave": True,  # 每轮对话结束自动保存滚动会话；启动时自动恢复最近的
+    },
 }
 
 

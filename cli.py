@@ -39,6 +39,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--confirm", action="store_true", help="run/edit 工具执行前弹确认")
     parser.add_argument("--phase", default=None, choices=["plan", "execute"], help="初始阶段（默认 plan）")
     parser.add_argument("--project-root", default=None, help="项目根目录（默认向上查找 CONTEXT.md）")
+    parser.add_argument("--fresh", action="store_true", help="不恢复上次自动保存的会话（全新开始）")
     return parser.parse_args()
 
 
@@ -76,6 +77,7 @@ def build_agent(args: argparse.Namespace) -> TeachingAgent:
         config_path=config_path,
         interactive_confirm=args.confirm,
         phase=args.phase or "plan",
+        fresh=getattr(args, "fresh", False),
     )
 
 

@@ -41,3 +41,5 @@ Thumbs.db
 *.egg-info/
 dist/
 build/
+# 会话运行时数据（自动保存/手动保存）
+sessions/

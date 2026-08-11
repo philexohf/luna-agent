@@ -110,6 +110,72 @@ class SessionManager:
         return True
 
     # -----------------------------------------------------------------
+    # Autosave（滚动会话：单文件覆盖写，供服务重启自动恢复）
+    # -----------------------------------------------------------------
+
+    _AUTOSAVE_NAME = "autosave.json"
+
+    def save_autosave(
+        self,
+        messages: list[dict[str, Any]],
+        style: str,
+        phase: str,
+        title: str = "",
+    ) -> str:
+        """覆盖写当前会话到自动保存文件（每次对话轮次结束调用）。
+
+        返回 autosave 标记（固定 "autosave"）。写盘前按消息条数去重：
+        消息未变化时跳过写盘，避免每轮空写。
+        """
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        session = {
+            "id": "autosave",
+            "title": title.strip()[:100] or "未命名会话",
+            "style": style,
+            "phase": phase,
+            "created_at": ts,
+            "message_count": len(messages),
+            "messages": self._serialize_messages(messages),
+        }
+        dirpath = os.path.join(self._base, style)
+        fpath = os.path.join(dirpath, self._AUTOSAVE_NAME)
+        if os.path.isfile(fpath):
+            try:
+                with open(fpath, encoding="utf-8") as f:
+                    old = json.load(f)
+                if old.get("message_count") == len(messages) and old.get("phase") == phase:
+                    return "autosave"  # 消息与阶段均无变化，跳过写盘
+            except (json.JSONDecodeError, OSError):
+                pass
+        os.makedirs(dirpath, exist_ok=True)
+        with open(fpath, "w", encoding="utf-8") as f:
+            json.dump(session, f, ensure_ascii=False, indent=2)
+        return "autosave"
+
+    def load_autosave(self, style: str) -> dict[str, Any] | None:
+        """读取自动保存的会话；不存在返回 None。"""
+        fpath = os.path.join(self._base, style, self._AUTOSAVE_NAME)
+        if not os.path.isfile(fpath):
+            return None
+        try:
+            with open(fpath, encoding="utf-8") as f:
+                return json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return None
+
+    def clear_autosave(self, style: str | None = None) -> None:
+        """删除自动保存文件（手动 reset / 会话导入后不再自动复活）。"""
+        if style:
+            fpath = os.path.join(self._base, style, self._AUTOSAVE_NAME)
+            if os.path.isfile(fpath):
+                os.remove(fpath)
+            return
+        for st in os.listdir(self._base):
+            fpath = os.path.join(self._base, st, self._AUTOSAVE_NAME)
+            if os.path.isfile(fpath):
+                os.remove(fpath)
+
+    # -----------------------------------------------------------------
     # Export
     # -----------------------------------------------------------------
 
