@@ -157,6 +157,18 @@
   #confirmAllow:hover { filter:brightness(1.12); }
   #confirmDeny { background:transparent; color:#e74c3c; border-color:#e74c3c; }
   #confirmDeny:hover { background:rgba(231,76,60,.12); }
+  #todoPanel { background:#10131b; border-bottom:1px solid var(--border); padding:8px 20px; font-size:13px; display:none; }
+  #todoPanel .todo-header { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:11px; font-weight:700; letter-spacing:.5px; margin-bottom:6px; }
+  #todoPanel .todo-item { display:flex; align-items:center; gap:8px; padding:3px 0; color:var(--text); }
+  #todoPanel .todo-item .ic { font-size:13px; flex:none; width:18px; text-align:center; }
+  #todoPanel .todo-item.pending { color:#8b93a7; }
+  #todoPanel .todo-item.pending .ic { color:#5b6a85; }
+  #todoPanel .todo-item.doing { color:#ffb454; }
+  #todoPanel .todo-item.doing .ic { color:#ffb454; }
+  #todoPanel .todo-item.done { color:#6b7390; text-decoration:line-through; }
+  #todoPanel .todo-item.done .ic { color:#2ecc71; }
+  #todoPanel .todo-item.skipped { color:#5b6a85; text-decoration:line-through; }
+  #todoPanel .todo-item.skipped .ic { color:#5b6a85; }
 </style>
 </head>
 <body>
@@ -189,6 +201,7 @@
   </span>
 </header>
 <div id="statePanel" hidden></div>
+<div id="todoPanel"></div>
 <div id="chat"></div>
 <div id="inputbar">
   <input id="input" placeholder="问我任何代码项目、学科知识的任何问题，带你深入理解和学习；改代码请先切换到【执行】" autocomplete="off">
@@ -214,6 +227,7 @@
   const phaseBadge = document.getElementById("phaseBadge");
   const stateBtn = document.getElementById("stateBtn");
   const statePanel = document.getElementById("statePanel");
+  const todoPanel = document.getElementById("todoPanel");
   const toolPanel = document.getElementById("toolPanel");
   const toolToggle = document.getElementById("toolToggle");
   const ragToggle = document.getElementById("ragToggle");
@@ -368,6 +382,22 @@
   applyStateClass("idle");
   setInterval(pollState, 2000);
   pollState();
+
+  function renderTodo(items) {
+    if (!items || items.length === 0) {
+      todoPanel.style.display = "none";
+      todoPanel.innerHTML = "";
+      return;
+    }
+    const icons = { pending: "○", doing: "◉", done: "✓", skipped: "✗" };
+    const html = ['<div class="todo-header">📋 任务清单</div>'];
+    for (const it of items) {
+      html.push(`<div class="todo-item ${it.status}"><span class="ic">${icons[it.status] || "○"}</span>${escHtml(it.content)}</div>`);
+    }
+    todoPanel.innerHTML = html.join("");
+    todoPanel.style.display = "block";
+  }
+
   toolToggle.onclick = async () => {
     const next = !toolToggle.classList.contains("on");
     const r = await fetch("/api/tools", {
@@ -721,6 +751,8 @@
               addToolLog("⚠️ " + data.message);
             } else if (data.id !== undefined && data.detail !== undefined) {
               showConfirm(data.id, data.detail);
+            } else if (data.items !== undefined) {
+              renderTodo(data.items);
             }
           }
         }

@@ -421,6 +421,8 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                 yield sse_pack("tool", {"info": payload})
             elif kind == "confirm":
                 yield sse_pack("confirm", payload)
+            elif kind == "todo":
+                yield sse_pack("todo", {"items": payload})
             elif kind == "error":
                 yield sse_pack("error", {"message": payload})
             elif kind == "done":

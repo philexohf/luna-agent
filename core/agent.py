@@ -35,7 +35,7 @@ from .rag import KnowledgeBase
 from .safety import SafetyPolicy
 from .snapshot import SnapshotManager
 from .state import AgentState, TaskStateMachine
-from .tools import Tool, make_tools
+from .tools import TodoList, Tool, make_tools
 
 # 规划阶段只暴露只读工具（Tool.readonly）；写工具（run/edit/write/memory_save）仅执行阶段可用
 
@@ -71,6 +71,7 @@ class TeachingAgent:
             else bool(cfg.get("permissions").get("interactive_confirm", False))
         )
         self._confirm_callback = confirm_callback or self._default_confirm
+        self.todo_list = TodoList()
 
         # 快照 / 记忆 / RAG / 日志 —— 运行时数据固定落在智能体包根，随包移动
         snap_cfg = cfg.get("snapshot").to_dict() if hasattr(cfg, "get") else {}
@@ -147,6 +148,7 @@ class TeachingAgent:
             rag_kb=self.rag,
             protected_root=self.agent_root,
             approve_commands=self.approve_commands,
+            todo_list=self.todo_list,
         )
         self.tool_map: dict[str, Tool] = {t.name: t for t in self._all_tools}
         # 运行时开关：工具调用默认开启（CLI/库默认），RAG 默认由构造参数决定（web 传入 False 则关闭）
@@ -533,6 +535,7 @@ class TeachingAgent:
         self,
         tool_calls: dict[int, dict[str, Any]],
         on_tool: Callable[[str], None] | None = None,
+        on_todo: Callable[[list[dict]], None] | None = None,
     ) -> tuple[list[tuple[str, str]], str | None]:
         """执行工具并把结果追加进消息历史。
 
@@ -555,6 +558,8 @@ class TeachingAgent:
                 on_tool(f"{tc['name']} {json.dumps(arguments, ensure_ascii=False)}")
             self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
             results.append((tc["name"], result[:300]))
+            if tc["name"] == "todo_write" and on_todo:
+                on_todo(self.todo_list.items)
             if tc["name"] == "run" and self._is_run_failure(result):
                 run_failure = run_failure or result
         return results, run_failure
@@ -677,6 +682,7 @@ class TeachingAgent:
         user_message: str,
         on_stream: Callable[[str], None] | None = None,
         on_tool: Callable[[str], None] | None = None,
+        on_todo: Callable[[list[dict]], None] | None = None,
     ) -> str:
         """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。
 
@@ -700,7 +706,7 @@ class TeachingAgent:
         if self.state_machine.can_transit(target):
             self.state_machine.transit(target, reason="收到用户任务")
         debug_rounds = 0
-        result = self._chat_loop(on_text, debug_rounds=debug_rounds, turn_start=0, on_tool=on_tool_cb)
+        result = self._chat_loop(on_text, debug_rounds=debug_rounds, turn_start=0, on_tool=on_tool_cb, on_todo=on_todo)
         # 本轮结束回到 IDLE（历史保留，供可观测面板查看流转）
         if self.state_machine.can_transit(AgentState.IDLE):
             self.state_machine.transit(AgentState.IDLE, reason="本轮任务结束")
@@ -713,6 +719,7 @@ class TeachingAgent:
         debug_rounds: int,
         turn_start: int,
         on_tool: Callable[[str], None] | None = None,
+        on_todo: Callable[[list[dict]], None] | None = None,
     ) -> str:
         """工具调用循环：多轮 LLM ↔ 工具执行，最多 max_turns 轮。返回最终文本。"""
         on_tool_cb = on_tool or (lambda _: None)
@@ -730,7 +737,7 @@ class TeachingAgent:
                 return text
             # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
             if turn_idx >= self.max_turns - 2:
-                self._append_tool_results(tool_calls, on_tool=on_tool_cb)
+                self._append_tool_results(tool_calls, on_tool=on_tool_cb, on_todo=on_todo)
                 self.messages.append(
                     {
                         "role": "system",
@@ -747,7 +754,7 @@ class TeachingAgent:
                 self._append_assistant(final_text, final_tool_calls)
                 # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
                 if final_tool_calls:
-                    self._append_tool_results(final_tool_calls, on_tool=on_tool_cb)
+                    self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo)
                     final_tool_calls, final_text = self._stream_turn(on_text, allow_tools=False)
                     self._append_assistant(final_text, final_tool_calls)
                     if not final_tool_calls:
@@ -756,7 +763,7 @@ class TeachingAgent:
                     return final_text or text or "（已达到最大工具轮数，未得到文本响应）"
                 self._append_assistant(final_text, final_tool_calls)
                 return final_text or text
-            _, run_failure = self._append_tool_results(tool_calls, on_tool=on_tool_cb)
+            _, run_failure = self._append_tool_results(tool_calls, on_tool=on_tool_cb, on_todo=on_todo)
 
             # ── Reflect 自检（v3）：execute 阶段每步后内部复盘 ──
             if self.reflect_enabled and self.phase == "execute":
@@ -862,7 +869,7 @@ class TeachingAgent:
         return msg
 
     def stream(self, user_message: str, cancel_event=None, timeout: float | None = None):
-        """生成器版流式响应，供 Web SSE 使用。产出 ('text'|'tool'|'error', payload)。
+        """生成器版流式响应，供 Web SSE 使用。产出 ('text'|'tool'|'todo'|'error', payload)。
 
         在独立线程中跑 chat()（其回调把事件塞入队列），本生成器按顺序产出。
         cancel_event: threading.Event，置位后停止取事件并终止后台线程（页面刷新时用）。
@@ -879,6 +886,7 @@ class TeachingAgent:
                     user_message,
                     on_stream=lambda t: events.put(("text", t)),
                     on_tool=lambda t: events.put(("tool", t)),
+                    on_todo=lambda t: events.put(("todo", t)),
                 )
             except Exception as e:  # noqa: BLE001
                 events.put(("error", str(e)))

@@ -194,6 +194,27 @@ def math_problem(args: dict[str, Any]) -> str:
     return f"未知题型: {kind}（可选 linear/quadratic/fraction/percent/arithmetic）"
 
 
+class TodoList:
+    """Agent 维护的结构化任务清单，通过 todo_write 工具更新。"""
+
+    def __init__(self):
+        self.items: list[dict] = []
+
+    def update(self, todos: list[dict]) -> list[dict]:
+        """规范化并替换当前清单。status 仅接受 pending / doing / done / skipped。"""
+        normalized: list[dict] = []
+        for entry in (todos or []):
+            s = entry.get("status", "pending")
+            if s not in ("pending", "doing", "done", "skipped"):
+                s = "pending"
+            normalized.append({
+                "content": str(entry.get("content", "")),
+                "status": s,
+            })
+        self.items = normalized
+        return self.items
+
+
 @dataclass
 class Tool:
     name: str
@@ -267,6 +288,7 @@ def make_tools(
     rag_kb=None,
     protected_root: str | None = None,
     approve_commands: bool = False,
+    todo_list: TodoList | None = None,
 ) -> list[Tool]:
     root = os.path.abspath(project_root)
     policy = policy or SafetyPolicy()
@@ -630,6 +652,20 @@ def make_tools(
             parts.append(f"【{h.section}】(相关度 {h.score:.3f})\n{text}")
         return "\n\n".join(parts)
 
+    def todo_write(args: dict[str, Any]) -> str:
+        """更新结构化任务清单。每项包含 content（描述）和 status（pending/doing/done/skipped）。
+
+        适用场景：problem decomposition / learning path / quiz progress / code change checklist。
+        每次调用完整替换清单（合并旧清单请在调用前自行整理）。
+        """
+        todos = args.get("todos", [])
+        if not isinstance(todos, list):
+            return "参数错误: todos 应为数组"
+        if todo_list is None:
+            return "任务清单未启用"
+        items = todo_list.update(todos)
+        return json.dumps(items, ensure_ascii=False)
+
     tools = [
         Tool(
             name="read",
@@ -715,6 +751,28 @@ def make_tools(
                 "overwrite": {"type": "boolean", "description": "true 时覆盖同话题旧内容", "optional": True},
             },
             handler=memory_save,
+        ),
+        Tool(
+            name="todo_write",
+            description="更新结构化任务清单（覆盖式）。每项 content 描述、status 状态。"
+            "适用：拆解问题后列出分步计划、学习路径里程碑、测验进度、代码修改清单。"
+            "完成后标记 status=done，跳过标记 status=skipped。每次调用完整替换；"
+            "如需保留旧项，请在调用前整理合并。",
+            parameters={
+                "todos": {
+                    "type": "array",
+                    "description": "任务项列表，每项为 {content: 任务描述, status: pending|doing|done|skipped}",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": {"type": "string", "description": "任务描述"},
+                            "status": {"type": "string", "description": "状态: pending(待办)/doing(进行中)/done(完成)/skipped(跳过)"},
+                        },
+                    },
+                },
+            },
+            handler=todo_write,
+            readonly=True,
         ),
         Tool(
             name="quiz_start",
