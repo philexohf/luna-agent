@@ -64,7 +64,7 @@ def extract_path_candidates(payload: str) -> tuple[str, ...]:
 def _is_flag(token: str) -> bool:
     """Windows `/x` 或 POSIX `-x` 形式的单段 flag（`/s` `/i` 等）。
 
-    不排除盘符（`C:\`）与多段绝对路径（`/etc/passwd`、`docs/openworker`）。
+    不排除盘符（C:\\）与多段绝对路径（/etc/passwd、docs/openworker）。
     """
     if token.startswith("-"):
         return not ("-" in token[1:] or "\\" in token[1:] or "/" in token[1:])
@@ -160,17 +160,20 @@ def _validate_windows_path(raw: str, roots: tuple[str, ...]) -> PathScopeDecisio
     from ntpath import relpath
 
     candidate = os.path.expandvars(os.path.expanduser(raw))
+    # 与普通分支一致：realpath 展开 symlink/junction 后再比较（junction 普通用户可建）
+    resolved_candidate = os.path.realpath(candidate)
     for root in roots:
         root_text = str(root)
         if not _is_windows_absolute(root_text):
             continue
+        resolved_root = os.path.realpath(root_text)
         try:
-            rel = relpath(candidate, root_text)
+            rel = relpath(resolved_candidate, resolved_root)
         except ValueError:
             continue  # 不同盘符，无可比性
         if rel == "." or not rel.startswith(".."):
-            return PathScopeDecision(True, "Windows 路径位于工作区作用域内", candidate, candidate)
-    return PathScopeDecision(False, "Windows 绝对路径越出工作区作用域", candidate, candidate)
+            return PathScopeDecision(True, "Windows 路径位于工作区作用域内", candidate, resolved_candidate)
+    return PathScopeDecision(False, "Windows 绝对路径越出工作区作用域", candidate, resolved_candidate)
 
 
 def _is_windows_absolute(value: str) -> bool:

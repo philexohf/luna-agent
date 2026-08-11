@@ -816,6 +816,9 @@ class TeachingAgent:
         """服务重启后自动恢复最近的自动保存会话（messages + phase + style）。"""
         data = self._session_mgr.load_autosave(self.style)
         if not data:
+            # 当前 style 无 autosave：跨 style 找最近的非空会话（上次可能是别的导师）
+            data = self._latest_autosave()
+        if not data:
             return
         messages = data.get("messages", [])
         if not messages:
@@ -829,12 +832,29 @@ class TeachingAgent:
             # 切换记忆命名空间与 persona（不重置历史——set_style 会重置，这里直接对齐命名空间）
             self.style = saved_style
             self.memory.set_namespace(saved_style)
+            # 同步 tracer / profile 到新 style 的记忆目录（与 set_style 对齐）
+            mem_base = os.path.join(self.agent_root, "memory", saved_style)
+            self.tracer = TraceWriter(mem_base)
+            self.profile = LearnerProfile(mem_base)
         self.system_prompt = self._build_system_prompt()
         self.state_machine = TaskStateMachine(self._phase_to_state())
         self.logger.info(
-            "已自动恢复会话（%s，%d 条消息，阶段 %s）",
-            data.get("title", "未命名"), len(messages), self.phase,
+            "已自动恢复会话（%s，%d 条消息，阶段 %s，导师 %s）",
+            data.get("title", "未命名"), len(messages), self.phase, self.style,
         )
+
+    def _latest_autosave(self) -> dict[str, Any] | None:
+        """跨 style 找消息数最多的 autosave（服务重启后导师可能是别的）。"""
+        best: dict[str, Any] | None = None
+        best_count = 0
+        for st in self.valid_styles:
+            data = self._session_mgr.load_autosave(st)
+            if not data:
+                continue
+            count = len(data.get("messages", []))
+            if count > best_count:
+                best, best_count = data, count
+        return best
 
     def _autosave(self) -> None:
         """当前对话写入滚动自动保存文件（每轮 chat 结束调用）。"""

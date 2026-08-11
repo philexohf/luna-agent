@@ -1,4 +1,4 @@
-"""路径作用域验证单元测试 — core/path_scope.py 与 core/tools.py 集成。"""
+﻿"""路径作用域验证单元测试 — core/path_scope.py 与 core/tools.py 集成。"""
 
 import os
 import sys
@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.path_scope import (  # noqa: E402
+from luna_agent.core.path_scope import (  # noqa: E402
     PathScopeDecision,
     extract_path_candidates,
     validate_command_paths,
@@ -112,6 +112,29 @@ class TestValidatePathScope:
         d = validate_path_scope("D:\\Other\\x.txt", (root,))
         assert not d.allowed
 
+    def test_windows_junction_escape_denied(self, tmp_path):
+        """工作区内 junction 指向外部：绝对路径引用时必须被 realpath 拦下。"""
+        root = tmp_path / "workspace"
+        root.mkdir()
+        outside = tmp_path / "secret"
+        outside.mkdir()
+        (outside / "x.txt").write_text("secret", encoding="utf-8")
+        link = root / "link"
+        try:
+            # junction 普通用户即可创建；symlink 需管理员/开发者模式
+            import subprocess
+
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                capture_output=True, check=True,
+            )
+        except Exception:  # noqa: BLE001
+            pytest.skip("无法创建 junction")
+        # 旧实现：纯文本 relpath 放行；修复后应拦截
+        d = validate_path_scope(str(link / "x.txt"), (str(root),))
+        assert not d.allowed
+        assert d.resolved and str(d.resolved).startswith(str(outside))
+
 
 class TestValidateCommandPaths:
     def test_whitelist_command_ok(self, tmp_path):
@@ -138,7 +161,7 @@ class TestToolsIntegration:
     """core/tools.py 的 _resolve_path 与 run 工具路径拦截。"""
 
     def test_resolve_path_traversal_rejected(self, tmp_path):
-        from core.tools import _resolve_path
+        from luna_agent.core.tools import _resolve_path
 
         root = str(tmp_path / "workspace")
         os.makedirs(root, exist_ok=True)
@@ -146,7 +169,7 @@ class TestToolsIntegration:
             _resolve_path(root, "../outside.txt")
 
     def test_resolve_path_symlink_escape_rejected(self, tmp_path):
-        from core.tools import _resolve_path
+        from luna_agent.core.tools import _resolve_path
 
         root = tmp_path / "workspace"
         root.mkdir()
@@ -161,7 +184,7 @@ class TestToolsIntegration:
             _resolve_path(str(root), "link.txt")
 
     def test_run_rejects_outside_path(self, tmp_path):
-        from core.tools import make_tools
+        from luna_agent.core.tools import make_tools
 
         root = tmp_path / "workspace"
         root.mkdir()
@@ -170,7 +193,7 @@ class TestToolsIntegration:
         assert "路径越出工作区" in out
 
     def test_run_allows_inside_path(self, tmp_path):
-        from core.tools import make_tools
+        from luna_agent.core.tools import make_tools
 
         root = tmp_path / "workspace"
         root.mkdir()
