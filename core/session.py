@@ -26,8 +26,9 @@ from typing import Any
 class SessionManager:
     """教学对话会话的保存/加载/导出管理器。"""
 
-    def __init__(self, agent_root: str):
+    def __init__(self, agent_root: str, max_per_style: int = 20):
         self._base = os.path.join(agent_root, "sessions")
+        self._max_per_style = max_per_style
         os.makedirs(self._base, exist_ok=True)
 
     # -----------------------------------------------------------------
@@ -43,7 +44,7 @@ class SessionManager:
     ) -> str:
         """保存当前对话为会话文件，返回 session_id。"""
         sid = uuid.uuid4().hex[:12]
-        ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}"
         session = {
             "id": sid,
             "title": title.strip()[:100] or "未命名会话",
@@ -58,7 +59,25 @@ class SessionManager:
         fpath = os.path.join(dirpath, f"{sid}.json")
         with open(fpath, "w", encoding="utf-8") as f:
             json.dump(session, f, ensure_ascii=False, indent=2)
+        # 防膨胀：每 style 会话数超上限时清理最旧的（保留最新）
+        self._trim_style(style)
         return sid
+
+    def _trim_style(self, style: str, max_keep: int | None = None) -> int:
+        """删除该 style 下最旧的会话文件（不含 autosave），返回删除数。"""
+        limit = max_keep if max_keep is not None else self._max_per_style
+        if limit <= 0:
+            return 0
+        sessions = self.list_sessions(style)
+        if len(sessions) <= limit:
+            return 0
+        removed = 0
+        for s in sorted(sessions, key=lambda x: x.get("created_at", "")):
+            if len(sessions) - removed <= limit:
+                break
+            if self.delete(s.get("id", "")):
+                removed += 1
+        return removed
 
     def load(self, session_id: str) -> dict[str, Any] | None:
         """加载会话（含 messages 和 meta），不存在返回 None。"""
@@ -80,6 +99,8 @@ class SessionManager:
             for fname in os.listdir(d):
                 if not fname.endswith(".json"):
                     continue
+                if fname == self._AUTOSAVE_NAME:
+                    continue  # 滚动自动保存不列入手动会话
                 fpath = os.path.join(d, fname)
                 try:
                     with open(fpath, encoding="utf-8") as f:
@@ -98,7 +119,9 @@ class SessionManager:
         return result
 
     def delete(self, session_id: str) -> bool:
-        """删除会话文件。返回是否成功。"""
+        """删除会话文件。返回是否成功（autosave 不可经此删除）。"""
+        if session_id == "autosave":
+            return False
         fpath = self._find(session_id)
         if not fpath:
             return False

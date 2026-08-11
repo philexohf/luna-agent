@@ -418,6 +418,11 @@ def make_tools(
                 if not approved:
                     return "用户拒绝了命令审批"
                 if approve_token_ttl > 0 and family:
+                    # 写 token 前清理过期条目，防 cache 无限增长
+                    if len(_approval_cache) >= 32:
+                        expired = [k for k, exp in _approval_cache.items() if exp <= now]
+                        for k in expired:
+                            del _approval_cache[k]
                     _approval_cache[family] = now + approve_token_ttl
             else:
                 return f"安全拒绝: 命令不在白名单中（审批未开启或不可用）: {cmd}"

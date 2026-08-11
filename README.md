@@ -54,7 +54,7 @@ snapshot:     # 快照开关 / 目录 / 最大保留数
 memory:       # 记忆开关 / 目录 / 命中数（三层记忆体系）
 rag:          # RAG 开关 / 教程目录 / embedding 模型 / top_k / 分块参数
 context:      # 上下文压缩（enabled / keep_recent）
-session:      # 会话自动保存/恢复（autosave 开关）
+session:      # 会话自动保存/恢复（autosave 开关 / 每导师会话数上限）
 logging:      # 日志开关 / 目录 / 级别
 ```
 
@@ -200,7 +200,7 @@ tools: [read, grep, list]     # 可选：工具白名单；缺省=不限制（�
 ## 测试与验收映射（v2.6）
 
 ```bash
-python -m pytest tests/ -q                  # 全量单元测试（68 用例）
+python -m pytest tests/ -q                  # 全量单元测试（117 用例）
 python scripts/persona_eval.py --check-only # Persona Manifest 静态体检
 python scripts/math_bench.py --fast         # 数学工具基准
 ```

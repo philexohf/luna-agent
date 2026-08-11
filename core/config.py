@@ -102,6 +102,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "session": {
         "autosave": True,  # 每轮对话结束自动保存滚动会话；启动时自动恢复最近的
+        "max_per_style": 20,  # 每导师手动会话数上限，超出清理最旧的（防膨胀）
     },
 }
 

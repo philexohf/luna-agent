@@ -170,6 +170,8 @@ class SimpleRetriever:
     def retrieve(self, query: str, top_k: int = 5) -> list[tuple[int, float]]:
         """返回 [(chunk_idx, bm25_score)]，按分数降序。"""
         query_terms = _tokenize(query)
+        if not query_terms:
+            return []  # 无词项无匹配，避免返回全 0 分文档
         scores = []
         for i, tokenized in enumerate(self._tokenized):
             score = 0.0

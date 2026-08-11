@@ -71,6 +71,27 @@ class TestSessionManagerAutosave:
         mgr.clear_autosave()
         assert mgr.load_autosave("luna") is None
 
+    def test_max_per_style_trims_oldest(self, tmp_path):
+        m = SessionManager(str(tmp_path), max_per_style=3)
+        ids = [m.save([{"role": "user", "content": f"消息{i}"}], "luna", "plan", f"会话{i}") for i in range(5)]
+        remaining = m.list_sessions("luna")
+        assert len(remaining) == 3
+        assert all(s["id"] in ids for s in remaining)
+
+    def test_max_per_style_zero_disables_trim(self, tmp_path):
+        m = SessionManager(str(tmp_path), max_per_style=0)
+        for i in range(5):
+            m.save([{"role": "user", "content": f"消息{i}"}], "luna", "plan", "")
+        assert len(m.list_sessions("luna")) == 5
+
+    def test_trim_keeps_autosave(self, tmp_path):
+        m = SessionManager(str(tmp_path), max_per_style=2)
+        m.save_autosave([{"role": "user", "content": "自动"}], "luna", "plan", "")
+        for i in range(4):
+            m.save([{"role": "user", "content": f"消息{i}"}], "luna", "plan", "")
+        assert m.load_autosave("luna") is not None  # autosave 不受 trim 影响
+        assert len(m.list_sessions("luna")) == 2
+
 
 class TestAgentAutosave:
     """agent 级：_autosave 落盘 + _autorestore 恢复 + reset 清空。"""

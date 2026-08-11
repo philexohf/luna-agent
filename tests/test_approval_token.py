@@ -89,6 +89,18 @@ class TestApprovalToken:
         assert "安全拒绝" in out
         assert confirm.call_count == 0
 
+    def test_cache_cleanup_preserves_valid_tokens(self, root):
+        """cache 超 32 条后写新 token 触发清理：有效 token 不被误删。"""
+        run, confirm = _make(root, ttl=60)
+        # 批准 40 个不同家族（ttl 未过期）
+        for i in range(40):
+            run.handler({"command": f"tool{i} --flag", "timeout": 5})
+        assert confirm.call_count == 40
+        # 再批准第 41 个（触发清理逻辑），此前 40 个家族的 token 应全部仍有效
+        run.handler({"command": "tool40 --flag", "timeout": 5})
+        run.handler({"command": "tool0 --flag", "timeout": 5})
+        assert confirm.call_count == 41  # tool0 未再询问 → 有效 token 保留
+
 
 class TestApprovalFamily:
     def test_family_keys(self):

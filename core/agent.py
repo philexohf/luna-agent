@@ -92,7 +92,12 @@ class TeachingAgent:
         self._compressor = ContextCompressor(self.llm) if self.compression_enabled else None
 
         # 会话持久化（v2.4）：保存/恢复完整教学对话
-        self._session_mgr = SessionManager(self.agent_root)
+        session_cfg = cfg.get("session")
+        session_cfg = session_cfg.to_dict() if hasattr(session_cfg, "to_dict") else {}
+        self._session_mgr = SessionManager(
+            self.agent_root,
+            max_per_style=int(session_cfg.get("max_per_style", 20)),
+        )
 
         # 快照 / 记忆 / RAG / 日志 —— 运行时数据固定落在智能体包根，随包移动
         snap_cfg = cfg.get("snapshot").to_dict() if hasattr(cfg, "get") else {}
@@ -187,8 +192,6 @@ class TeachingAgent:
             self._phase_to_state()
         )
         # 会话自动保存/恢复（v2.5）：每轮对话落盘滚动会话，重启后恢复上下文
-        session_cfg = cfg.get("session")
-        session_cfg = session_cfg.to_dict() if hasattr(session_cfg, "to_dict") else {}
         self.autosave_enabled = bool(session_cfg.get("autosave", True))
         if self.autosave_enabled and not fresh:
             self._autorestore()
