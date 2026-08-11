@@ -1,0 +1,197 @@
+"""命令分类验证测试 — core/safety.py 三态分类（allow/deny/ask）。"""
+
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from luna_agent.core.safety import SafetyPolicy  # noqa: E402
+
+
+@pytest.fixture()
+def policy():
+    return SafetyPolicy()
+
+
+class TestGitFamily:
+    """git 命令族：只读子命令 allow，写/未知子命令 ask。"""
+
+    def test_readonly_subcommands_allow(self, policy):
+        for cmd in (
+            "git status",
+            "git log --oneline -10",
+            "git diff HEAD",
+            "git show abc123",
+            "git branch",
+            "git branch -a",
+            "git remote -v",
+            "git tag",
+            "git ls-files",
+            "git rev-parse HEAD",
+            "git -C docs log",
+            "git -c core.quotepath=false status",
+        ):
+            assert policy.classify_command(cmd) == "allow", cmd
+
+    def test_write_subcommands_ask(self, policy):
+        for cmd in (
+            "git commit -m \"init\"",
+            "git push origin main",
+            "git pull",
+            "git reset --hard HEAD~1",
+            "git checkout main",
+            "git checkout -- file.py",
+            "git merge feature",
+            "git rebase main",
+            "git add .",
+            "git rm old.py",
+            "git mv a.py b.py",
+            "git fetch origin",
+            "git clone https://x/y.git",
+            "git init",
+            "git apply patch.diff",
+            "git format-patch -1",
+            "git switch dev",
+            "git restore file.py",
+        ):
+            assert policy.classify_command(cmd) == "ask", cmd
+
+    def test_branch_write_flags_ask(self, policy):
+        for cmd in (
+            "git branch -d old",
+            "git branch -D old",
+            "git branch -m new",
+            "git branch --delete old",
+        ):
+            assert policy.classify_command(cmd) == "ask", cmd
+
+    def test_tag_write_flags_ask(self, policy):
+        for cmd in (
+            "git tag -a v1.0 -m release",
+            "git tag -d v0.9",
+            "git tag --delete v0.9",
+        ):
+            assert policy.classify_command(cmd) == "ask", cmd
+
+    def test_stash_write_flags_ask(self, policy):
+        for cmd in ("git stash push", "git stash pop", "git stash drop"):
+            assert policy.classify_command(cmd) == "ask", cmd
+
+
+class TestDangerousPatterns:
+    """token 级危险模式：deny 不可审批。"""
+
+    def test_deny_fragments(self, policy):
+        for cmd in (
+            "rm -rf data",
+            "rm -rf /",
+            "del /s /q C:\\temp",
+            "format C:",
+            "shutdown /s",
+            "taskkill /f /im python.exe",
+        ):
+            assert policy.classify_command(cmd) == "deny", cmd
+
+    def test_operators_deny(self, policy):
+        for cmd in (
+            "dir > out.txt",
+            "dir >> out.txt",
+            "git log | findstr init",
+            "python a.py && python b.py",
+            "python a.py || echo fail",
+            "python a.py & python b.py",
+        ):
+            assert policy.classify_command(cmd) == "deny", cmd
+
+    def test_false_positive_fixed(self, policy):
+        """误伤修复：`format` 词元不拦 `git format-patch`；`a>b` 不再被 `>` 误伤。"""
+        assert policy.classify_command("git format-patch -1") == "ask"
+        assert policy.classify_command('echo "a>b"') == "ask"
+        assert policy.classify_command('python -c "x.format()"') == "allow"
+
+    def test_substring_in_quote_not_denied(self, policy):
+        assert policy.classify_command('git log --oneline --grep="shutdown"') == "allow"
+
+
+class TestWhitelist:
+    """白名单：只读前缀与精确命令 allow。"""
+
+    def test_readonly_prefixes_allow(self, policy):
+        for cmd in (
+            "pytest --collect-only tests",
+            "python --version",
+            "pip show pytest",
+            "where python",
+            "dir",
+            "dir docs",
+        ):
+            assert policy.classify_command(cmd) == "allow", cmd
+
+    def test_allowed_exact_allow(self, policy):
+        for cmd in (
+            "pwd",
+            "cls",
+            "type core\\safety.py",
+            "findstr /s /i \"def make_tools\" core\\tools.py",
+            'python -c "print(1+1)"',
+            "python -v",
+        ):
+            assert policy.classify_command(cmd) == "allow", cmd
+
+
+class TestAskFallback:
+    """其余命令（含写类命令）→ ask 可审批。"""
+
+    def test_write_commands_ask(self, policy):
+        for cmd in (
+            "del 1.csv",
+            "del old.txt",
+            "move a.txt b.txt",
+            "copy a.txt b.txt",
+            "mkdir newdir",
+            "echo hello",
+            "powershell -Command \"Get-Process\"",
+            "cmd /c dir",
+            "curl -o x.zip https://example.com/x",
+            "python train.py",
+        ):
+            assert policy.classify_command(cmd) == "ask", cmd
+
+    def test_empty_deny(self, policy):
+        assert policy.classify_command("") == "deny"
+        assert policy.classify_command("   ") == "deny"
+
+
+class TestCheckCommandCompat:
+    """check_command 兼容旧语义：allow→None，ask/deny→拒绝原因。"""
+
+    def test_allow_returns_none(self, policy):
+        assert policy.check_command("git status") is None
+        assert policy.check_command("dir") is None
+
+    def test_deny_returns_fragment(self, policy):
+        reason = policy.check_command("rm -rf data")
+        assert reason is not None
+        assert "禁止" in reason
+
+    def test_ask_returns_reason(self, policy):
+        reason = policy.check_command("python train.py")
+        assert reason is not None
+        assert "审批" in reason or "白名单" in reason
+
+
+class TestConfigInjection:
+    """从 YAML 配置注入的策略仍按 token 语义工作。"""
+
+    def test_from_config_like(self):
+        policy = SafetyPolicy(
+            readonly_prefixes=("git log", "dir"),
+            allowed_exact={"python -c"},
+            deny_fragments=("rm -rf", ">"),
+        )
+        assert policy.classify_command("git log") == "allow"
+        assert policy.classify_command("rm -rf x") == "deny"
+        assert policy.classify_command("dir > out") == "deny"
+        assert policy.classify_command("python train.py") == "ask"

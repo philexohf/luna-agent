@@ -284,7 +284,7 @@
   <div class="confirm-card">
     <div class="t"><span class="ic">⚠️</span>命令审批</div>
     <div class="cmd" id="confirmCmd"></div>
-    <div class="hint">该命令不在只读白名单内，需你确认后执行（危险片段自动拦截，不可审批）。120 秒未决策默认拒绝。</div>
+    <div class="hint">该命令不在只读白名单内，需你确认后执行（危险片段自动拦截，不可审批）。<b>批准后 60 秒内同类命令（如 del、git commit）不再询问</b>。120 秒未决策默认拒绝。</div>
     <div class="btns">
       <button id="confirmDeny">拒绝</button>
       <button id="confirmAllow">允许执行</button>

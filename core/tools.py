@@ -15,11 +15,12 @@ agent 主循环将其作为 tool 消息注入上下文。参数校验复用 JSON
 import json
 import os
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from .path_scope import validate_command_paths
-from .safety import SafetyPolicy, run_command
+from .safety import SafetyPolicy, _cmd_tokens, run_command
 
 MAX_READ_LINES = 2000
 MAX_GREP_MATCHES = 40
@@ -281,6 +282,19 @@ def _resolve_path(root: str, rel: str) -> str:
     return joined
 
 
+def _approval_family(cmd: str) -> str:
+    """审批令牌的命令族：首词（git 精确到子命令，如 `git commit`）。
+
+    `del 1.csv` / `del old.txt` → del；`git commit -m x` / `git commit -m y` → git commit。
+    """
+    tokens = [t.lower() for t in _cmd_tokens(cmd)]
+    if not tokens:
+        return ""
+    if tokens[0] == "git" and len(tokens) > 1:
+        return f"git {tokens[1]}"
+    return tokens[0]
+
+
 def make_tools(
     project_root: str,
     interactive_confirm: bool = False,
@@ -295,9 +309,12 @@ def make_tools(
     approve_commands: bool = False,
     todo_list: TodoList | None = None,
     ask_callback: Callable[[str, list[str], bool, bool], dict] | None = None,
+    approve_token_ttl: float = 0,
 ) -> list[Tool]:
     root = os.path.abspath(project_root)
     policy = policy or SafetyPolicy()
+    # 审批令牌缓存：命令族 → 到期时刻（monotonic）。批准一次，ttl 内同类命令免确认。
+    _approval_cache: dict[str, float] = {}
 
     def _guard_rel(path: str) -> str | None:
         """返回相对「受保护根」的路径段用于清单匹配；不在受保护根内返回 None（不拦截）。
@@ -392,10 +409,16 @@ def make_tools(
             return f"该命令包含被禁止的片段，不可审批放行: {cmd}"
         approved = False
         if verdict == "ask":
-            if approve_commands and confirm is not None:
+            family = _approval_family(cmd)
+            now = time.monotonic()
+            if approve_token_ttl > 0 and _approval_cache.get(family, 0.0) > now:
+                approved = True  # 同类命令审批令牌未过期，直接放行
+            elif approve_commands and confirm is not None:
                 approved = confirm("run", args)
                 if not approved:
                     return "用户拒绝了命令审批"
+                if approve_token_ttl > 0 and family:
+                    _approval_cache[family] = now + approve_token_ttl
             else:
                 return f"安全拒绝: 命令不在白名单中（审批未开启或不可用）: {cmd}"
         result = run_command(cmd, cwd=root, timeout=timeout, policy=policy, approved=approved)
@@ -879,8 +902,9 @@ def make_tools(
         ),
         Tool(
             name="run",
-            description="执行只读命令（安全受限）：git log/status/diff、python -c 等。"
-            "用于查看训练日志、git 历史。禁止写操作命令。",
+            description="执行命令。只读命令（git log/status/diff、python -c 等）直接执行；"
+            "其余命令（如 del、move 等写操作）在执行阶段会弹出审批窗口，用户批准后才真正执行，"
+            "危险片段（rm -rf、管道、重定向等）会被系统直接拦截。",
             parameters={
                 "command": {"type": "string", "description": "要执行的命令"},
                 "timeout": {"type": "integer", "description": "超时秒数（默认 10）", "optional": True},

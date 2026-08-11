@@ -1,7 +1,13 @@
-"""命令执行安全层 — 白名单 + 超时 + 工作目录锁定。
+"""命令执行安全层 — 命令族分类 + token 级危险模式 + 工作目录锁定。
 
 run 工具只允许白名单内的只读命令，避免智能体误写项目文件或执行危险操作。
 设计取舍：宁可拒绝一次合理请求，也不放行一条危险命令。
+
+v2.6 重构（命令分类验证，吸收 claw-code bash_validation 思路）：
+- 字符串黑名单 → token 级危险模式（shlex 分词后连续子序列匹配）：
+  误伤消除——`format` 不再拦 `git format-patch`；`echo "a>b"` 不再被 `>` 误伤。
+- git 命令族：只读子命令表 allow / 写子命令 ask（execute 阶段可审批）。
+- 写类命令表（del/move/copy/powershell 等）一律 ask。
 """
 
 import shlex
@@ -35,7 +41,7 @@ ALLOWED_EXACT = {
     "findstr",
 }
 
-# 明确禁止的危险命令片段。
+# 明确禁止的危险命令片段（兼容配置项：每个片段分词后做连续 token 匹配）。
 DENY_FRAGMENTS = (
     "rm -rf",
     "del /s",
@@ -49,6 +55,29 @@ DENY_FRAGMENTS = (
     "||",
     "&",
 )
+
+# git 只读子命令：直接 allow。
+GIT_READONLY_SUBCOMMANDS = {
+    "status", "log", "diff", "show", "branch", "remote", "tag",
+    "ls-files", "ls-tree", "rev-parse", "describe", "check-ignore",
+    "help", "config", "shortlog", "blame", "annotate", "name-rev",
+    "stash",  # git stash list/show 只读；写操作（stash push/drop）见特判
+}
+
+# git 写类子命令（不在只读表内即视为写类 → ask 可审批）。
+# 特判：branch/tag/stash 按后续 flag 区分读写（-d/-D/-a/-m/push 等是写）。
+
+# 写类命令表：判 ask（execute 阶段可审批）。危险命令已被 DENY_FRAGMENTS 拦截。
+WRITE_COMMANDS = {
+    "del", "erase", "rmdir", "rd", "mkdir", "md", "move", "ren", "rename",
+    "copy", "xcopy", "robocopy", "replace", "attrib", "icacls", "takeown",
+    "echo", "set", "setx", "reg", "regedit", "mshta", "certutil",
+    "curl", "wget", "powershell", "pwsh", "cmd", "start",
+}
+
+_GIT_BRANCH_WRITE_FLAGS = ("-d", "-D", "-m", "-M", "--delete", "--move")
+_GIT_TAG_WRITE_FLAGS = ("-a", "-d", "-f", "-m", "--delete", "--annotate")
+_GIT_STASH_WRITE_FLAGS = ("push", "pop", "apply", "drop", "clear", "stash")
 
 
 @dataclass
@@ -65,8 +94,60 @@ def _cmd_tokens(cmd: str) -> list[str]:
         return cmd.split()
 
 
+def _frag_to_pattern(frag: str) -> tuple[str, ...]:
+    """配置片段 → token 模式（小写）。操作符（>、&& 等）也是单 token 模式。"""
+    try:
+        toks = shlex.split(frag, posix=False)
+    except ValueError:
+        toks = frag.split()
+    return tuple(t.lower() for t in toks)
+
+
+def _is_token_subsequence(tokens: list[str], pattern: tuple[str, ...]) -> bool:
+    """pattern 是否为 tokens 的连续子序列（token 级精确匹配，非子串）。"""
+    n = len(pattern)
+    if n == 0:
+        return False
+    for i in range(len(tokens) - n + 1):
+        if tuple(tokens[i:i + n]) == pattern:
+            return True
+    return False
+
+
+def _git_subcommand(tokens: list[str]) -> str | None:
+    """提取 git 子命令：跳过 `-c key=val` 与单个 flag。"""
+    i = 1
+    while i < len(tokens):
+        t = tokens[i]
+        if t in ("-c", "-C"):
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        return t
+    return None
+
+
+def _git_classify(tokens: list[str]) -> str:
+    """git 命令族判定：只读子命令 allow / 写与未知 ask（可审批）。"""
+    sub = _git_subcommand(tokens)
+    if sub is None:
+        return "allow"  # 裸 git / 仅 flag：无副作用
+    rest = " ".join(tokens[2:])
+    if sub == "branch" and any(f in rest for f in _GIT_BRANCH_WRITE_FLAGS):
+        return "ask"
+    if sub == "tag" and any(f in rest for f in _GIT_TAG_WRITE_FLAGS):
+        return "ask"
+    if sub == "stash" and any(w in rest.split() for w in _GIT_STASH_WRITE_FLAGS):
+        return "ask"
+    if sub in GIT_READONLY_SUBCOMMANDS:
+        return "allow"
+    return "ask"  # commit/push/reset/checkout/... 或未知子命令
+
+
 class SafetyPolicy:
-    """命令安全策略 — 白名单/黑名单可从 YAML 配置注入。"""
+    """命令安全策略 — 命令族分类 + token 级危险模式，白名单/黑名单可配置。"""
 
     def __init__(
         self,
@@ -101,26 +182,43 @@ class SafetyPolicy:
         return self._ask_reason(cmd)
 
     def classify_command(self, cmd: str) -> str:
-        """三态判定：allow（白名单内）/ deny（危险片段，不可审批）/ ask（其余，可审批）。"""
+        """三态判定：allow（只读命令）/ deny（危险模式，不可审批）/ ask（其余，可审批）。
+
+        判定顺序：
+          1. token 级危险模式（含操作符 token `>`/`&&` 等）→ deny
+          2. git 命令族 → 只读子命令 allow / 写与未知 ask
+          3. 只读前缀白名单 → allow
+          4. 精确白名单 → allow
+          5. 其余（含写类命令）→ ask
+        """
         if not cmd.strip():
             return "deny"
-        lowered = cmd.strip().lower()
+        lowered = [t.lower() for t in _cmd_tokens(cmd.strip())]
+        if not lowered:
+            return "deny"
+        # 1. token 级危险模式（deny_fragments 分词后连续子序列匹配）
         for frag in self.deny_fragments:
-            if frag in lowered:
+            if _is_token_subsequence(lowered, _frag_to_pattern(frag)):
                 return "deny"
-        if any(lowered.startswith(p) for p in self.readonly_prefixes):
+        # 2. git 命令族
+        if lowered[0] == "git":
+            return _git_classify(lowered)
+        # 3. 只读前缀白名单
+        joined = " ".join(lowered)
+        if any(joined.startswith(p) for p in self.readonly_prefixes):
             return "allow"
-        tokens = _cmd_tokens(lowered)
-        first = tokens[0] if tokens else ""
-        joined2 = " ".join(tokens[:2]) if len(tokens) >= 2 else ""
+        # 4. 精确白名单
+        first = lowered[0]
+        joined2 = " ".join(lowered[:2]) if len(lowered) >= 2 else ""
         if first in self.allowed_exact or joined2 in self.allowed_exact:
             return "allow"
+        # 5. 其余（含写类命令）→ ask 可审批
         return "ask"
 
     def _deny_frag(self, cmd: str) -> str:
-        lowered = cmd.strip().lower()
+        lowered = [t.lower() for t in _cmd_tokens(cmd)]
         for frag in self.deny_fragments:
-            if frag in lowered:
+            if _is_token_subsequence(lowered, _frag_to_pattern(frag)):
                 return frag
         return "?"
 
