@@ -161,6 +161,7 @@ def _build_agent(
         style=style or "luna",
         tools_enabled=True,
         rag_enabled=False,
+        fresh=fresh,
         confirm_callback=_web_confirm,
         ask_callback=_web_ask,
     )

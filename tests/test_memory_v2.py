@@ -83,7 +83,9 @@ class TestLearnerProfile:
 
     def test_needs_update_no_file(self, base):
         p = LearnerProfile(base)
-        assert p.needs_update(0) is True  # 无画像文件 → 需要生成
+        # 无画像文件也要求事件数达标：避免切换导师后每轮都触发 LLM 综合
+        assert p.needs_update(0) is False
+        assert p.needs_update(20) is True
 
     def test_needs_update_threshold(self, base):
         p = LearnerProfile(base)

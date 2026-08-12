@@ -31,9 +31,10 @@ class FakeChat:
 class FakeOpenAI:
     instances = []
 
-    def __init__(self, api_key=None, base_url=None, chunks=()):
+    def __init__(self, api_key=None, base_url=None, chunks=(), timeout=None):
         self.api_key = api_key
         self.base_url = base_url
+        self.timeout = timeout
         self.chat = FakeChat(chunks)
         FakeOpenAI.instances.append(self)
 

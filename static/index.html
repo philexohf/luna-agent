@@ -797,7 +797,7 @@
       row.appendChild(b);
       chat.insertBefore(row, anchor);
     });
-    highlightBlocks();
+    if (!streaming) highlightBlocks();
   }
 
   function _sanitizeHtml(html) {
@@ -994,6 +994,15 @@
     const decoder = new TextDecoder();
     let buffer = "";
     let mdBuf = "";
+    let renderTimer = null;
+    const scheduleRender = () => {
+      if (renderTimer) return;
+      renderTimer = setTimeout(() => {
+        renderTimer = null;
+        renderBubbles(anchor, mdBuf, true);
+        chat.scrollTop = chat.scrollHeight;
+      }, 120);
+    };
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -1007,8 +1016,7 @@
             const data = JSON.parse(line.slice(6));
             if (data.content !== undefined) {
               mdBuf += data.content;
-              renderBubbles(anchor, mdBuf, true);
-              chat.scrollTop = chat.scrollHeight;
+              scheduleRender();
             } else if (data._ev === "tool_start" && data.id) {
               addToolPending(data.id, data.name, data.args || "{}");
             } else if (data._ev === "tool" && data.id) {
@@ -1027,6 +1035,7 @@
           }
         }
       }
+      if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
       renderBubbles(anchor, mdBuf, false);
     } catch (e) {
       if (e && e.name === "AbortError") {

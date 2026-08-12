@@ -659,11 +659,14 @@ class TeachingAgent:
 
     # ---------- 主循环 ----------
 
-    def _trim_history(self) -> None:
+    def _trim_history(self, on_text: Callable[[str], None] | None = None, allow_llm: bool = True) -> None:
         """对话历史管理：LLM 压缩 + 硬截断兜底。
 
         正常流：超出 max_history_chars 时，调压缩器生成早期对话的结构化摘要，
         保留最近 N 轮不压缩。压缩失败时自动降级为简单截断。
+        on_text 提供时在压缩开始前推送可见提示（LLM 往返秒级，避免用户误以为卡死）。
+        allow_llm=False 时跳过压缩直接硬截断（服务启动恢复场景：不能为
+        一次历史整理阻塞启动，且此时无流可推提示）。
         """
         if self.max_history_chars <= 0:
             return
@@ -674,7 +677,9 @@ class TeachingAgent:
             return
 
         # 阶段 1：LLM 压缩
-        if self._compressor is not None:
+        if allow_llm and self._compressor is not None:
+            if on_text is not None:
+                on_text("\n\n（上下文较长，正在整理历史记录…）\n\n")
             try:
                 self.messages = self._compressor.compress(
                     self.messages,
@@ -779,13 +784,34 @@ class TeachingAgent:
         return purged
 
     def _maybe_synthesize_profile(self) -> None:
-        """检查是否需要更新 L3 学习者画像，如需则触发 LLM 综合。"""
+        """检查是否需要更新 L3 学习者画像，如需则后台线程触发 LLM 综合。
+
+        后台化原因：综合是一次完整 LLM 调用（秒级），同步执行会拖住轮尾的
+        done 事件，前端长时间 busy——改为发线程后立即返回，不阻塞对话。
+        锁保证同一时刻只有一次综合在跑（并发多轮时只跑第一个）。
+        """
         event_count = self.tracer.event_count()
         if not self.profile.needs_update(event_count, threshold=20):
             return
         recent = self.tracer.recent_events(n=30)
         if not recent:
             return
+        lock = getattr(self, "_profile_synth_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._profile_synth_lock = lock
+        if not lock.acquire(blocking=False):
+            return  # 已有一次综合在跑，跳过本轮
+
+        def _run() -> None:
+            try:
+                self._synthesize_profile(recent, event_count)
+            finally:
+                lock.release()
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _synthesize_profile(self, recent: list[dict], event_count: int) -> None:
         summary_lines = []
         for e in recent:
             surface_icon = {"chat": "💬", "code": "🔧", "quiz": "📝", "memory": "🧠"}.get(e.get("surface", ""), "")
@@ -878,9 +904,9 @@ class TeachingAgent:
             ),
         })
         # 上下文健康：恢复的历史消息先做一致性修复（孤儿 tool 等），
-        # 超长时再走压缩/截断兜底。
+        # 超长时走硬截断（启动期不做 LLM 压缩，避免阻塞服务启动）。
         self._repair_messages()
-        self._trim_history()
+        self._trim_history(allow_llm=False)
         self.logger.info(
             "已自动恢复会话（%s，%d 条消息，阶段 %s，导师 %s）",
             data.get("title", "未命名"), len(messages), self.phase, self.style,
@@ -945,7 +971,7 @@ class TeachingAgent:
             summary=user_message[:200],
             detail={"length": len(user_message)},
         ))
-        self._trim_history()
+        self._trim_history(on_text)
         # 进入工作状态：plan 阶段 → PLANNING，execute 阶段 → EXECUTING
         target = self._phase_to_state()
         if self.state_machine.can_transit(target):

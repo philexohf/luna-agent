@@ -156,9 +156,13 @@ class LearnerProfile:
         )
 
     def needs_update(self, event_count: int, threshold: int = 20) -> bool:
-        """判断是否需要触发 LLM 重新综合：自上次更新后新增 >= threshold 条事件。"""
+        """判断是否需要触发 LLM 重新综合：自上次更新后新增 >= threshold 条事件，或跨天未更新。
+
+        无画像文件时同样要求事件数达标——切换导师后新命名空间事件很少，
+        立即综合没有信息量且每轮拖慢轮尾。
+        """
         if not os.path.isfile(self.path):
-            return True
+            return event_count >= threshold
         try:
             mtime = os.path.getmtime(self.path)
         except OSError:

@@ -90,6 +90,7 @@ class LLMConfig:
     api_key_env: str | None = None
     temperature: float = 0.4
     max_tokens: int = 2048
+    timeout: float = 120.0
     extra: dict[str, Any] = field(default_factory=dict)
 
     def resolve_route(self) -> Route:
@@ -138,7 +139,11 @@ class LLMClient:
                     f"{self.config.resolve_route().api_key_env}，"
                     "或通过 --provider/--api-key 指定。"
                 )
-            self._client = OpenAI(api_key=api_key, base_url=self.config.effective_base_url())
+            self._client = OpenAI(
+                api_key=api_key,
+                base_url=self.config.effective_base_url(),
+                timeout=self.config.timeout,
+            )
         return self._client
 
     def set_api_key(self, api_key: str) -> None:
