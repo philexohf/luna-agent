@@ -39,8 +39,13 @@ class MemoryStore:
         self._set_base()
 
     def _set_base(self) -> None:
-        """按当前 namespace 计算存储目录；空 namespace 保持原路径（兼容旧数据）。"""
-        self.base = os.path.join(self.root, self.memory_dir, self.namespace) if self.namespace else os.path.join(self.root, self.memory_dir)
+        """按当前 namespace 计算存储目录；空 namespace 保持原路径（兼容旧数据）。
+
+        学习者相关记忆落在 memory/<namespace>/learner/ 下（gitignore），
+        导师人格档案（*-profile.md / *-story.md）在 memory/<namespace>/ 级，随仓库提交。
+        """
+        parent = os.path.join(self.root, self.memory_dir, self.namespace) if self.namespace else os.path.join(self.root, self.memory_dir)
+        self.base = os.path.join(parent, "learner")
         os.makedirs(self.base, exist_ok=True)
         self._content_cache = {}  # 目录切换后清空缓存
 

@@ -24,6 +24,7 @@ mentors:
     - readiness
     - math-tutor
     - verify
+    - quiz
     - gleamlm
     - snapshot
     - decompose
@@ -49,6 +50,7 @@ mentors:
     - readiness
     - math-tutor
     - verify
+    - quiz
     - diagnose
     - deep-probe
     - escalate
@@ -60,6 +62,7 @@ mentors:
     - readiness
     - math-tutor
     - verify
+    - quiz
     - plan
     - target
     - moderate
@@ -71,6 +74,7 @@ mentors:
     - readiness
     - math-tutor
     - verify
+    - quiz
     - fun
     - translate
     - rebuild

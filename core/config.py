@@ -35,7 +35,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "luna": {
             "role": "理性架构导师",
             "style": "luna",
-            "skills": ["readiness", "math-tutor", "gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
         },
         "artemis": {
             "role": "实干执行导师",
@@ -45,17 +45,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "ishtar": {
             "role": "攻坚鞭策导师",
             "style": "ishtar",
-            "skills": ["readiness", "math-tutor", "diagnose", "deep-probe", "escalate", "correct"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "diagnose", "deep-probe", "escalate", "correct"],
         },
         "aurora": {
             "role": "远景规划导师",
             "style": "aurora",
-            "skills": ["readiness", "math-tutor", "plan", "target", "moderate", "review"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "plan", "target", "moderate", "review"],
         },
         "ostara": {
             "role": "轻松启蒙导师",
             "style": "ostara",
-            "skills": ["readiness", "math-tutor", "fun", "translate", "rebuild", "simplify"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "fun", "translate", "rebuild", "simplify"],
         },
     },
     "permissions": {

@@ -972,10 +972,9 @@ def make_tools(
         ),
         Tool(
             name="ask_user",
-            description="向学生提问（带选项），等待交互式作答。"
-            "用于教学过程中需要学生选择的场景：选择题、判断对错、确认理解。"
-            "学生点击选项后结果回传给 agent，据此判定对错、给解析。"
-            "选择题必须用本工具呈现选项，不要让学生打字输入选项字母。",
+            description="【必用】向学生出选择题/判断题时调用此工具，呈现可点击的选项卡片。"
+            "严禁以纯文本形式输出 A/B/C/D 选项让学生手动输入——必须用本工具。"
+            "学生点击选项后结果回传给 agent，据此判定对错、给解析。",
             parameters={
                 "question": {"type": "string", "description": "问题文本，如「Transformer 的 Q、K、V 代表什么？」"},
                 "options": {

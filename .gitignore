@@ -1,10 +1,8 @@
 # Secrets
 api_key.json
 
-# Runtime memory (chat traces / session state / learner profile)
-memory/*/traces/
-memory/*/quiz-session.json
-memory/*/learner-profile.md
+# Runtime memory — learner data only (mentor persona profiles/stories are committed)
+memory/*/learner/
 
 # Python
 __pycache__/
