@@ -319,6 +319,7 @@
   const ragToggle = document.getElementById("ragToggle");
   const styleSel = document.getElementById("styleSel");
   let busy = false;
+  let _abortCtrl = null;
   let phase = "plan";
 
   const personaAvatars = {};
@@ -948,12 +949,28 @@
   document.getElementById("askSkip").onclick = () => hideAsk(true);
 
   async function sendMessage() {
+    if (busy) {
+      // 停止按钮：中止 SSE 流，服务端检测到断开后取消 agent 运行
+      if (_abortCtrl) {
+        _abortCtrl.abort();
+        _abortCtrl = null;
+      }
+      if (_confirmId) {
+        decideConfirm(false); // 回传拒绝，立即解锁服务端阻塞的审批等待
+      } else {
+        hideConfirm();
+      }
+      hideAsk(true);
+      addSystemBubble("⏹ 已停止当前任务");
+      return;
+    }
     const text = input.value.trim();
-    if (!text || busy) return;
+    if (!text) return;
     input.value = "";
     setBusy(true);
     addMsg(text, "user");
     const anchor = addMsg("", "bot");
+    _abortCtrl = new AbortController();
 
     let resp;
     try {
@@ -961,9 +978,13 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: text }),
+        signal: _abortCtrl.signal,
       });
     } catch (e) {
-      addSystemBubble("⚠️ 请求失败: " + e.message);
+      if (e.name !== "AbortError") {
+        addSystemBubble("⚠️ 请求失败: " + e.message);
+      }
+      _abortCtrl = null;
       setBusy(false);
       input.focus();
       return;
@@ -1008,8 +1029,13 @@
       }
       renderBubbles(anchor, mdBuf, false);
     } catch (e) {
-      renderBubbles(anchor, mdBuf + "\n\n⚠️ 读取中断: " + (e && e.message ? e.message : String(e)), false);
+      if (e && e.name === "AbortError") {
+        renderBubbles(anchor, mdBuf + "\n\n⏹ 已停止", false);
+      } else {
+        renderBubbles(anchor, mdBuf + "\n\n⚠️ 读取中断: " + (e && e.message ? e.message : String(e)), false);
+      }
     }
+    _abortCtrl = null;
     setBusy(false);
     input.focus();
   }
