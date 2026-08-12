@@ -104,6 +104,30 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "autosave": True,  # 每轮对话结束自动保存滚动会话；启动时自动恢复最近的
         "max_per_style": 20,  # 每导师手动会话数上限，超出清理最旧的（防膨胀）
     },
+    "context": {
+        "compression": {
+            "enabled": True,  # 对话过长时 LLM 生成摘要替代简单截断
+            "keep_recent": 6,  # 保留最近 N 条消息不压缩
+        },
+    },
+    "reflect": {
+        "enabled": True,  # execute 阶段工具调用后自检，动态调整教学策略
+        "frequency": "milestone",  # always | milestone（仅状态变更工具后触发）| never
+    },
+    "quiz": {
+        "enabled": True,  # 结构化测验系统（quiz_start / quiz_answer / quiz_review）
+    },
+    "learning_path": {
+        "enabled": True,  # 知识驱动学习路径（learning_path 工具）
+    },
+    "traces": {
+        "enabled": True,  # L1 事件追踪
+        "keep_days": 7,  # 追踪保留天数，超过自动清理
+    },
+    "profile": {
+        "enabled": True,  # L3 学习者画像自动合成
+        "threshold": 20,  # 累计 N 条事件后触发
+    },
 }
 
 

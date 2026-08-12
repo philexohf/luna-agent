@@ -34,8 +34,9 @@ class TraceEvent:
 class TraceWriter:
     """L1 事件追踪器：追加式 jsonl，按 surface + 日期分文件。数据落在 base_dir/learner/ 下。"""
 
-    def __init__(self, base_dir: str):
+    def __init__(self, base_dir: str, user_id: str = "default"):
         self.base = os.path.join(base_dir, "learner")
+        self.user_id = user_id
         os.makedirs(self.base, exist_ok=True)
 
     def append(self, event: TraceEvent) -> str:
@@ -123,8 +124,9 @@ class TraceWriter:
 class LearnerProfile:
     """L3 学习者画像管理：读写 learner-profile.md，注入 system prompt。数据落在 base_dir/learner/ 下。"""
 
-    def __init__(self, base_dir: str):
+    def __init__(self, base_dir: str, user_id: str = "default"):
         self.base = os.path.join(base_dir, "learner")
+        self.user_id = user_id
         self.path = os.path.join(self.base, "learner-profile.md")
         os.makedirs(self.base, exist_ok=True)
 

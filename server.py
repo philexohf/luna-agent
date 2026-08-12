@@ -36,8 +36,9 @@ _pending_confirms: dict[str, dict] = {}
 # 交互式提问：ask_user 工具调用时 worker 线程发 SSE ask 事件并阻塞，
 # 前端弹卡后 POST /api/answer 解锁。单用户场景，全局一份。
 _pending_asks: dict[str, dict] = {}
-_active_stream_queue: asyncio.Queue | None = None
-_active_loop: asyncio.AbstractEventLoop | None = None
+# 流队列绑定到 worker 线程（threading.local）：并发多个 /api/chat 请求时，
+# 各 worker 线程的 confirm/ask 回调只推入自己请求的流，互不覆盖。
+_stream_tls = threading.local()
 _approve_timeout = 120.0
 
 class ChatRequest(BaseModel):
@@ -384,9 +385,9 @@ def _web_confirm(name: str, args: dict) -> bool:
     req_id = uuid.uuid4().hex[:12]
     detail = args.get("command") or args.get("path") or json.dumps(args, ensure_ascii=False)
     event = threading.Event()
-    q = _active_stream_queue
-    loop = _active_loop
-    # 队列绑定到本次请求：并发请求覆盖全局时，事件仍推入本请求的流
+    q = getattr(_stream_tls, "queue", None)
+    loop = getattr(_stream_tls, "loop", None)
+    # 队列绑定到本次请求的 worker 线程：并发请求互不覆盖，事件只推入本请求的流
     _pending_confirms[req_id] = {"event": event, "allow": False, "q": q, "loop": loop}
     if q is not None and loop is not None:
         loop.call_soon_threadsafe(
@@ -407,9 +408,9 @@ def _web_ask(question: str, options: list[str], multi: bool, allow_skip: bool) -
 
     req_id = uuid.uuid4().hex[:12]
     event = threading.Event()
-    q = _active_stream_queue
-    loop = _active_loop
-    # 队列绑定到本次请求：并发请求覆盖全局时，事件仍推入本请求的流
+    q = getattr(_stream_tls, "queue", None)
+    loop = getattr(_stream_tls, "loop", None)
+    # 队列绑定到本次请求的 worker 线程：并发请求互不覆盖，事件只推入本请求的流
     _pending_asks[req_id] = {"event": event, "answer": None, "skipped": False, "q": q, "loop": loop}
     if q is not None and loop is not None:
         loop.call_soon_threadsafe(
@@ -465,13 +466,14 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     cancel = threading.Event()
     loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue()
-    global _active_stream_queue, _active_loop
-    _active_stream_queue = q
-    _active_loop = loop
 
     # 同步生成器迭代放独立线程，事件经 asyncio.Queue 桥接；
     # 否则 agent.stream 内部忙循环会锁死事件循环（如 RAG 首次加载模型期间无事件产出）。
     def worker() -> None:
+        # 队列绑定到本请求的 worker 线程（threading.local 线程隔离）：
+        # confirm/ask 回调在同一线程执行时能取到，并发请求互不覆盖
+        _stream_tls.queue = q
+        _stream_tls.loop = loop
         try:
             for kind, payload in agent.stream(req.message, cancel_event=cancel):
                 loop.call_soon_threadsafe(q.put_nowait, (kind, payload))

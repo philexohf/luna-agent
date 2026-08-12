@@ -25,6 +25,7 @@ from typing import Any, Callable
 
 from .config import load_config
 from .context import agent_root, build_system_prompt, find_project_root
+from .events import Event, EventBus, EventType
 from .llm import LLMClient
 from .logging_setup import setup_logger
 from .memory import MemoryStore
@@ -57,12 +58,19 @@ class TeachingAgent:
         tools_enabled: bool = True,
         rag_enabled: bool = True,
         fresh: bool = False,
+        user_id: str = "default",
     ):
         self.project_root = project_root or find_project_root()
         self.agent_root = agent_root()
         self.config = load_config(config_path)
         self._config_path = config_path
         self.llm = llm or LLMClient()
+
+        self.user_id = user_id
+        self.events = EventBus()
+
+        self._tool_hooks_pre: list[Callable[[str, dict[str, Any]], str | None]] = []
+        self._tool_hooks_post: list[Callable[[str, dict[str, Any], str], None]] = []
 
         cfg = self.config
         self.max_turns = int(cfg.get("agent").get("max_turns", 6))
@@ -88,6 +96,7 @@ class TeachingAgent:
         self._session_mgr = SessionManager(
             self.agent_root,
             max_per_style=int(session_cfg.get("max_per_style", 20)),
+            user_id=self.user_id,
         )
 
         # 快照 / 记忆 / RAG / 日志 —— 运行时数据固定落在智能体包根，随包移动
@@ -112,10 +121,11 @@ class TeachingAgent:
             memory_dir=mem_cfg.get("dir", "memory"),
             max_hits=int(mem_cfg.get("max_hits", 3)),
             namespace=self.style,
+            user_id=self.user_id,
         )
         mem_base = os.path.join(self.agent_root, "memory", self.style)
-        self.tracer = TraceWriter(mem_base)
-        self.profile = LearnerProfile(mem_base)
+        self.tracer = TraceWriter(mem_base, user_id=self.user_id)
+        self.profile = LearnerProfile(mem_base, user_id=self.user_id)
         self.logger = setup_logger(
             self.agent_root,
             log_dir=log_cfg.get("dir", "logs"),
@@ -282,6 +292,7 @@ class TeachingAgent:
             summary=f"阶段切换 → {phase}",
             detail={"from": self.phase, "to": phase},
         ))
+        self.events.emit(Event(EventType.PHASE_CHANGE, {"from": self.phase, "to": phase}))
         self.logger.info("阶段切换 → %s（状态 %s）", phase, self.state)
 
     def set_style(self, style: str) -> None:
@@ -299,8 +310,8 @@ class TeachingAgent:
         self.style = style
         self.memory.set_namespace(style)
         mem_base = os.path.join(self.agent_root, "memory", style)
-        self.tracer = TraceWriter(mem_base)
-        self.profile = LearnerProfile(mem_base)
+        self.tracer = TraceWriter(mem_base, user_id=self.user_id)
+        self.profile = LearnerProfile(mem_base, user_id=self.user_id)
         self.system_prompt = self._build_system_prompt()
         self.messages = []  # 性格切换即新基调，重置对话历史
         self.tracer.append(TraceEvent(
@@ -309,6 +320,7 @@ class TeachingAgent:
             summary=f"切换教学人格 → {style}",
             detail={"from": old_style, "to": style},
         ))
+        self.events.emit(Event(EventType.STYLE_CHANGE, {"from": old_style, "to": style}))
         self.logger.info("教学性格切换 → %s（重置会话历史，切换记忆库）", style)
 
     @property
@@ -467,6 +479,13 @@ class TeachingAgent:
         if (self.interactive_confirm or (self.approve_commands and name == "run")) and name in {"run", "edit", "write"}:
             if self.state_machine.can_transit(AgentState.PENDING_CONFIRM):
                 self.state_machine.transit(AgentState.PENDING_CONFIRM, reason=f"工具 {name} 待确认")
+        for hook in self._tool_hooks_pre:
+            try:
+                veto = hook(name, arguments)
+                if veto is not None:
+                    return veto
+            except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
+                self.logger.warning("PreToolUse hook 异常（%s）: %s", name, hook)
         try:
             result = tool.handler(arguments)
         except ValueError as e:
@@ -484,6 +503,11 @@ class TeachingAgent:
         # 关键操作落日志（修改/运行/记忆）
         if name in {"edit", "run", "memory_save"}:
             self.logger.info("工具 %s args=%s", name, json.dumps(arguments, ensure_ascii=False)[:500])
+        for hook in self._tool_hooks_post:
+            try:
+                hook(name, arguments, result)
+            except Exception:  # noqa: BLE001
+                self.logger.warning("PostToolUse hook 异常（%s）: %s", name, hook)
         return result
 
     # ---------- 流式生成（共享核心） ----------
@@ -573,17 +597,20 @@ class TeachingAgent:
             # 流式通知：工具开始执行（前端渲染 loading 骨架）
             if on_tool_start:
                 on_tool_start(tcid, name, args_str)
+            self.events.emit(Event(EventType.TOOL_START, {"id": tcid, "name": name, "args": args_str}))
 
             result = self._execute_tool(name, arguments)
 
             # 流式通知：工具执行完成（前端替换为完整条目）
             if on_tool:
                 on_tool(tcid, name, args_str)
+            self.events.emit(Event(EventType.TOOL_DONE, {"id": tcid, "name": name, "args": args_str, "result": result[:300]}))
 
             self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
             results.append((name, result[:300]))
             if tc["name"] == "todo_write" and on_todo:
                 on_todo(self.todo_list.items)
+                self.events.emit(Event(EventType.TODO_CHANGE, {"items": self.todo_list.items}))
             if name == "run" and self._is_run_failure(result):
                 run_failure = run_failure or result
         return results, run_failure
@@ -897,6 +924,7 @@ class TeachingAgent:
         # 本轮结束回到 IDLE（历史保留，供可观测面板查看流转）
         if self.state_machine.can_transit(AgentState.IDLE):
             self.state_machine.transit(AgentState.IDLE, reason="本轮任务结束")
+        self.events.emit(Event(EventType.TURN_END, {}))
         self._maybe_synthesize_profile()
         return result
 

@@ -2,6 +2,7 @@
 
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,18 @@ def _llm_raising():
         def chat(self, messages):
             raise RuntimeError("LLM 挂了")
     return FakeLLM()
+
+
+def _llm_stream_only(chunks):
+    """模拟生产 LLMClient：只有 chat_stream()（OpenAI 流式 chunk 结构）。"""
+
+    class FakeStreamLLM:
+        def chat_stream(self, messages):
+            return iter(
+                SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=c))])
+                for c in chunks
+            )
+    return FakeStreamLLM()
 
 
 def _messages(n):
@@ -68,3 +81,12 @@ class TestContextCompressor:
         # system 消息保留在最前
         assert out[0]["role"] == "system"
         assert out[0]["content"] == "系统提示"
+
+    def test_chat_stream_only_llm(self):
+        """只有 chat_stream() 的 LLM（生产 LLMClient）也能流式收集压缩，不再静默降级截断。"""
+        c = ContextCompressor(_llm_stream_only(["学生问了 ", "Transformer 结构"]))
+        msgs = _messages(6)
+        out = c.compress(msgs, keep_recent=6)
+        sys_summary = [m for m in out if m.get("role") == "system" and "上下文摘要" in str(m.get("content", ""))]
+        assert len(sys_summary) == 1
+        assert "Transformer 结构" in sys_summary[0]["content"]

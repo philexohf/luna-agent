@@ -21,7 +21,7 @@ class TestTraceWriter:
         w = TraceWriter(base)
         w.append(TraceEvent(ts="2026-08-12T10:00:00", event_type="user_msg", surface="chat",
                             summary="你好", detail={"length": 2}))
-        path = os.path.join(base, "traces", "chat", "2026-08-12.jsonl")
+        path = os.path.join(base, "learner", "traces", "chat", "2026-08-12.jsonl")
         assert os.path.isfile(path)
         events = w.read_surface("chat", "2026-08-12")
         assert len(events) == 1
@@ -51,7 +51,7 @@ class TestTraceWriter:
 
     def test_cleanup_old(self, base):
         w = TraceWriter(base)
-        old_dir = os.path.join(base, "traces", "chat")
+        old_dir = os.path.join(base, "learner", "traces", "chat")
         os.makedirs(old_dir, exist_ok=True)
         old = os.path.join(old_dir, "2020-01-01.jsonl")
         new = os.path.join(old_dir, "2026-08-12.jsonl")

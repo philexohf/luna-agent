@@ -1,25 +1,77 @@
-"""LLM 后端抽象 — 基于 OpenAI 兼容接口，支持 DeepSeek / Kimi / 通义 / OpenAI。
+"""LLM 后端抽象 — 协议/端点分离（对齐 OpenCode 的 Route 设计）。
 
-复用 data_tools/shared/api_client.py 的 OpenAI 客户端模式，但扩展为：
-  - provider 可配置（base_url + api_key + model 均可覆盖）
-  - 支持原生 Function Calling（tools 参数），供 agent 主循环使用
-  - 流式输出（供 CLI/Web 双端使用）
+三区结构：
+  Zone 1 Route    —— provider → 端点配置（base_url + 默认模型 + env var + 能力标志）
+  Zone 2 Protocol —— OpenAI Chat 协议的请求构建（新增协议时在此扩展）
+  Zone 3 Facade   —— LLMConfig / LLMClient 对外接口（调用方零改动）
 
-API Key 从环境变量读取，不硬编码。默认 DEEPSEEK_API_KEY。
+支持 provider：deepseek / kimi / qwen / glm / minimax / openai（全部 OpenAI 兼容）。
+新增 provider = 在 _PRESET_ROUTES 加一行，协议区与调用方零改动。
+
+API Key 从环境变量读取，不硬编码。每个 provider 有专属 env var，
+显式 api_key_env 配置优先（config.yaml 默认 DEEPSEEK_API_KEY）。
 """
 
+import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any
 
 from openai import OpenAI
 
-DEFAULT_PROVIDERS: dict[str, dict[str, str]] = {
-    "deepseek": {"base_url": "https://api.deepseek.com", "model": "deepseek-chat"},
-    "kimi": {"base_url": "https://api.moonshot.cn/v1", "model": "moonshot-v1-8k"},
-    "qwen": {"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-plus"},
-    "openai": {"base_url": "https://api.openai.com/v1", "model": "gpt-4o-mini"},
+logger = logging.getLogger(__name__)
+
+
+# ═══════════════════════ Zone 1: Route（端点差异）═══════════════════════
+
+
+@dataclass(frozen=True)
+class Route:
+    id: str
+    base_url: str
+    model: str
+    api_key_env: str
+    supports_tools: bool = True
+
+
+_PRESET_ROUTES: dict[str, Route] = {
+    "deepseek": Route("deepseek", "https://api.deepseek.com", "deepseek-chat", "DEEPSEEK_API_KEY"),
+    "kimi": Route("kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY"),
+    "qwen": Route("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY"),
+    "glm": Route("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY"),
+    "minimax": Route("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY"),  # 国际站；国内站 api.minimaxi.com/v1 可用 base_url 显式覆盖
+    "openai": Route("openai", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY"),
 }
+
+
+_warned_providers: set[str] = set()
+
+
+# ═══════════════════ Zone 2: Protocol（请求构建）═════════════════════════
+
+
+def _build_chat_request(
+    config: "LLMConfig",
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """OpenAI Chat 协议请求体。不支持 tools 的模型自动剥离 tools 走纯文本。"""
+    route = config.resolve_route()
+    kwargs: dict[str, Any] = {
+        "model": route.model,
+        "messages": messages,
+        "temperature": config.temperature,
+        "max_tokens": config.max_tokens,
+        "stream": True,
+    }
+    if tools and route.supports_tools:
+        kwargs["tools"] = tools
+    if config.extra:
+        kwargs.update(config.extra)
+    return kwargs
+
+
+# ═══════════════════ Zone 3: Facade（对外接口不变）═══════════════════════
 
 
 @dataclass
@@ -30,32 +82,41 @@ class LLMConfig:
     base_url: str | None = None
     model: str | None = None
     api_key: str | None = None
-    api_key_env: str | None = "DEEPSEEK_API_KEY"
+    api_key_env: str | None = None
     temperature: float = 0.4
     max_tokens: int = 2048
     extra: dict[str, Any] = field(default_factory=dict)
 
+    def resolve_route(self) -> Route:
+        """显式配置覆盖 preset 后得到生效 Route；未知 provider 回退 deepseek（仅警告一次）。"""
+        preset = _PRESET_ROUTES.get(self.provider)
+        if preset is None:
+            if self.provider not in _warned_providers:
+                _warned_providers.add(self.provider)
+                logger.warning("未知 provider %r，回退 deepseek", self.provider)
+            preset = _PRESET_ROUTES["deepseek"]
+        return Route(
+            id=preset.id,
+            base_url=self.base_url or preset.base_url,
+            model=self.model or preset.model,
+            api_key_env=self.api_key_env or preset.api_key_env,
+            supports_tools=preset.supports_tools,
+        )
+
     def effective_base_url(self) -> str:
-        if self.base_url:
-            return self.base_url
-        preset = DEFAULT_PROVIDERS.get(self.provider, DEFAULT_PROVIDERS["deepseek"])
-        return preset["base_url"]
+        return self.resolve_route().base_url
 
     def effective_model(self) -> str:
-        if self.model:
-            return self.model
-        preset = DEFAULT_PROVIDERS.get(self.provider, DEFAULT_PROVIDERS["deepseek"])
-        return preset["model"]
+        return self.resolve_route().model
 
     def effective_api_key(self) -> str:
         if self.api_key:
             return self.api_key
-        env_name = self.api_key_env or "DEEPSEEK_API_KEY"
-        return os.environ.get(env_name, "")
+        return os.environ.get(self.resolve_route().api_key_env, "")
 
 
 class LLMClient:
-    """轻封装：chat() 无工具流式对话；chat_with_tools() 支持 Function Calling。"""
+    """轻封装：chat() 非流式对话；chat_stream() 流式（支持 Function Calling）。"""
 
     def __init__(self, config: LLMConfig | None = None):
         self.config = config or LLMConfig()
@@ -67,7 +128,7 @@ class LLMClient:
             if not api_key:
                 raise RuntimeError(
                     "缺少 API Key。设置环境变量 "
-                    f"{self.config.api_key_env or 'DEEPSEEK_API_KEY'}，"
+                    f"{self.config.resolve_route().api_key_env}，"
                     "或通过 --provider/--api-key 指定。"
                 )
             self._client = OpenAI(api_key=api_key, base_url=self.config.effective_base_url())
@@ -79,6 +140,10 @@ class LLMClient:
         if not api_key:
             raise ValueError("API Key 不能为空")
         self.config.api_key = api_key
+        self._invalidate_client()
+
+    def _invalidate_client(self) -> None:
+        """丢弃缓存的 OpenAI 客户端（base_url/api_key 变化后须调用，否则新端点不生效）。"""
         self._client = None
 
     def chat_stream(
@@ -86,16 +151,25 @@ class LLMClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
     ):
-        """流式对话。有 tools 时返回 (choice_delta, tool_calls 缓冲)，由调用方组合。"""
-        kwargs: dict[str, Any] = {
-            "model": self.config.effective_model(),
-            "messages": messages,
-            "temperature": self.config.temperature,
-            "max_tokens": self.config.max_tokens,
-            "stream": True,
-        }
-        if tools:
-            kwargs["tools"] = tools
-        if self.config.extra:
-            kwargs.update(self.config.extra)
+        """流式对话，返回 OpenAI 流对象。调用方迭代 chunk，自行组合 delta.content / delta.tool_calls。"""
+        kwargs = _build_chat_request(self.config, messages, tools)
         return self._ensure_client().chat.completions.create(**kwargs)
+
+    def chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """非流式对话（压缩器 / 画像合成用）：聚合流式文本为完整字符串。
+
+        仅聚合文本内容；模型返回 tool_calls 时其结果不在此聚合（会得到空串）——
+        调用方不应传 tools，需要工具调用请用 chat_stream()。
+        """
+        parts: list[str] = []
+        for chunk in self.chat_stream(messages, tools=tools):
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if delta.content:
+                parts.append(delta.content)
+        return "".join(parts)

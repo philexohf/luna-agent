@@ -201,7 +201,7 @@ class TestAgentAutosave:
         assert fresh_agent.memory.namespace == "aurora"
         assert len(fresh_agent.messages) == 2  # 1 条历史 + 1 条恢复提示
         # tracer/profile 应指向 aurora 的记忆目录（旧 bug：仍指向 luna）
-        mem_base_aurora = os.path.join(str(tmp_path / "agent_root"), "memory", "aurora")
+        mem_base_aurora = os.path.join(str(tmp_path / "agent_root"), "memory", "aurora", "learner")
         assert fresh_agent.tracer.base == mem_base_aurora
         assert fresh_agent.profile.base == mem_base_aurora
 

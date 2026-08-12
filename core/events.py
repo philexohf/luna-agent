@@ -1,0 +1,66 @@
+"""事件总线 — 统一事件发射与订阅。
+
+当前占位实现（单进程回调列表），将来可替换为 Redis / RabbitMQ / Kafka 等
+消息队列后端——调用方只依赖 EventBus.emit() / EventBus.on()，不感知传输层。
+
+设计原则：
+  - agent 只发射事件（emit），不关心谁在听。
+  - surface（cli/server）订阅感兴趣的事件（on），各自处理渲染。
+  - 审计、日志、监控等横切关注点各自订阅，不打乱主流程。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable
+
+
+class EventType(str, Enum):
+    TEXT_DELTA = "text_delta"
+    TOOL_START = "tool_start"
+    TOOL_DONE = "tool_done"
+    TODO_CHANGE = "todo_change"
+    ASK_USER = "ask_user"
+    PHASE_CHANGE = "phase_change"
+    STYLE_CHANGE = "style_change"
+    CONFIRM_REQUIRED = "confirm_required"
+    TURN_START = "turn_start"
+    TURN_END = "turn_end"
+    ERROR = "error"
+
+
+@dataclass
+class Event:
+    type: EventType
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+class EventBus:
+    """轻量事件总线：订阅者列表模式。
+
+    典型用法:
+        bus = EventBus()
+        bus.on("text_delta", lambda e: print(e.data["text"], end=""))
+        bus.emit(Event(EventType.TEXT_DELTA, {"text": "Hello"}))
+    """
+
+    def __init__(self):
+        self._handlers: dict[str, list[Callable[[Event], None]]] = {}
+
+    def on(self, event_type: str, handler: Callable[[Event], None]) -> None:
+        self._handlers.setdefault(event_type, []).append(handler)
+
+    def off(self, event_type: str, handler: Callable[[Event], None]) -> None:
+        if event_type in self._handlers:
+            self._handlers[event_type] = [h for h in self._handlers[event_type] if h is not handler]
+
+    def emit(self, event: Event) -> None:
+        for handler in self._handlers.get(event.type.value, ()):
+            try:
+                handler(event)
+            except Exception:  # noqa: BLE001 — 单个订阅者异常不阻断其他订阅者
+                pass
+
+    def clear(self) -> None:
+        self._handlers.clear()

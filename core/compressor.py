@@ -113,11 +113,20 @@ class ContextCompressor:
         compressed = self._build_compression_text(messages)
         if not compressed:
             return ""
+        llm_messages = [
+            {"role": "system", "content": COMPRESSION_PROMPT},
+            {"role": "user", "content": compressed},
+        ]
         try:
-            response = self.llm.chat([
-                {"role": "system", "content": COMPRESSION_PROMPT},
-                {"role": "user", "content": compressed},
-            ])
+            # 兼容两类 LLM 接口：有 chat() 直接调用；只有 chat_stream() 则流式收集
+            if hasattr(self.llm, "chat"):
+                response = self.llm.chat(llm_messages)
+            else:
+                parts: list[str] = []
+                for chunk in self.llm.chat_stream(llm_messages):
+                    if chunk.choices and chunk.choices[0].delta.content:
+                        parts.append(chunk.choices[0].delta.content)
+                response = "".join(parts)
         except Exception:  # noqa: BLE001 — 压缩失败不阻断主流程
             return ""
         if not response or not response.strip():

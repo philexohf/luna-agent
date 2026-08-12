@@ -12,27 +12,22 @@
 
 import os
 import re
-from dataclasses import dataclass, field
-from typing import Any
+
+from .storage import MemoryBackend, MemoryHit
 
 
-@dataclass
-class MemoryHit:
-    topic: str
-    content: str
-    score: int = 0
-
-
-class MemoryStore:
+class MemoryStore(MemoryBackend):
     def __init__(
         self,
         project_root: str,
         memory_dir: str = "luna_agent/memory",
         max_hits: int = 3,
         namespace: str = "",
+        user_id: str = "default",
     ):
         self.root = os.path.abspath(project_root)
         self.memory_dir = memory_dir
+        self.user_id = user_id
         self.max_hits = max_hits
         self.namespace = namespace
         self._content_cache: dict[str, tuple[float, str]] = {}  # path -> (mtime, content)

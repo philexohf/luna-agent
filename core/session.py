@@ -22,13 +22,16 @@ import time
 import uuid
 from typing import Any
 
+from .storage import SessionBackend
 
-class SessionManager:
+
+class SessionManager(SessionBackend):
     """教学对话会话的保存/加载/导出管理器。"""
 
-    def __init__(self, agent_root: str, max_per_style: int = 20):
+    def __init__(self, agent_root: str, max_per_style: int = 20, user_id: str = "default"):
         self._base = os.path.join(agent_root, "sessions")
         self._max_per_style = max_per_style
+        self.user_id = user_id
         os.makedirs(self._base, exist_ok=True)
 
     # -----------------------------------------------------------------
