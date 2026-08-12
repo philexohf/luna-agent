@@ -79,6 +79,11 @@ class TestRoutePresets:
         assert route.id == "deepseek"
         assert route.model == "deepseek-chat"
 
+    def test_usage_in_stream_flag_preserved_on_resolve(self):
+        """契约：resolve_route 重建 Route 必须透传 usage_in_stream（否则计量参数丢失）。"""
+        assert LLMConfig(provider="deepseek").resolve_route().usage_in_stream is True
+        assert LLMConfig(provider="kimi").resolve_route().usage_in_stream is False
+
 
 class TestOverrides:
     def test_explicit_base_url_model_env_win(self):
@@ -171,3 +176,70 @@ class TestToolsCapability:
         kwargs = _build_chat_request(cfg, [], None)
         assert kwargs["extra_field"] == 1
         assert kwargs["max_tokens"] == 999
+
+
+class TestUsageMetering:
+    """流量计量（v2.7）：usage chunk 提取 + usage_callback 上报 + include_usage 参数。"""
+
+    def test_usage_callback_receives_record(self, monkeypatch):
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+        usage_chunk = SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
+        monkeypatch.setattr(
+            llm_mod, "OpenAI",
+            lambda **kw: FakeOpenAI(chunks=[_text_chunk("你"), usage_chunk], **kw),
+        )
+        client = LLMClient(LLMConfig())
+        got = []
+        client.usage_callback = got.append
+        list(client.chat_stream([{"role": "user", "content": "hi"}]))
+        assert len(got) == 1
+        rec = got[0]
+        assert rec.provider == "deepseek"
+        assert rec.model == "deepseek-chat"
+        assert rec.request_type == "chat_stream"
+        assert rec.prompt_tokens == 10
+        assert rec.completion_tokens == 5
+        assert rec.total_tokens == 15
+
+    def test_usage_callback_reported_without_usage_chunk(self, monkeypatch):
+        """无 usage 上报（provider 不支持）也记一条请求，tokens=0，保证请求计数完整。"""
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+        monkeypatch.setattr(llm_mod, "OpenAI", lambda **kw: FakeOpenAI(chunks=[_text_chunk("x")], **kw))
+        client = LLMClient(LLMConfig())
+        got = []
+        client.usage_callback = got.append
+        list(client.chat_stream([{"role": "user", "content": "hi"}]))
+        assert len(got) == 1
+        assert got[0].total_tokens == 0
+
+    def test_usage_callback_on_aborted_stream(self, monkeypatch):
+        """流被提前关闭（停止按钮取消）也触发上报（finally 语义）。"""
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+        monkeypatch.setattr(llm_mod, "OpenAI", lambda **kw: FakeOpenAI(chunks=[_text_chunk("x")], **kw))
+        client = LLMClient(LLMConfig())
+        got = []
+        client.usage_callback = got.append
+        gen = client.chat_stream([{"role": "user", "content": "hi"}])
+        next(gen)  # 消费一个 chunk 后中断
+        gen.close()
+        assert len(got) == 1
+
+    def test_include_usage_sent_for_supported(self, monkeypatch):
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+        fake = FakeOpenAI(chunks=[_text_chunk("x")])
+        monkeypatch.setattr(llm_mod, "OpenAI", lambda **kw: fake)
+        client = LLMClient(LLMConfig())
+        list(client.chat_stream([{"role": "user", "content": "hi"}]))
+        assert fake.chat.completions.last_kwargs["stream_options"] == {"include_usage": True}
+
+    def test_no_stream_options_for_unsupported(self, monkeypatch):
+        """未验证支持 include_usage 的 provider 不发该参数，避免 400。"""
+        monkeypatch.setenv("MOONSHOT_API_KEY", "k")
+        fake = FakeOpenAI(chunks=[_text_chunk("x")])
+        monkeypatch.setattr(llm_mod, "OpenAI", lambda **kw: fake)
+        client = LLMClient(LLMConfig(provider="kimi"))
+        list(client.chat_stream([{"role": "user", "content": "hi"}]))
+        assert "stream_options" not in fake.chat.completions.last_kwargs

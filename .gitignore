@@ -4,6 +4,11 @@ api_key.json
 # Runtime memory — learner data only (mentor persona profiles/stories are committed)
 memory/*/learner/
 
+# Runtime SQLite（计量/审计/会话，含 WAL 伴生文件）
+meter.db
+meter.db-wal
+meter.db-shm
+
 # Python
 __pycache__/
 *.pyc

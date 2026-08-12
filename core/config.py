@@ -103,6 +103,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "session": {
         "autosave": True,  # 每轮对话结束自动保存滚动会话；启动时自动恢复最近的
         "max_per_style": 20,  # 每导师手动会话数上限，超出清理最旧的（防膨胀）
+        "backend": "file",  # 会话存储后端：file（默认，sessions/*.json）/ sqlite（多实例部署，落 meter.db）
     },
     "context": {
         "compression": {
@@ -127,6 +128,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "profile": {
         "enabled": True,  # L3 学习者画像自动合成
         "threshold": 20,  # 累计 N 条事件后触发
+    },
+    "meter": {
+        "enabled": True,  # LLM 流量计量（llm_usage 表落 SQLite，商业计费/用量分析打底）
+        "db": "meter.db",  # 相对智能体包根
+    },
+    "audit": {
+        "enabled": True,  # 安全审计轨迹（audit_log 表，与用量同库 meter.db）
+        "db": "meter.db",  # 相对智能体包根（复用同一 SQLite 库）
+        "keep_days": 30,  # 审计记录保留天数，超过自动清理
     },
 }
 

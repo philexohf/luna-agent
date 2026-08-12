@@ -230,6 +230,21 @@ def state_history() -> dict:
     }
 
 
+@app.get("/api/usage")
+def usage_summary(days: int = 7) -> dict:
+    """可观测/计费：LLM 流量用量按日聚合（请求数 / token）。"""
+    agent = get_agent()
+    return agent.usage_summary(days=days)
+
+
+@app.get("/api/audit")
+def audit_logs(days: int = 7, limit: int = 200, event_type: str = "") -> dict:
+    """安全审计轨迹查询（最新在前）：工具调用/veto 拒绝/阶段切换/审批/错误。"""
+    agent = get_agent()
+    items = agent.audit_query(days=days, limit=limit, event_type=event_type)
+    return {"total": len(items), "items": items}
+
+
 @app.get("/api/personas")
 def list_personas_api() -> dict:
     """返回导师注册表（v2.3：前端动态渲染，移除硬编码）。"""
@@ -470,12 +485,15 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     # 同步生成器迭代放独立线程，事件经 asyncio.Queue 桥接；
     # 否则 agent.stream 内部忙循环会锁死事件循环（如 RAG 首次加载模型期间无事件产出）。
     def worker() -> None:
-        # 队列绑定到本请求的 worker 线程（threading.local 线程隔离）：
-        # confirm/ask 回调在同一线程执行时能取到，并发请求互不覆盖
-        _stream_tls.queue = q
-        _stream_tls.loop = loop
+        # 线程本地变量必须注入到「执行工具的线程」——agent.stream 内部又开了一个
+        # 线程跑 chat()，confirm/ask 回调在那里执行；threading.local 不跨线程传播，
+        # 直接设在本线程会导致回调读不到队列、SSE 弹窗永远不出现。
+        def setup():
+            _stream_tls.queue = q
+            _stream_tls.loop = loop
+
         try:
-            for kind, payload in agent.stream(req.message, cancel_event=cancel):
+            for kind, payload in agent.stream(req.message, cancel_event=cancel, thread_setup=setup):
                 loop.call_soon_threadsafe(q.put_nowait, (kind, payload))
         except Exception as e:  # noqa: BLE001
             loop.call_soon_threadsafe(q.put_nowait, ("error", str(e)))

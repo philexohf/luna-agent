@@ -37,7 +37,9 @@ from .snapshot import SnapshotManager
 from .state import AgentState, TaskStateMachine
 from .tools import TodoList, Tool, make_tools
 from .compressor import ContextCompressor
-from .session import SessionManager
+from .audit import AuditLogger
+from .meter import Meter
+from .session import create_session_manager
 
 # 规划阶段只暴露只读工具（Tool.readonly）；写工具（run/edit/write/memory_save）仅执行阶段可用
 
@@ -91,10 +93,31 @@ class TeachingAgent:
         self._compression_keep_recent = int(compression_cfg.get("keep_recent", 6))
         self._compressor = ContextCompressor(self.llm) if self.compression_enabled else None
 
-        # 会话持久化（v2.4）：保存/恢复完整教学对话
+        # 流量计量（v2.7）：LLM 用量落 SQLite（llm_usage 表），为商业计费/用量分析打底；
+        # 计量失败静默跳过，不阻断教学对话
+        meter_cfg = cfg.get("meter").to_dict()
+        self._meter = Meter(
+            os.path.join(self.agent_root, meter_cfg.get("db", "meter.db")),
+            enabled=bool(meter_cfg.get("enabled", True)),
+        )
+        self.llm.usage_callback = lambda rec: self._meter.record(rec, user_id=self.user_id)
+
+        # 审计日志（v2.8）：安全轨迹落 SQLite（audit_log 表，与用量同库）——
+        # post hook 记工具结果，EventBus 订阅记阶段/风格/审批/veto/错误
+        audit_cfg = cfg.get("audit").to_dict()
+        self._audit = AuditLogger(
+            os.path.join(self.agent_root, audit_cfg.get("db", "meter.db")),
+            enabled=bool(audit_cfg.get("enabled", True)),
+            keep_days=int(audit_cfg.get("keep_days", 30)),
+        )
+        self._tool_hooks_post.append(self._audit.post_tool_hook)
+        self._audit.subscribe(self.events)
+
+        # 会话持久化（v2.4）：保存/恢复完整教学对话；后端可切换（file 默认 / sqlite 多实例）
         session_cfg = cfg.get("session").to_dict()
-        self._session_mgr = SessionManager(
+        self._session_mgr = create_session_manager(
             self.agent_root,
+            backend=str(session_cfg.get("backend", "file")),
             max_per_style=int(session_cfg.get("max_per_style", 20)),
             user_id=self.user_id,
         )
@@ -479,10 +502,14 @@ class TeachingAgent:
         if (self.interactive_confirm or (self.approve_commands and name == "run")) and name in {"run", "edit", "write"}:
             if self.state_machine.can_transit(AgentState.PENDING_CONFIRM):
                 self.state_machine.transit(AgentState.PENDING_CONFIRM, reason=f"工具 {name} 待确认")
+            # 审批请求留痕（审计轨迹：何时对什么工具请求了人工确认）
+            self.events.emit(Event(EventType.CONFIRM_REQUIRED, {"tool": name, "arguments": arguments}))
         for hook in self._tool_hooks_pre:
             try:
                 veto = hook(name, arguments)
                 if veto is not None:
+                    # 安全拒绝留痕（审计轨迹：谁在什么时候拒绝了什么、为什么）
+                    self.events.emit(Event(EventType.TOOL_VETO, {"name": name, "arguments": arguments, "reason": veto}))
                     return veto
             except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
                 self.logger.warning("PreToolUse hook 异常（%s）: %s", name, hook)
@@ -490,9 +517,12 @@ class TeachingAgent:
             result = tool.handler(arguments)
         except ValueError as e:
             self.logger.warning("工具 %s 参数错误: %s", name, e)
+            # 异常路径提前 return 不经 post hook——此处直接发 ERROR 事件补审计缺口
+            self.events.emit(Event(EventType.ERROR, {"source": name, "message": f"参数错误: {e}"}))
             return f"参数错误: {e}"
         except Exception as e:  # noqa: BLE001 - 工具异常注入上下文而非中断
             self.logger.error("工具 %s 执行异常: %s", name, e)
+            self.events.emit(Event(EventType.ERROR, {"source": name, "message": f"工具执行异常: {e}"}))
             return f"工具执行异常: {e}"
         finally:
             # 确认工具执行完毕：从 PENDING_CONFIRM 回到对应工作态
@@ -797,6 +827,14 @@ class TeachingAgent:
             except OSError:
                 pass
         self.logger.info("会话已重置（自动保存已清除）")
+
+    def usage_summary(self, days: int = 7) -> dict[str, Any]:
+        """LLM 流量用量按日聚合（请求数 / token），供 /api/usage 与运营分析使用。"""
+        return self._meter.summary(days=days)
+
+    def audit_query(self, days: int = 7, limit: int = 200, event_type: str = "") -> list[dict[str, Any]]:
+        """安全审计轨迹查询（最新在前），供 /api/audit 与运营审计使用。"""
+        return self._audit.query(days=days, limit=limit, event_type=event_type)
 
     # -----------------------------------------------------------------
     # 会话自动保存/恢复（v2.5）
@@ -1116,12 +1154,14 @@ class TeachingAgent:
             self.set_style(loaded_style)
         return True
 
-    def stream(self, user_message: str, cancel_event=None, timeout: float | None = None):
+    def stream(self, user_message: str, cancel_event=None, timeout: float | None = None, thread_setup=None):
         """生成器版流式响应，供 Web SSE 使用。产出 ('text'|'tool'|'todo'|'ask'|'error', payload)。
 
         在独立线程中跑 chat()（其回调把事件塞入队列），本生成器按顺序产出。
         cancel_event: threading.Event，置位后停止取事件并终止后台线程（页面刷新时用）。
         timeout: 等待事件的超时秒数；超时产出 ('error', 'timeout')。
+        thread_setup: 在 chat() 所在线程启动时执行的初始化回调——
+        用于把线程本地变量（如 SSE 队列/事件循环）注入到真正执行工具的线程。
         """
         import queue
         import threading
@@ -1129,6 +1169,8 @@ class TeachingAgent:
         events: queue.Queue = queue.Queue()
 
         def worker() -> None:
+            if thread_setup is not None:
+                thread_setup()
             try:
                 self.chat(
                     user_message,

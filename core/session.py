@@ -1,27 +1,30 @@
 """会话持久化 —— 保存/恢复/导出教学对话。
 
-数据落盘格式:
-    sessions/
-      <style>/
-        <uuid>.json      ← 完整会话（messages + meta）
-        <uuid>.md         ← Markdown 导出（按需生成）
+双后端实现（SessionBackend ABC，见 core/storage.py）：
+  - SessionManager（文件后端，默认）：sessions/<style>/<uuid>.json
+  - SqliteSessionBackend（SQLite 后端，多实例部署时经 create_session_manager 切换）
 
 用途：
-    SessionManager(agent_root).save(messages, style, phase, title) → session_id
-    SessionManager(agent_root).load(session_id) → dict（含 messages/meta）
-    SessionManager(agent_root).list(style) → [dict, ...]
-    SessionManager(agent_root).delete(session_id)
-    SessionManager(agent_root).export_markdown(session_id) → str
+    mgr = create_session_manager(agent_root)                # 默认文件后端
+    mgr = create_session_manager(agent_root, backend="sqlite")
+    mgr.save(messages, style, phase, title) → session_id
+    mgr.load(session_id) → dict（含 messages/meta）
+    mgr.list(style) → [dict, ...]
+    mgr.delete(session_id)
+    mgr.export_markdown(session_id) → str
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 import uuid
+from contextlib import closing
 from typing import Any
 
+from .db import open_db
 from .storage import SessionBackend
 
 
@@ -210,33 +213,8 @@ class SessionManager(SessionBackend):
         session = self.load(session_id)
         if session is None:
             return None
-        lines: list[str] = []
-        lines.append(f"# {session.get('title', '教学对话')}")
-        lines.append("")
-        lines.append(f"**导师**: {session.get('style', 'luna')}　|　**阶段**: {session.get('phase', 'plan')}　|　**时间**: {session.get('created_at', '')}")
-        lines.append("")
-        lines.append("---")
-        lines.append("")
-        for msg in session.get("messages", []):
-            role = msg.get("role", "")
-            content = str(msg.get("content") or "").strip()
-            if not content:
-                continue
-            if role == "user":
-                lines.append(f"### 👤 学生")
-                lines.append("")
-                lines.append(content)
-                lines.append("")
-            elif role == "assistant":
-                lines.append(f"### 🤖 {session.get('style', 'AI').capitalize()}")
-                lines.append("")
-                lines.append(content)
-                lines.append("")
-            elif role == "tool":
-                lines.append(f"> 🔧 工具结果: _{content[:200]}…_" if len(content) > 200 else f"> 🔧 工具结果: {content}")
-                lines.append("")
+        mdtext = _render_markdown(session)
         mdpath = os.path.join(os.path.dirname(self._find(session_id) or ""), f"{session_id}.md")
-        mdtext = "\n".join(lines)
         try:
             with open(mdpath, "w", encoding="utf-8") as f:
                 f.write(mdtext)
@@ -273,3 +251,261 @@ class SessionManager(SessionBackend):
                 entry["tool_call_id"] = m["tool_call_id"]
             out.append(entry)
         return out
+
+
+def _render_markdown(session: dict[str, Any]) -> str:
+    """渲染会话为 Markdown 文本（文件后端与 SQLite 后端共用）。"""
+    lines: list[str] = []
+    lines.append(f"# {session.get('title', '教学对话')}")
+    lines.append("")
+    lines.append(f"**导师**: {session.get('style', 'luna')}　|　**阶段**: {session.get('phase', 'plan')}　|　**时间**: {session.get('created_at', '')}")
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    for msg in session.get("messages", []):
+        role = msg.get("role", "")
+        content = str(msg.get("content") or "").strip()
+        if not content:
+            continue
+        if role == "user":
+            lines.append("### 👤 学生")
+            lines.append("")
+            lines.append(content)
+            lines.append("")
+        elif role == "assistant":
+            lines.append(f"### 🤖 {session.get('style', 'AI').capitalize()}")
+            lines.append("")
+            lines.append(content)
+            lines.append("")
+        elif role == "tool":
+            lines.append(f"> 🔧 工具结果: _{content[:200]}…_" if len(content) > 200 else f"> 🔧 工具结果: {content}")
+            lines.append("")
+    return "\n".join(lines)
+
+
+def _load_messages(text: str) -> list[dict[str, Any]]:
+    """解析 sessions 表的 messages JSON 列；损坏时返回空列表。"""
+    try:
+        data = json.loads(text or "[]")
+        return data if isinstance(data, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+class SqliteSessionBackend(SessionBackend):
+    """会话存储的 SQLite 实现（sessions / session_autosave 表，与计量/审计同库）。
+
+    与 SessionManager（文件后端）平行，实现同一 SessionBackend ABC；
+    多实例部署 / 团队协作时经 create_session_manager 切换，调用方零改动。
+    记录带 user_id 维度（租户化铺垫）；会话量小，message_count 由 messages 列实时计算。
+    """
+
+    def __init__(self, agent_root: str, max_per_style: int = 20, user_id: str = "default", db: str = "meter.db"):
+        self._db = os.path.join(agent_root, db)
+        self._max_per_style = max_per_style
+        self.user_id = user_id
+
+    # -----------------------------------------------------------------
+    # CRUD
+    # -----------------------------------------------------------------
+
+    def save(
+        self,
+        messages: list[dict[str, Any]],
+        style: str,
+        phase: str,
+        title: str = "",
+    ) -> str:
+        """保存当前对话为会话记录，返回 session_id（created_at 带毫秒，同文件后端精度）。"""
+        sid = uuid.uuid4().hex[:12]
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}"
+        with closing(open_db(self._db)) as conn:  # 落库失败抛异常，与文件后端 open 失败一致
+            conn.execute(
+                "INSERT OR REPLACE INTO sessions (id, user_id, style, title, phase, messages, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    sid, self.user_id, style,
+                    title.strip()[:100] or "未命名会话", phase,
+                    json.dumps(self._serialize_messages(messages), ensure_ascii=False),
+                    ts, ts,
+                ),
+            )
+            conn.commit()
+        self._trim_style(style)
+        return sid
+
+    def _trim_style(self, style: str, max_keep: int | None = None) -> int:
+        """删除该 style 下最旧的会话记录（不含 autosave），返回删除数。"""
+        limit = max_keep if max_keep is not None else self._max_per_style
+        if limit <= 0:
+            return 0
+        try:
+            with closing(open_db(self._db)) as conn:
+                cur = conn.execute(
+                    "DELETE FROM sessions WHERE style = ? AND user_id = ? AND id NOT IN ("
+                    " SELECT id FROM sessions WHERE style = ? AND user_id = ?"
+                    " ORDER BY created_at DESC LIMIT ?)",
+                    (style, self.user_id, style, self.user_id, limit),
+                )
+                conn.commit()
+                return cur.rowcount
+        except sqlite3.Error:
+            return 0
+
+    def load(self, session_id: str) -> dict[str, Any] | None:
+        """加载会话（含 messages 和 meta），不存在返回 None。"""
+        try:
+            with closing(open_db(self._db)) as conn:
+                row = conn.execute(
+                    "SELECT id, title, style, phase, messages, created_at FROM sessions"
+                    " WHERE id = ? AND user_id = ?",
+                    (session_id, self.user_id),
+                ).fetchone()
+        except sqlite3.Error:
+            return None
+        if not row:
+            return None
+        messages = _load_messages(row[4])
+        return {
+            "id": row[0],
+            "title": row[1],
+            "style": row[2],
+            "phase": row[3],
+            "messages": messages,
+            "created_at": row[5],
+            "message_count": len(messages),
+        }
+
+    def list_sessions(self, style: str | None = None) -> list[dict[str, Any]]:
+        """列出会话摘要（不含 messages），最新在前。"""
+        sql = "SELECT id, title, style, phase, messages, created_at FROM sessions WHERE user_id = ?"
+        params: list[Any] = [self.user_id]
+        if style:
+            sql += " AND style = ?"
+            params.append(style)
+        sql += " ORDER BY created_at DESC"
+        try:
+            with closing(open_db(self._db)) as conn:
+                rows = conn.execute(sql, params).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {
+                "id": r[0], "title": r[1], "style": r[2], "phase": r[3],
+                "message_count": len(_load_messages(r[4])), "created_at": r[5],
+            }
+            for r in rows
+        ]
+
+    def delete(self, session_id: str) -> bool:
+        """删除会话记录。返回是否成功（autosave 不可经此删除）。"""
+        if session_id == "autosave":
+            return False
+        try:
+            with closing(open_db(self._db)) as conn:
+                cur = conn.execute(
+                    "DELETE FROM sessions WHERE id = ? AND user_id = ?",
+                    (session_id, self.user_id),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+        except sqlite3.Error:
+            return False
+
+    # -----------------------------------------------------------------
+    # Autosave（滚动会话：每导师一条，供服务重启自动恢复）
+    # -----------------------------------------------------------------
+
+    def save_autosave(
+        self,
+        messages: list[dict[str, Any]],
+        style: str,
+        phase: str,
+        title: str = "",
+    ) -> str:
+        """覆盖写当前会话到自动保存记录。消息与阶段均无变化时跳过写库。"""
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        try:
+            with closing(open_db(self._db)) as conn:
+                old = conn.execute(
+                    "SELECT phase, messages FROM session_autosave WHERE style = ? AND user_id = ?",
+                    (style, self.user_id),
+                ).fetchone()
+                if old and old[0] == phase and len(_load_messages(old[1])) == len(messages):
+                    return "autosave"  # 无变化，跳过写库
+                conn.execute(
+                    "INSERT OR REPLACE INTO session_autosave (style, user_id, phase, title, messages, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        style, self.user_id, phase,
+                        title.strip()[:100] or "未命名会话",
+                        json.dumps(self._serialize_messages(messages), ensure_ascii=False),
+                        ts,
+                    ),
+                )
+                conn.commit()
+        except sqlite3.Error:
+            pass
+        return "autosave"
+
+    def load_autosave(self, style: str) -> dict[str, Any] | None:
+        """读取自动保存的会话；不存在返回 None。"""
+        try:
+            with closing(open_db(self._db)) as conn:
+                row = conn.execute(
+                    "SELECT style, phase, title, messages, updated_at FROM session_autosave"
+                    " WHERE style = ? AND user_id = ?",
+                    (style, self.user_id),
+                ).fetchone()
+        except sqlite3.Error:
+            return None
+        if not row:
+            return None
+        messages = _load_messages(row[3])
+        return {
+            "id": "autosave",
+            "style": row[0],
+            "phase": row[1],
+            "title": row[2],
+            "messages": messages,
+            "created_at": row[4],
+            "message_count": len(messages),
+        }
+
+    def clear_autosave(self, style: str | None = None) -> None:
+        """删除自动保存记录（全部或指定导师）。"""
+        try:
+            with closing(open_db(self._db)) as conn:
+                if style:
+                    conn.execute(
+                        "DELETE FROM session_autosave WHERE style = ? AND user_id = ?",
+                        (style, self.user_id),
+                    )
+                else:
+                    conn.execute("DELETE FROM session_autosave WHERE user_id = ?", (self.user_id,))
+                conn.commit()
+        except sqlite3.Error:
+            pass
+
+    # -----------------------------------------------------------------
+    # Export
+    # -----------------------------------------------------------------
+
+    def export_markdown(self, session_id: str) -> str | None:
+        """导出会话为 Markdown 文本（数据在库中，无需写 .md 文件）。"""
+        session = self.load(session_id)
+        if session is None:
+            return None
+        return _render_markdown(session)
+
+    @staticmethod
+    def _serialize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """复用文件后端的消息序列化规则（截断 8000 字符上限）。"""
+        return SessionManager._serialize_messages(messages)
+
+
+def create_session_manager(agent_root: str, backend: str = "file", **kwargs) -> SessionBackend:
+    """按配置选择会话存储后端：file（默认，现有文件实现）/ sqlite（多实例部署）。"""
+    if backend == "sqlite":
+        return SqliteSessionBackend(agent_root, **kwargs)
+    return SessionManager(agent_root, **kwargs)

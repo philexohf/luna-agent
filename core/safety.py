@@ -57,11 +57,10 @@ GIT_READONLY_SUBCOMMANDS = {
     "status", "log", "diff", "show", "branch", "remote", "tag",
     "ls-files", "ls-tree", "rev-parse", "describe", "check-ignore",
     "help", "config", "shortlog", "blame", "annotate", "name-rev",
-    "stash",  # git stash list/show 只读；写操作（stash push/drop）见特判
 }
 
 # git 写类子命令（不在只读表内即视为写类 → ask 可审批）。
-# 特判：branch/tag/stash 按后续 flag 区分读写（-d/-D/-a/-m/push 等是写）。
+# 特判：branch/tag 按后续 flag 区分读写；stash 仅 list/show 只读（裸 stash=push 是写）。
 
 # 写类命令表：判 ask（execute 阶段可审批）。危险命令已被 DENY_FRAGMENTS 拦截。
 WRITE_COMMANDS = {
@@ -73,7 +72,6 @@ WRITE_COMMANDS = {
 
 _GIT_BRANCH_WRITE_FLAGS = ("-d", "-D", "-m", "-M", "--delete", "--move")
 _GIT_TAG_WRITE_FLAGS = ("-a", "-d", "-f", "-m", "--delete", "--annotate")
-_GIT_STASH_WRITE_FLAGS = ("push", "pop", "apply", "drop", "clear", "stash")
 
 
 @dataclass
@@ -135,8 +133,10 @@ def _git_classify(tokens: list[str]) -> str:
         return "ask"
     if sub == "tag" and any(f in rest for f in _GIT_TAG_WRITE_FLAGS):
         return "ask"
-    if sub == "stash" and any(w in rest.split() for w in _GIT_STASH_WRITE_FLAGS):
-        return "ask"
+    if sub == "stash":
+        words = rest.split()
+        # 裸 git stash 默认等于 push（写）；stash branch/create/-p 等也是写——仅 list/show 只读
+        return "allow" if words and words[0] in ("list", "show") else "ask"
     if sub in GIT_READONLY_SUBCOMMANDS:
         return "allow"
     return "ask"  # commit/push/reset/checkout/... 或未知子命令

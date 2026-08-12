@@ -20,6 +20,7 @@ class EventType(str, Enum):
     TEXT_DELTA = "text_delta"
     TOOL_START = "tool_start"
     TOOL_DONE = "tool_done"
+    TOOL_VETO = "tool_veto"  # 安全策略拒绝工具调用（审计轨迹）
     TODO_CHANGE = "todo_change"
     ASK_USER = "ask_user"
     PHASE_CHANGE = "phase_change"

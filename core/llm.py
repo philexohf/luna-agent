@@ -15,9 +15,11 @@ API Key 从环境变量读取，不硬编码。每个 provider 有专属 env var
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from openai import OpenAI
+
+from .meter import UsageRecord
 
 logger = logging.getLogger(__name__)
 
@@ -32,15 +34,16 @@ class Route:
     model: str
     api_key_env: str
     supports_tools: bool = True
+    usage_in_stream: bool = False  # 流式响应是否支持 stream_options.include_usage（token 计量）
 
 
 _PRESET_ROUTES: dict[str, Route] = {
-    "deepseek": Route("deepseek", "https://api.deepseek.com", "deepseek-chat", "DEEPSEEK_API_KEY"),
+    "deepseek": Route("deepseek", "https://api.deepseek.com", "deepseek-chat", "DEEPSEEK_API_KEY", usage_in_stream=True),  # 官方文档确认支持 include_usage
     "kimi": Route("kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY"),
     "qwen": Route("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY"),
     "glm": Route("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY"),
-    "minimax": Route("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY"),  # 国际站；国内站 api.minimaxi.com/v1 可用 base_url 显式覆盖
-    "openai": Route("openai", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY"),
+    "minimax": Route("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY"),  # 国际站；国内站 api.minimaxi.chat/v1 可用 base_url 显式覆盖
+    "openai": Route("openai", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY", usage_in_stream=True),
 }
 
 
@@ -66,6 +69,8 @@ def _build_chat_request(
     }
     if tools and route.supports_tools:
         kwargs["tools"] = tools
+    if route.usage_in_stream:
+        kwargs["stream_options"] = {"include_usage": True}  # 流末尾带 usage chunk（token 计量）
     if config.extra:
         kwargs.update(config.extra)
     return kwargs
@@ -101,6 +106,7 @@ class LLMConfig:
             model=self.model or preset.model,
             api_key_env=self.api_key_env or preset.api_key_env,
             supports_tools=preset.supports_tools,
+            usage_in_stream=preset.usage_in_stream,
         )
 
     def effective_base_url(self) -> str:
@@ -121,6 +127,7 @@ class LLMClient:
     def __init__(self, config: LLMConfig | None = None):
         self.config = config or LLMConfig()
         self._client: OpenAI | None = None
+        self.usage_callback: Callable[[UsageRecord], None] | None = None  # 流量计量：agent 层挂 Meter.record
 
     def _ensure_client(self) -> OpenAI:
         if self._client is None:
@@ -151,9 +158,42 @@ class LLMClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
     ):
-        """流式对话，返回 OpenAI 流对象。调用方迭代 chunk，自行组合 delta.content / delta.tool_calls。"""
+        """流式对话，返回 OpenAI 流对象。调用方迭代 chunk，自行组合 delta.content / delta.tool_calls。
+
+        内部经 _wrap_stream 包装：流结束（含取消）时提取 usage chunk 上报 usage_callback。
+        """
         kwargs = _build_chat_request(self.config, messages, tools)
-        return self._ensure_client().chat.completions.create(**kwargs)
+        stream = self._ensure_client().chat.completions.create(**kwargs)
+        return self._wrap_stream(stream, request_type="chat_stream")
+
+    def _wrap_stream(self, stream, *, request_type: str):
+        """包装底层流：透传 chunk，末尾提取 usage 上报计量（生成器 close 也触发）。"""
+        usage = None
+        try:
+            for chunk in stream:
+                if getattr(chunk, "usage", None):
+                    usage = chunk.usage
+                yield chunk
+        finally:
+            self._report_usage(usage, request_type)
+
+    def _report_usage(self, usage, request_type: str) -> None:
+        """流结束后上报用量记录；无 usage（provider 不支持或请求被取消）也记一条请求。"""
+        if not self.usage_callback:
+            return
+        route = self.config.resolve_route()
+        record = UsageRecord(
+            provider=route.id,
+            model=route.model,
+            request_type=request_type,
+            prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0,
+            completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0,
+            total_tokens=int(getattr(usage, "total_tokens", 0) or 0) if usage else 0,
+        )
+        try:
+            self.usage_callback(record)
+        except Exception:  # noqa: BLE001 — 计量失败不阻断对话
+            logger.warning("usage 上报失败（%s/%s）", route.id, request_type)
 
     def chat(
         self,

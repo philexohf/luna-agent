@@ -76,8 +76,20 @@ class TestGitFamily:
             assert policy.classify_command(cmd) == "ask", cmd
 
     def test_stash_write_flags_ask(self, policy):
-        for cmd in ("git stash push", "git stash pop", "git stash drop"):
+        for cmd in (
+            "git stash",
+            "git stash push",
+            "git stash pop",
+            "git stash drop",
+            "git stash branch fix-bug",
+            "git stash create",
+        ):
             assert policy.classify_command(cmd) == "ask", cmd
+
+    def test_stash_readonly_allow(self, policy):
+        """stash 只有 list/show 是只读；裸 stash 默认等于 push（写）。"""
+        for cmd in ("git stash list", "git stash show", "git stash show -p stash@{0}"):
+            assert policy.classify_command(cmd) == "allow", cmd
 
 
 class TestDangerousPatterns:
