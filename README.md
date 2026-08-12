@@ -110,7 +110,10 @@ tools: [read, grep, list]     # 可选：工具白名单；缺省=不限制（�
 
 ## 环境配置
 
-- API Key 通过环境变量传入（默认 `DEEPSEEK_API_KEY`），不硬编码、不落盘。
+- **API Key**：支持两种方式，按优先级生效：
+  1. 环境变量（默认 `DEEPSEEK_API_KEY`）—— CLI 模式推荐
+  2. Web 界面输入（持久化到 `api_key.json`）—— 重启仍生效，已加入 `.gitignore`
+  请勿将 `api_key.json` 提交到仓库或共享给他人。
 - 项目环境：conda `gleamlm` 环境（`C:\Users\81502\.conda\envs\gleamlm`）。
 - 依赖：`openai`（Function Calling + 流式）、`fastapi`/`uvicorn`（Web 端，可选）。
 

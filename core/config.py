@@ -72,9 +72,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "readonly_prefixes": [
             "git log", "git status", "git diff", "git show", "git branch",
             "git remote", "git tag", "pytest --collect-only", "python --version",
-            "pip show", "where", "dir",
+            "pip show", "where",
         ],
-        "allowed_exact": ["python -c", "python -v", "pwd", "cls", "type", "findstr"],
+        "allowed_exact": ["python -c", "python -v", "findstr"],
     },
     "snapshot": {
         "enabled": True,
@@ -173,5 +173,4 @@ def write_default_config(path: str) -> None:
 
 
 def config_dir() -> str:
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(here, "..")
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

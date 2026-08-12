@@ -19,7 +19,6 @@ P2 增强（对齐双角色架构）:
 
 import json
 import os
-import re
 import threading
 import time
 from typing import Any, Callable
@@ -79,43 +78,35 @@ class TeachingAgent:
         self.todo_list = TodoList()
 
         # 上下文压缩（v2.3）：LLM 生成结构化摘要替代简单截断
-        compression_cfg: dict = {}
-        ctx_cfg = cfg.get("context")
-        if hasattr(ctx_cfg, "get"):
-            c = ctx_cfg.get("compression")
-            if hasattr(c, "to_dict"):
-                compression_cfg = c.to_dict()
-            elif isinstance(c, dict):
-                compression_cfg = c
+        compression_cfg = cfg.get("context").get("compression").to_dict()
         self.compression_enabled = bool(compression_cfg.get("enabled", True))
         self._compression_keep_recent = int(compression_cfg.get("keep_recent", 6))
         self._compressor = ContextCompressor(self.llm) if self.compression_enabled else None
 
         # 会话持久化（v2.4）：保存/恢复完整教学对话
-        session_cfg = cfg.get("session")
-        session_cfg = session_cfg.to_dict() if hasattr(session_cfg, "to_dict") else {}
+        session_cfg = cfg.get("session").to_dict()
         self._session_mgr = SessionManager(
             self.agent_root,
             max_per_style=int(session_cfg.get("max_per_style", 20)),
         )
 
         # 快照 / 记忆 / RAG / 日志 —— 运行时数据固定落在智能体包根，随包移动
-        snap_cfg = cfg.get("snapshot").to_dict() if hasattr(cfg, "get") else {}
-        mem_cfg = cfg.get("memory").to_dict() if hasattr(cfg, "get") else {}
-        rag_cfg = cfg.get("rag").to_dict() if hasattr(cfg, "get") else {}
-        log_cfg = cfg.get("logging").to_dict() if hasattr(cfg, "get") else {}
+        snap_cfg = cfg.get("snapshot").to_dict()
+        mem_cfg = cfg.get("memory").to_dict()
+        rag_cfg = cfg.get("rag").to_dict()
+        log_cfg = cfg.get("logging").to_dict()
         self.snapshot = SnapshotManager(
             self.agent_root,
             snapshot_dir=snap_cfg.get("dir", "snapshots"),
             max_keep=int(snap_cfg.get("max_keep", 50)),
             watch_root=self.project_root,
         )
-        self.style = style if style in ("luna", "artemis", "ishtar", "aurora", "ostara") else "luna"
+        self.style = "luna"
         # 人格注册表：以 prompts/personas/ 目录扫描为单一真相，styles.md 仅作回退
         self._persona_registry, persona_errors = list_personas(os.path.join(self.agent_root, "prompts"))
         self.valid_styles = set(self._persona_registry) or {"luna"}
-        if self.style not in self.valid_styles:
-            self.style = "luna"
+        if style in self.valid_styles:
+            self.style = style
         self.memory = MemoryStore(
             self.agent_root,
             memory_dir=mem_cfg.get("dir", "memory"),
@@ -153,13 +144,12 @@ class TeachingAgent:
             )
 
         # 执行反思（v3）：execute 阶段工具调用后自检，动态调整教学策略
-        reflect_cfg = cfg.get("reflect")
-        reflect_cfg = reflect_cfg.to_dict() if hasattr(reflect_cfg, "to_dict") else {}
+        reflect_cfg = cfg.get("reflect").to_dict()
         self.reflect_enabled = bool(reflect_cfg.get("enabled", True))
         self.reflect_frequency = reflect_cfg.get("frequency", "milestone")
 
         # 权限策略与工具
-        perm = cfg.get("permissions").to_dict() if hasattr(cfg, "get") else {}
+        perm = cfg.get("permissions").to_dict()
         self.approve_commands = bool(perm.get("approve_commands", False))
         self.policy = SafetyPolicy.from_config(cfg)
         self._all_tools = make_tools(
@@ -386,38 +376,7 @@ class TeachingAgent:
         manifest = self._persona_manifest(style)
         if manifest is not None:
             return format_persona_block(manifest)
-        # 回退：无 personas 目录时按旧 styles.md 段落提取（styles.md 为兼容遗留物）
-        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        path = os.path.join(here, "prompts", "styles.md")
-        if not os.path.isfile(path):
-            return f"\n\n# 当前人格：{style}"
-        text = self._read_prompt_file(path)
-        manifest = self._persona_registry.get(style)
-        label = manifest.name if manifest else style
-        # 一次正则扫描定位所有「## 人格名（」标题的偏移，O(n) 而非逐段 index 全量搜
-        matches = list(re.finditer(r"^## ([^（\n]+)（", text, re.M))
-        spans: dict[str, tuple[int, int]] = {}
-        for i, m in enumerate(matches):
-            name = m.group(1).strip()
-            start = m.start()
-            nxt = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-            spans[name] = (start, nxt)
-        header_end = matches[0].start() if matches else len(text)
-        header = text[:header_end].strip()
-        current = ""
-        for key, name in key_map.items():
-            if key == style and name in spans:
-                start, end = spans[name]
-                # 段落尾部截到「# 当前人格」之前（若其位于正文中间）
-                tail_idx = text.find("# 当前人格")
-                if 0 < tail_idx < end:
-                    end = tail_idx
-                current = text[start:end].strip()
-        tail = text[text.find("# 当前人格"):].strip() if "# 当前人格" in text else ""
-        body = header + "\n\n" + current
-        if tail:
-            body += "\n\n" + tail
-        return "\n\n" + body.format(style=label)
+        return f"\n\n# 当前人格：{style}"
 
     def _load_persona(self, path: str | None) -> str:
         if path:
@@ -438,7 +397,7 @@ class TeachingAgent:
         if cfg_dir:
             base = cfg_dir if os.path.isabs(cfg_dir) else os.path.join(here, cfg_dir)
         namespace = style
-        mentors = self.config.get("mentors").to_dict() if hasattr(self.config.get("mentors"), "to_dict") else {}
+        mentors = self.config.get("mentors").to_dict()
         names = (mentors.get(namespace) or {}).get("skills") or []
         parts: list[str] = []
         for skill in names:
@@ -1081,7 +1040,7 @@ class TeachingAgent:
                     final_tool_calls, final_text = self._stream_turn(on_text)
                     self._append_assistant(final_text, final_tool_calls)
                     if final_tool_calls:
-                        self._append_tool_results(final_tool_calls)
+                        self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
                         return "（调试已达上限，已请模型总结现状）"
                     return final_text
                 # 换方案重试

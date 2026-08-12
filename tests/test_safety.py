@@ -124,16 +124,11 @@ class TestWhitelist:
             "python --version",
             "pip show pytest",
             "where python",
-            "dir",
-            "dir docs",
         ):
             assert policy.classify_command(cmd) == "allow", cmd
 
     def test_allowed_exact_allow(self, policy):
         for cmd in (
-            "pwd",
-            "cls",
-            "type core\\safety.py",
             "findstr /s /i \"def make_tools\" core\\tools.py",
             'python -c "print(1+1)"',
             "python -v",
@@ -169,7 +164,6 @@ class TestCheckCommandCompat:
 
     def test_allow_returns_none(self, policy):
         assert policy.check_command("git status") is None
-        assert policy.check_command("dir") is None
 
     def test_deny_returns_fragment(self, policy):
         reason = policy.check_command("rm -rf data")

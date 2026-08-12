@@ -78,7 +78,10 @@ def _math_solve(sp, expr):
 
 def math_calc(args: dict[str, Any]) -> str:
     """sympy 精确计算：表达式求值 / 方程求解 / 微积分 / 化简 / 数值化。"""
-    sp = _sympy()
+    try:
+        sp = _sympy()
+    except RuntimeError as e:
+        return f"[math-error] {e}（请先 pip install sympy）"
     expression = args.get("expression", "").strip()
     operation = args.get("operation", "simplify")
     if not expression:
@@ -118,7 +121,10 @@ def math_calc(args: dict[str, Any]) -> str:
 
 def math_verify(args: dict[str, Any]) -> str:
     """验证答案：给定题目/期望值与学生的答案，回代判定对错。"""
-    sp = _sympy()
+    try:
+        sp = _sympy()
+    except RuntimeError as e:
+        return f"[verify-error] {e}（请先 pip install sympy）"
     problem = args.get("problem", "").strip()
     answer = args.get("answer", "").strip()
     if not answer:
@@ -152,7 +158,10 @@ def math_verify(args: dict[str, Any]) -> str:
 
 def math_problem(args: dict[str, Any]) -> str:
     """模板出题 + 程序化预生成答案：保证题目可解、答案正确（不依赖模型心算）。"""
-    sp = _sympy()
+    try:
+        sp = _sympy()
+    except RuntimeError as e:
+        return f"[math-error] {e}（请先 pip install sympy）"
     import random
 
     kind = args.get("kind", "linear")

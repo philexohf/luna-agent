@@ -28,16 +28,12 @@ READONLY_PREFIXES = (
     "python --version",
     "pip show",
     "where",
-    "dir",
 )
 
 # 完整命令白名单（精确匹配整条命令，统一小写存储，允许带参数）。
 ALLOWED_EXACT = {
     "python -c",
     "python -v",
-    "pwd",
-    "cls",
-    "type",
     "findstr",
 }
 

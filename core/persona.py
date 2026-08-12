@@ -27,16 +27,19 @@ class ManifestError(ValueError):
 
 
 KNOWN_TOOL_NAMES = (
+    "ask_user",
     "read",
     "grep",
     "list",
     "run",
     "edit",
     "write",
+    "todo_write",
     "memory_search",
     "memory_save",
     "quiz_start",
     "quiz_answer",
+    "quiz_review",
     "learning_path",
     "math_calc",
     "math_verify",

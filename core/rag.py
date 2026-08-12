@@ -21,20 +21,6 @@ from dataclasses import dataclass
 from typing import Optional
 
 # ═══════════════════════════════════════════════════════════════════════
-# 离线强制：transformers 5.x 即使 local_files_only=True 仍会对 adapter_config.json
-# 发联网 HEAD，网络不可达时重试超时（数百秒）。模块加载即禁用 hub 网络，
-# 保证 BGE 模型永远走本地缓存，绝不联网。
-# ═══════════════════════════════════════════════════════════════════════
-for _hf_offline_key in (
-    "HF_HUB_OFFLINE",
-    "TRANSFORMERS_OFFLINE",
-    "HF_DATASETS_OFFLINE",
-    "HF_EVALUATE_OFFLINE",
-    "HF_HUB_DISABLE_TELEMETRY",
-):
-    os.environ.setdefault(_hf_offline_key, "1")
-
-# ═══════════════════════════════════════════════════════════════════════
 # Chunking — 结构感知分块
 # ═══════════════════════════════════════════════════════════════════════
 # 字符硬切会切断句子与章节标题，且丢失溯源。工业级做法是结构感知：

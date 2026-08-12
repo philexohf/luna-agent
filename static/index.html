@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/static/hljs-github-dark.min.css">
 <script src="/static/marked.min.js"></script>
 <script src="/static/hljs.min.js"></script>
+<script src="/static/purify.min.js"></script>
 <style>
   :root { --bg:#0f1117; --panel:#171a23; --border:#262b3a; --text:#e6e9f0; --dim:#8b93a7; --accent:#5b8cff; }
   * { box-sizing:border-box; margin:0; padding:0; }
@@ -237,7 +238,7 @@
 </head>
 <body>
 <header>
-  <button id="sessionsBtn" title="会话记录（保存/恢复/导出）">📂</button>
+  <button id="sessionsBtn" title="会话记录（保存/恢复/导出）">💬</button>
   <h1>GleamLM 露娜智能体</h1>
   <select id="styleSel" title="切换导师人格">
   </select>
@@ -264,7 +265,7 @@
 <div id="sessionsPanOverlay" hidden></div>
 <div id="sessionsPanel">
   <div class="s-head">
-    <h3>📂 会话记录</h3>
+    <h3>💬 会话记录</h3>
     <button id="sessionsCloseBtn">✕</button>
   </div>
   <div class="s-actions">
@@ -798,6 +799,26 @@
     highlightBlocks();
   }
 
+  function _sanitizeHtml(html) {
+    if (window.DOMPurify) {
+      try {
+        return window.DOMPurify.sanitize(html);
+      } catch (e) {
+        console.warn("[sanitize] DOMPurify.sanitize 失败，回退文本转义:", e);
+        return html.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      }
+    }
+    console.warn("[sanitize] DOMPurify 未加载，使用正则降级过滤");
+    return html
+      .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
+      .replace(/[\s/]on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+      .replace(/<\/?(iframe|object|embed|link|meta|style|applet|form|base)[^>]*>/gi, "")
+      .replace(/\s+href\s*=\s*"\s*javascript\s*:/gi, ' href="blocked:')
+      .replace(/\s+href\s*=\s*'\s*javascript\s*:/gi, " href='blocked:")
+      .replace(/\s+href\s*=\s*javascript\s*:/gi, ' href="blocked:"')
+      .replace(/\s+formaction\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  }
+
   function renderMarkdown(md) {
     let html;
     try {
@@ -805,7 +826,7 @@
     } catch (e) {
       return md.replace(/</g, "&lt;");
     }
-    return html;
+    return _sanitizeHtml(html);
   }
 
   function highlightBlocks() {
@@ -1024,7 +1045,7 @@
       sList.innerHTML = d.sessions.map(s => `
         <div class="s-item" data-sid="${s.id}">
           <div class="si-row1">
-            <span class="si-title" title="${s.title || ''}">${s.title || "未命名"}</span>
+            <span class="si-title" title="${escHtml(s.title || '')}">${escHtml(s.title || "未命名")}</span>
             <span class="si-acts">
               <button class="si-load" title="加载此会话">📋</button>
               <button class="si-export" title="导出 Markdown">📥</button>

@@ -135,13 +135,9 @@ permissions:
   - python --version
   - pip show
   - where
-  - dir
   allowed_exact:
   - python -c
   - python -v
-  - pwd
-  - cls
-  - type
   - findstr
 snapshot:
   enabled: true
