@@ -140,6 +140,54 @@ class TestAgentAutosave:
         agent = self._mk_agent(tmp_path, monkeypatch)
         assert agent.max_history_chars == 960_000
 
+    def test_context_usage_percent_at_compression_point(self, tmp_path, monkeypatch):
+        """进度条按完整窗口计：占用 = max_history_chars（压缩触发点）时应为 80%。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        usage = agent.context_usage()
+        assert usage["percent"] == 0.0
+        assert usage["window_chars"] == 1_200_000
+        agent.messages = [{"role": "user", "content": "x" * agent.max_history_chars}]
+        assert abs(agent.context_usage()["percent"] - 80.0) < 0.01
+
+    @staticmethod
+    def _has_empty_assistant(msgs):
+        return any(
+            m.get("role") == "assistant" and not m.get("content") and not m.get("tool_calls")
+            for m in msgs
+        )
+
+    def test_append_assistant_skips_empty_message(self, tmp_path, monkeypatch):
+        """空文本 + 空 tool_calls → 不追加（防 provider 400 "content or tool_calls must be set"）。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        before = len(agent.messages)
+        agent._append_assistant("", {})
+        agent._append_assistant(None, {})
+        assert len(agent.messages) == before
+
+    def test_repair_drops_empty_assistant_from_history(self, tmp_path, monkeypatch):
+        """历史脏数据（autorestore/旧会话）里的空 assistant 消息被发送前修复清除。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        agent.messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": None},
+            {"role": "user", "content": "again"},
+        ]
+        agent._repair_messages()
+        assert not self._has_empty_assistant(agent.messages)
+        assert len(agent.messages) == 2  # 空消息整条删除
+
+    def test_strip_orphan_calls_removes_empty_shell(self, tmp_path, monkeypatch):
+        """孤儿 tool_calls 摘除后 content 为空的 assistant 整条删除，不留空壳。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        agent.messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "read", "arguments": "{}"}},
+            ]},
+        ]
+        agent._repair_messages()
+        assert agent.messages == [{"role": "user", "content": "hi"}]
+
     def test_trim_preserves_canonical_history(self, tmp_path, monkeypatch):
         """outbound view 分离：硬截断只推进边界，canonical 历史一条不少。"""
         agent = self._mk_agent(tmp_path, monkeypatch)

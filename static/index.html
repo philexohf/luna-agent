@@ -283,6 +283,19 @@
   #modelMenu .mm-item.disabled .mm-model { color:#8b6b6b; }
   #modelMenu .mm-model { font-size:11px; color:var(--dim); }
   #modelMenu .mm-sep { height:1px; background:var(--border); margin:4px 6px; }
+
+  /* ── 上下文/token 计量（v2.11，输入栏右侧紧凑版）─────── */
+  #usageMeter { flex:none; display:flex; flex-direction:column; align-items:flex-end; gap:3px; font-size:11px; color:var(--dim); min-width:132px; }
+  #usageMeter .um-ctx { display:flex; align-items:center; gap:6px; }
+  #usageMeter .um-bar { position:relative; width:82px; height:12px; background:#20242f; border-radius:6px; overflow:visible; }
+  #usageMeter .um-bar::after { content:""; position:absolute; right:20%; top:-3px; bottom:-3px; width:2px; background:#6b7280; }  /* 80% 处竖线 = 压缩触发点（完整窗口的 80%） */
+  #usageMeter .um-bar i { position:absolute; left:0; top:0; bottom:0; width:0%; transition:width .4s ease; border-radius:6px 0 0 6px;
+    background:repeating-linear-gradient(90deg, var(--s1, #2ecc71) 0, var(--s1, #2ecc71) 4px, var(--s2, #27ae60) 4px, var(--s2, #27ae60) 8px); }
+  #usageMeter .um-bar i.g { --s1:#2ecc71; --s2:#27ae60; }
+  #usageMeter .um-bar i.y { --s1:#f1c40f; --s2:#f39c12; }
+  #usageMeter .um-bar i.o { --s1:#ff9f43; --s2:#e67e22; }
+  #usageMeter .um-bar i.r { --s1:#e74c3c; --s2:#c0392b; }
+  #usageMeter b { color:var(--text); font-weight:600; }
 </style>
 </head>
 <body>
@@ -337,6 +350,10 @@
   </button>
   <button id="micBtn" title="语音输入（说话自动转文字）">🎤</button>
   <button id="send">⇧</button>
+  <div id="usageMeter" title="上下文占用（80% 处竖线 = 压缩触发点） / 今日 token 总量">
+    <div class="um-ctx"><span class="um-bar"><i id="umFill"></i></span><b id="umCtx">…</b></div>
+    <div class="um-tok">今日Token总量：<b id="umTokens">…</b></div>
+  </div>
 </div>
 <div id="confirmOverlay">
   <div class="confirm-card">
@@ -953,6 +970,35 @@
     toolToggle.setAttribute("aria-pressed", enabled ? "true" : "false");
   }
 
+  // ── 上下文/token 计量条（v2.11）──────────────────────────────
+  function fmtNum(n) {
+    n = Number(n) || 0;
+    if (n >= 100000000) return (n / 100000000).toFixed(2) + "亿";
+    if (n >= 10000) return (n / 10000).toFixed(1) + "万";
+    return String(n);
+  }
+  function fmtTokens(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(0) + "K";
+    return String(n);
+  }
+  async function refreshUsage() {
+    try {
+      const [infoR, usageR] = await Promise.all([
+        fetch("/api/info").then(r => r.json()),
+        fetch("/api/usage?days=1").then(r => r.json()),
+      ]);
+      const c = infoR.context || {};
+      const pct = Math.max(0, Math.min(100, Math.round(Number(c.percent) || 0)));
+      const fill = document.getElementById("umFill");
+      fill.style.width = pct + "%";
+      fill.className = pct >= 76 ? "r" : pct >= 60 ? "o" : pct >= 40 ? "y" : "g";
+      document.getElementById("umCtx").textContent = pct + "%";
+      document.getElementById("umTokens").textContent = fmtTokens(usageR.total_tokens);
+    } catch (e) { /* 计量失败不阻断主流程 */ }
+  }
+
   function boot() {
     fetch("/api/info").then(r => r.json()).then(d => {
       meta.innerHTML =
@@ -960,6 +1006,7 @@
         `<span class="meta-item clickable${d.has_api_key ? " key-ok" : ""}" id="modelBadge" title="点击切换模型（保留对话）；API Key 在设置面板"><span class="dot model ${d.has_api_key ? "key-ok" : ""}"></span><span class="k">模型</span><b>${d.model}</b></span>`;
       // 未启用认证徽章（固定位于导师切换后，即原阶段徽章位置）
       document.getElementById("authWarn").hidden = d.auth_enabled !== false;
+      refreshUsage();
       phase = d.phase || "plan";
       renderPhase();
       renderRagToggle(!!d.rag_enabled, d.rag_warm);
@@ -1111,6 +1158,7 @@
       chat.innerHTML = "";
       resetToolPanel();
       addSystemBubble(`已切换到项目：**${d.project_root}**，对话已重置，开始提问吧~`);
+      refreshUsage();  // 切换项目重建 agent（对话重置）→ 上下文占用归零
       fetch("/api/info").then(r => r.json()).then(i => {
         phase = i.phase || "plan";
         const pb = document.getElementById("projectBadge");
@@ -1141,6 +1189,7 @@
       applyAvatar();
       chat.innerHTML = "";
       resetToolPanel();
+      refreshUsage();  // 切换导师重置对话 → 上下文占用归零
       const name = styleSel.selectedOptions[0].textContent || "";
       addSystemBubble(`已切换导师：**${name}**，对话已重置，重新打个招呼吧~`);
     });
@@ -1494,6 +1543,7 @@
     }
     _abortCtrl = null;
     setBusy(false);
+    refreshUsage();  // 每轮结束刷新上下文/token 计量条
     input.focus();
   }
 

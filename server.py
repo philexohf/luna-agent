@@ -448,6 +448,7 @@ async def no_cache_static(request, call_next):
 @app.get("/api/info")
 def info() -> dict:
     agent = get_agent()
+    last = agent.llm.last_usage
     return {
         "project_root": agent.project_root,
         "model": agent.llm.config.effective_model(),
@@ -461,6 +462,13 @@ def info() -> dict:
         "rag_enabled": agent.rag_enabled,
         "rag_warm": bool(agent.rag and agent.rag.is_warm()),
         "active_tools": [t.name for t in agent.tools],
+        # UI 计量条（v2.11）：上下文占用 + 上一轮请求 token
+        "context": agent.context_usage(),
+        "last_usage": {
+            "prompt_tokens": last.prompt_tokens,
+            "completion_tokens": last.completion_tokens,
+            "total_tokens": last.total_tokens,
+        } if last is not None else None,
     }
 
 

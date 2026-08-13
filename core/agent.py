@@ -616,10 +616,15 @@ class TeachingAgent:
         return tool_calls, "".join(text_parts)
 
     def _append_assistant(self, text: str, tool_calls: dict[int, dict[str, Any]]) -> None:
-        assistant_msg: dict[str, Any] = {"role": "assistant", "content": text or None}
         # 只保留完整可执行的 tool_calls（id + name 必须齐全），
         # 否则 assistant 消息带 tool_calls 却无对应 tool 结果 → 下次请求 400
         valid = [tc for tc in tool_calls.values() if tc["id"] and tc["name"]]
+        # 空消息（无文本且无有效 tool_calls）会触发 provider 400：
+        # "Invalid assistant message: content or tool_calls must be set"——源头跳过
+        if not (text and text.strip()) and not valid:
+            self.logger.warning("跳过空 assistant 消息（无文本且无有效 tool_calls）")
+            return
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": text or None}
         if valid:
             assistant_msg["tool_calls"] = [
                 {
@@ -846,11 +851,24 @@ class TeachingAgent:
             purged = self._purge_orphan_tools_once(msgs)
             if not removed and not purged:
                 break
+        # 兜底清扫：删除 content 为空且无 tool_calls 的 assistant 消息
+        #（历史脏数据 / autorestore 加载 / 压缩边界残留——任何来源的空消息都会触发 provider 400）
+        for i in range(len(msgs) - 1, -1, -1):
+            m = msgs[i]
+            if m.get("role") == "assistant" and not m.get("content") and not m.get("tool_calls"):
+                self.logger.warning("移除空 assistant 消息（assistant #%d）", i)
+                del msgs[i]
         return msgs
 
     def _strip_orphan_calls(self, msgs: list[dict[str, Any]]) -> int:
-        """摘除 assistant 消息中无 tool 响应配对的 tool_calls。返回摘除数。"""
+        """摘除 assistant 消息中无 tool 响应配对的 tool_calls；摘除后成为空消息的整条删除。
+
+        空 assistant 消息（content 为空且无 tool_calls）会触发 provider 400：
+        "Invalid assistant message: content or tool_calls must be set"。
+        返回摘除数。
+        """
         removed = 0
+        to_delete: list[int] = []
         for i, m in enumerate(msgs):
             if m.get("role") != "assistant" or not m.get("tool_calls"):
                 continue
@@ -872,6 +890,10 @@ class TeachingAgent:
                 m["tool_calls"] = kept
             else:
                 m.pop("tool_calls", None)
+                if not m.get("content"):
+                    to_delete.append(i)  # 空壳整条删除，不残留 content=None 消息
+        for i in reversed(to_delete):
+            del msgs[i]
         return removed
 
     def _purge_orphan_tools_once(self, msgs: list[dict[str, Any]]) -> int:
@@ -980,6 +1002,24 @@ class TeachingAgent:
     def usage_summary(self, days: int = 7) -> dict[str, Any]:
         """LLM 流量用量按日聚合（请求数 / token），供 /api/usage 与运营分析使用。"""
         return self._meter.summary(days=days)
+
+    def context_usage(self) -> dict[str, Any]:
+        """当前上下文占用（发送视图字符数 / 压缩上限 / 百分比），供 UI 计量条展示。
+
+        进度条按模型完整上下文窗口计：压缩触发点 = 窗口 80%
+        （max_history_chars = context_tokens × 1.2 × 0.8，实测 token 触发同为 0.8×context_tokens），
+        即进度条 80% 处触发压缩。
+        """
+        chars = len(self._compaction_summary) + self._chars(self.messages[self._compaction_boundary:])
+        max_chars = self.max_history_chars
+        window_chars = int(max_chars / 0.8) if max_chars > 0 else 0
+        percent = round(chars / window_chars * 100, 1) if window_chars > 0 else 0.0
+        return {
+            "chars": chars,
+            "max_chars": max_chars,
+            "window_chars": window_chars,
+            "percent": min(percent, 100.0),
+        }
 
     def audit_query(self, days: int = 7, limit: int = 200, event_type: str = "") -> list[dict[str, Any]]:
         """安全审计轨迹查询（最新在前），供 /api/audit 与运营审计使用。"""
