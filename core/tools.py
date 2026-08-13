@@ -249,7 +249,10 @@ _CHINESE_ASKED: set[str] = set()
 def chinese_quiz(args: dict[str, Any]) -> str:
     """从受控题库程序化抽题。返回题干与选项，**不含标准答案**——答案只在 chinese_verify 判定时出现。"""
     kind = str(args.get("kind", "all")).strip() or "all"
-    count = int(args.get("count", 1))
+    try:
+        count = int(args.get("count", 1))
+    except (TypeError, ValueError):
+        count = 1  # 模型传非法值（如非数字）时钳回默认，不让工具调用报错
     count = max(1, min(count, 5))
     try:
         bank = _load_chinese_bank()

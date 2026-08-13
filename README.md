@@ -2,41 +2,49 @@
 
 # GleamLM 露娜智能体
 
-> **v2.6** · 18 个工具 · 5 位导师人格 · 三层记忆 · RAG 知识库 · 上下文压缩 · 会话自动保存/恢复 · 命令分类+审批令牌 · 路径作用域拦截 · 验收映射
+> **v2.10** · 20 个工具 · 5 位导师人格 · 三层记忆 · RAG 知识库 · 上下文压缩（对齐 OpenCode）· 会话自动保存/恢复 · 命令分类+审批令牌 · 路径作用域拦截 · **认证+速率限制+CSP** · **设置页面（模型/API/密码/外观）** · 语文字词程序化出题 · 计量/审计 SQLite · 验收映射
 
-独立运行的通用 LLM 教学助手（不依赖 opencode）。面向任意代码项目或学科知识，可讲解概念、逐行读代码、诊断训练问题、出题测验、修改代码、沉淀经验。
+独立运行的通用 LLM 教学助手（不依赖 opencode）。面向任意代码项目或学科知识，可讲解概念、逐行读代码、诊断训练问题、出题测验（数学/语文字词）、修改代码、沉淀经验。最终目标：教学场景中替代 OpenCode / Trae 等商业 AI 编程助手，安全标准对齐商业产品。
 
-> 变更历史见 [CHANGELOG.md](CHANGELOG.md)。
+> 变更历史见 [CHANGELOG.md](CHANGELOG.md)，架构细节见 `docs/露娜智能体设计文档.md`。
 
 ## 架构
 
 ```
 luna_agent/
 ├── cli.py                  # CLI 终端对话入口
-├── server.py               # Web 服务（FastAPI + SSE 流式 + 会话 CRUD）
-├── config.yaml             # 单一 YAML 配置（模型/权限/快照/记忆/日志）
-├── static/index.html       # 单页前端（无构建工具，SSE 流式 + 语音输入 + 工具 pending 动画）
+├── server.py               # Web 服务（FastAPI + SSE 流式 + 会话 CRUD + 认证中间件 + 设置/计量/审计 API）
+├── config.yaml             # 单一 YAML 配置（模型/权限/快照/记忆/日志/认证/安全）
+├── static/index.html       # 单页前端（无构建工具，SSE 流式 + 语音输入 + 设置面板 + 登录遮罩 + 外观主题）
+├── data/
+│   └── chinese_words.json  # 语文字词受控题库（多音字/形近字/易错成语，人工核对）
 ├── prompts/
 │   ├── system.md           # 教学人设总纲（角色/原则/知识边界/人格纪律）
 │   ├── personas/           # 导师人格清单（前端注册表自动发现）
 │   ├── styles.md           # 旧人格文件（仅作缺失 personas/ 时的兼容回退）
 │   ├── phases.md           # 规划/执行双阶段指令（plan 只读 / execute 全部工具）
-│   └── skills/             # 教学方法 25 个（讲解/逐行/诊断/出题/数学/测验间隔重复）
+│   └── skills/             # 教学方法 25+ 个（讲解/逐行/诊断/出题/数学/语文字词/测验间隔重复）
 └── core/
     ├── config.py           # 配置加载（extends 继承 + 深度合并 + CLI 覆盖）
-    ├── llm.py              # LLM 后端抽象（OpenAI 兼容，支持多 provider）
+    ├── llm.py              # LLM 后端抽象（Route 协议/端点分离，6 provider + 连接重试 + 用量计量）
     ├── agent.py            # 主循环（对话 + Function Calling + 流式 + 调试闭环 + 上下文压缩 + Reflect 自检 + 会话自动恢复）
-    ├── tools.py            # 工具 18 个（read/grep/list/run/edit/memory_*/rag_search/quiz_*/ask_user/todo_write/math_*）+ 路径越界保护 + 审批令牌
+    ├── tools.py            # 工具 20 个（read/grep/list/run/edit/memory_*/rag_search/quiz_*/ask_user/todo_write/math_*/chinese_*）+ 路径越界保护 + 审批令牌
     ├── path_scope.py       # 路径作用域验证（命令路径候选提取 + realpath 规范化 + Windows 盘符/UNC）
     ├── safety.py           # SafetyPolicy 命令族分类 + token 级危险模式 + 审批（allow/deny/ask 三态）
-    ├── compressor.py       # 上下文压缩（LLM 驱动的对话摘要压缩，替代简单截断）
-    ├── session.py           # 会话持久化（保存/加载/删除/列表/Markdown 导出 + autosave 滚动）
-    ├── persona.py           # 导师注册表（PersonaManifest 校验 + 自动发现）
-    ├── state.py             # 显式任务状态机（idle/planning/executing/paused/error）
+    ├── auth.py             # 认证（HMAC token 签发/验签 + PBKDF2 密码哈希 + 速率限制 + 三态解析）
+    ├── compressor.py       # 上下文压缩（LLM 摘要 + 锚定摘要更新式合并）
+    ├── session.py          # 会话持久化（文件/SQLite 双后端 + autosave 滚动）
+    ├── storage.py          # 存储后端 ABC（MemoryBackend / SessionBackend 协议）
+    ├── events.py           # EventBus 事件总线（工具/阶段/人格/审批事件发射订阅）
+    ├── meter.py            # 流量计量（LLM 用量落 SQLite，商业计费打底）
+    ├── audit.py            # 审计日志（工具/审批/错误轨迹落 SQLite，自动清理）
+    ├── db.py               # SQLite 基础设施（WAL + schema 幂等初始化）
+    ├── persona.py          # 导师注册表（PersonaManifest 校验 + 自动发现）
+    ├── state.py            # 显式任务状态机（idle/planning/executing/pending_confirm/rollback）
     ├── rag.py              # RAG 知识库（结构分块 + BM25 + bge 向量 + RRF 融合 + 索引持久化）
     ├── snapshot.py         # 快照回滚（修改前备份 + 检查点 + 一键回滚）
-    ├── memory.py           # 长记忆沉淀（高频报错/新手坑/案例，v1）
-    ├── memory_v2.py        # 三层记忆体系（表层/中层/深层，v2 升级）
+    ├── memory.py           # 长记忆沉淀（高频报错/新手坑/案例，按导师 learner/ 隔离）
+    ├── memory_v2.py        # 三层记忆体系（L1 事件追踪 + L2 记忆库 + L3 学习者画像）
     ├── context.py          # 上下文装配（CONTEXT.md + docs/ 索引 + 记忆索引）
     └── logging_setup.py    # 操作日志（按天轮转）
 tests/                     # 单元测试（验收映射，见 docs/验收映射.md）
@@ -47,15 +55,19 @@ tests/                     # 单元测试（验收映射，见 docs/验收映射
 所有可调参数收敛到 `luna_agent/config.yaml`，禁止代码硬编码：
 
 ```yaml
-llm:          # provider / base_url / model / api_key_env / temperature / max_tokens
-agent:        # max_turns / persona_path / skills_dir / max_debug_rounds / reflect_enabled
+llm:          # provider / base_url / model / api_key_env / temperature / max_tokens / context_tokens
+agent:        # max_turns / persona_path / skills_dir / max_debug_rounds / max_history_chars（0=按模型上下文推导）
 permissions:  # 命令白名单黑名单 / 审批开关与超时 / 审批令牌 ttl / 可编辑文件类型 / 受保护目录
 snapshot:     # 快照开关 / 目录 / 最大保留数
 memory:       # 记忆开关 / 目录 / 命中数（三层记忆体系）
 rag:          # RAG 开关 / 教程目录 / embedding 模型 / top_k / 分块参数
 context:      # 上下文压缩（enabled / keep_recent）
-session:      # 会话自动保存/恢复（autosave 开关 / 每导师会话数上限）
+session:      # 会话自动保存/恢复（autosave 开关 / 每导师会话数上限 / 后端 file|sqlite）
 logging:      # 日志开关 / 目录 / 级别
+auth:         # 认证（enabled: auto|true|false / token_ttl）
+security:     # 速率限制（rate_limit_per_minute）/ CSP 安全头
+meter:        # LLM 流量计量（SQLite）
+audit:        # 安全审计轨迹（SQLite，keep_days 自动清理）
 ```
 
 优先级：`CLI 参数 > YAML > 内置默认值`。支持 `extends` 继承。
@@ -112,19 +124,35 @@ tools: [read, grep, list]     # 可选：工具白名单；缺省=不限制（�
 
 - **API Key**：支持两种方式，按优先级生效：
   1. 环境变量（默认 `DEEPSEEK_API_KEY`）—— CLI 模式推荐
-  2. Web 界面输入（持久化到 `api_key.json`）—— 重启仍生效，已加入 `.gitignore`
+  2. Web 界面/设置面板输入（持久化到 `api_key.json`）—— 重启仍生效，已加入 `.gitignore`
   请勿将 `api_key.json` 提交到仓库或共享给他人。
+- **访问密码（认证）**：设置面板里直接设置（PBKDF2 哈希落盘 `auth_secret.json`，明文不落盘），或启动前设环境变量 `LUNA_AGENT_PASSWORD`（优先）。`auth.enabled` 三态：`auto`（有密码则启用）/ `true`（强制，无密码拒绝启动）/ `false`（显式关闭）。启用后浏览器需登录（token 24h）。
 - 项目环境：conda `gleamlm` 环境（`C:\Users\81502\.conda\envs\gleamlm`）。
 - 依赖：`openai`（Function Calling + 流式）、`fastapi`/`uvicorn`（Web 端，可选）。
 
+## 设置页面（v2.10）
+
+Web 顶栏圆形人形按钮打开左侧设置面板，四分区：
+
+| 分区 | 内容 |
+|------|------|
+| **模型** | provider 下拉（deepseek/kimi/qwen/glm/minimax/openai）+ 模型名/Base URL/上下文窗口（留空=预设）；保存后**保留对话**热切换（重建 agent + 会话自动恢复） |
+| **API** | API Key 表单（持久化 api_key.json） |
+| **认证** | 状态显示 + 修改密码（PBKDF2 落盘，改密后旧 token 全失效） |
+| **外观** | 背景颜色 + 图案（images/ 5 张图）+ 图案透明度滑块 + 预设主题（月夜/晨曦/森林/简约）；localStorage 持久化即时生效 |
+
 ## Provider 速查
 
-| provider | base_url | 模型 |
-|---|---|---|
-| deepseek | https://api.deepseek.com | deepseek-chat |
-| kimi | https://api.moonshot.cn/v1 | moonshot-v1-8k |
-| qwen | https://dashscope.aliyuncs.com/compatible-mode/v1 | qwen-plus |
-| openai | https://api.openai.com/v1 | gpt-4o-mini |
+| provider | base_url | 默认模型 | 上下文 |
+|---|---|---|---|
+| deepseek | https://api.deepseek.com | deepseek-chat | 1M |
+| kimi | https://api.moonshot.cn/v1 | moonshot-v1-8k | 8K |
+| qwen | https://dashscope.aliyuncs.com/compatible-mode/v1 | qwen-plus | 128K |
+| glm | https://open.bigmodel.cn/api/paas/v4 | glm-4-plus | 128K |
+| minimax | https://api.minimax.io/v1 | MiniMax-Text-01 | 128K |
+| openai | https://api.openai.com/v1 | gpt-4o-mini | 128K |
+
+全部 OpenAI 兼容协议，新增 provider = `core/llm.py` 的 `_PRESET_ROUTES` 加一行。
 
 ## CLI 内置命令
 
@@ -143,12 +171,13 @@ tools: [read, grep, list]     # 可选：工具白名单；缺省=不限制（�
 | `/plan` | 切换到规划阶段（只读工具） |
 | `/execute` | 切换到执行阶段（全部工具） |
 
-## 工具安全（四层防线）
+## 工具安全（五层防线）
 
 1. **路径作用域验证**（`core/path_scope.py`）：read/grep/list/edit 与 run 命令引用的路径全部 realpath 规范化校验——`..` 穿越、symlink/junction 逃逸、Windows 盘符/UNC 越界一律拦截；run 命令的路径越界即使审批通过也不放行（硬边界）。
-2. **命令三态分类**（`core/safety.py`）：`allow`（git 只读子命令表 / 白名单前缀 / 精确命令）直接执行 / `deny`（token 级危险模式：`rm -rf`、重定向、管道、`&&` 等，**永不可审批**）/ `ask`（其余一切，含 git 写子命令与写类命令）走审批。token 级匹配消除误伤（`format` 不拦 `git format-patch`，`echo "a>b"` 不触发 `>`）。
+2. **命令三态分类**（`core/safety.py`）：`allow`（git 只读子命令表 / 白名单前缀 / 精确命令）直接执行 / `deny`（token 级危险模式：`rm -rf`、重定向、管道、`&&` 等，**永不可审批**）/ `ask`（其余一切，含 git 写子命令与写类命令）走审批。token 级匹配消除误伤（`format` 不拦 `git format-patch`，`echo "a>b"` 不触发 `>`）；stash 仅 list/show 只读（裸 `git stash`=push 是写）。
 3. **命令审批 + 审批令牌**：ask 级命令在执行阶段弹窗确认（120s 超时默认拒绝）；批准后 **60 秒内同类命令免确认**（`permissions.approve_token_ttl`，0=逐条确认；git 精确到子命令，`git commit` 的授权不连累 `git reset`）。
 4. **编辑权限分级 + 快照**：`edit` 只允许 `permissions.editable_exts` 内类型，受保护目录（checkpoints/data/.git…）禁止修改；**每次修改前自动快照备份**，可一键回滚。
+5. **前端 XSS 消毒**：聊天内容经 DOMPurify 白名单过滤（降级正则 + 文本转义兜底），会话标题 escHtml 转义——学生粘贴的 HTML/payload 不会被执行。
 
 ## 记忆沉淀
 
@@ -163,13 +192,35 @@ tools: [read, grep, list]     # 可选：工具白名单；缺省=不限制（�
 - embedding 用 `BAAI/bge-small-zh-v1.5`（本地缓存，CPU 可跑）；首次构建索引落盘 `luna_agent/rag_index/`，源文档变更自动重建。
 - 关停：`config.yaml` 设 `rag.enabled: false` 即隐藏 `rag_search` 工具。
 
-## 上下文压缩（v2.3）
+## 上下文压缩（对齐 OpenCode/OpenWorker）
 
-替代简单截断：当对话累积超过阈值（默认 16000 字符）时，由 LLM 将历史消息压缩为结构化摘要（保留关键事实/决策/错误信息），压缩比约 10:1。压缩过程对用户透明，不丢失上下文。
+- **outbound view 分离**：落盘历史（canonical）永不裁剪；压缩只推进折叠边界 + 生成摘要块，发送给模型的视图 = 摘要 + 原文尾部。
+- **锚定摘要**：重复压缩时旧摘要作为 `<previous-summary>` 输入，要求 LLM"更新合并"（保留仍真实/删除过时/合并新事实），摘要恒长不随压缩次数增长。
+- **prune 免费清理**：压缩前机械清空最近 2 轮之外的旧工具结果（发送视图里替换为占位标记），通常能免掉一半 LLM 压缩调用。
+- **双通道触发**：字符超限（上限按模型上下文窗口推导：`context_tokens × 1.2 × 0.8`，deepseek 1M → 96 万字符）或**上次实测 prompt_tokens 达预算**（provider usage 上报，比字符启发式准确）。
+- LLM 压缩前推送"正在整理历史记录"提示；启动恢复时走无 LLM 的边界推进（不阻塞启动）。
+
+## 认证与安全加固（v2.9）
+
+- **密码登录 + HMAC token**（stdlib 自实现，零依赖）：`POST /api/login` 签发 token（TTL 24h），所有 `/api/*` 经中间件校验 `Authorization: Bearer`；密码校验用恒定时间比较防时序攻击。
+- **密码存储**：PBKDF2-HMAC-SHA256（10 万次迭代 + 随机盐）哈希落盘 `auth_secret.json`（gitignored），明文不落盘；启动优先级 env > 文件。改密重建签名密钥 → 旧 token 全失效。
+- **三态配置** `auth.enabled`：`auto`（有密码则启用，无则禁用+警告）/ `true`（强制，无密码拒绝启动）/ `false`（显式关闭）。
+- **速率限制**：每 IP 每分钟 API 请求上限（默认 60，超限 429），内存滑动窗口实现。
+- **CSP 安全头**：中间件统一注入，阻断外部脚本/图片加载；前端另有三层 XSS 消毒（DOMPurify 白名单 + 正则降级 + 文本转义兜底）。
+- 未启用认证时界面显示"⚠️ 未启用认证"角标。
+
+## 语文字词教学（程序化出题，治 LLM 自编题必错）
+
+数学靠 sympy 程序化出题判题；语文同思路：**受控题库 `data/chinese_words.json`（人工核对，37 题）+ `chinese_quiz` 出题（不泄答案）+ `chinese_verify` 判题（按 id 比对标准答案）**。LLM 只当"念题人"——历史上自编字词题曾出现选项全对、判错正确答案的事故。技能铁律：禁止自编题、禁止自己判对错、只出"哪个正确"题。覆盖五年级高频陷阱：多音字（强/处/朝/迫/重等）、形近字（辨辩辫瓣、厉励历）、易错成语（再接再厉、迫不及待、病入膏肓等）。
+
+## 计量与审计（v2.7/v2.8）
+
+- **流量计量**：每次 LLM 请求落 SQLite（`meter.db` 的 `llm_usage` 表，token 统计），`GET /api/usage` 按日聚合——商业计费/用量分析打底。
+- **审计日志**：工具执行结果（含 veto 拒绝）、审批请求、阶段/人格切换、错误全留痕（`audit_log` 表），`GET /api/audit` 查询；30 天自动清理。写失败静默跳过，不阻断教学。
 
 ## 会话持久化与自动恢复（v2.4/v2.5）
 
-- 前端左侧滑入面板管理所有会话（📂 按钮打开）：一键保存为 JSON（落盘 `sessions/<导师>/<uuid>.json`）、加载历史会话、删除、导出 Markdown。
+- 前端左侧滑入面板管理所有会话（💬 按钮打开）：一键保存为 JSON（落盘 `sessions/<导师>/<uuid>.json`）、加载历史会话、删除、导出 Markdown。
 - 后端 5 个 CRUD 端点：`GET/POST /api/sessions`、`POST /:sid/load`、`DELETE /:sid`、`GET /:sid/export`。
 - **自动保存（v2.5）**：每轮对话结束自动写入滚动文件 `sessions/<导师>/autosave.json`（消息无变化不重复写盘）。
 - **自动恢复（v2.5）**：服务重启后自动恢复最近会话（消息 + 阶段 + 导师；跨导师查找），并注入「能力以当前工具清单为准」提示破除历史自我锚定；恢复后自动做消息一致性修复与超长压缩。`--fresh` 参数或 `session.autosave: false` 可关闭；`/reset` 会清空自动保存。
@@ -200,13 +251,13 @@ tools: [read, grep, list]     # 可选：工具白名单；缺省=不限制（�
 - **结构化任务**：`todo_write` 创建/更新任务列表，前端 #todoPanel 实时同步。
 - **代码修改**：edit 工具修改后自动快照，回滚无忧。
 
-## 测试与验收映射（v2.6）
+## 测试与验收映射
 
 ```bash
-python -m pytest tests/ -q                  # 全量单元测试（117 用例）
+python -m pytest tests/ -q                  # 全量单元测试（216 用例）
 python scripts/persona_eval.py --check-only # Persona Manifest 静态体检
 python scripts/math_bench.py --fast         # 数学工具基准
 ```
 
-每个功能对应「代码面 → 验收命令」的映射表见 `docs/验收映射.md`——审计/复习直达，含真实链路抽查场景（命令越界拦截、审批令牌、会话自动恢复、导师身份切换）。
+每个功能对应「代码面 → 验收命令」的映射表见 `docs/验收映射.md`——审计/复习直达，含真实链路抽查场景（命令越界拦截、审批令牌、会话自动恢复、导师身份切换、认证 401、语文字词题库完整性）。
 <img src="./images/luna_end.png"/>

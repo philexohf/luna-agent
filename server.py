@@ -10,6 +10,8 @@
 import argparse
 import asyncio
 import json
+import logging
+import os
 import sys
 import threading
 from pathlib import Path
@@ -18,17 +20,42 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from luna_agent.core.agent import TeachingAgent
+from luna_agent.core.auth import (
+    AuthModeError,
+    RateLimiter,
+    TokenSigner,
+    check_password,
+    hash_password,
+    resolve_auth_mode,
+    verify_password_hash,
+)
 from luna_agent.core.llm import LLMClient, LLMConfig
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="GleamLM 露娜智能体")
 _agent: TeachingAgent | None = None
 _config_path: str | None = None
 _base_overrides: dict = {}
+
+# ── 认证（v2.9）：密码登录 + HMAC token；三态 auto/true/false ──────────
+_auth_mode = "disabled"  # enabled / disabled
+_auth_password = ""  # 环境变量明文（启动时读入内存，不落盘）
+_stored_password_hash = ""  # auth_secret.json 的 PBKDF2 hash（运行时改密码落盘）
+_auth_signer: TokenSigner | None = None
+_auth_token_ttl = 86400
+# ── 安全加固（v2.9）：速率限制 + CSP ───────────────────────────────────
+_rate_limiter = RateLimiter(60)
+_csp = ""
+
+
+def _auth_secret_path() -> Path:
+    return Path(__file__).resolve().parent / "auth_secret.json"
 
 # 命令审批：run 工具命中「可审批」命令时，worker 线程发 SSE confirm 事件并阻塞，
 # 前端弹窗后 POST /api/confirm 解锁。单用户场景，全局一份。
@@ -73,10 +100,155 @@ class SaveSessionRequest(BaseModel):
     title: str = ""
 
 
+class LoginRequest(BaseModel):
+    password: str
+
+
+class PasswordRequest(BaseModel):
+    old_password: str = ""
+    new_password: str = ""
+
+
+class ModelRequest(BaseModel):
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    context_tokens: int | None = None
+
+
 def get_agent() -> TeachingAgent:
     if _agent is None:
         raise RuntimeError("agent 未初始化")
     return _agent
+
+
+# ── 安全中间件（v2.9）：速率限制 → token 认证 → CSP 头 ─────────────────
+
+_AUTH_WHITELIST = {"/", "/api/login"}
+
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    path = request.url.path
+
+    # 1. 速率限制（仅 API）
+    if path.startswith("/api/"):
+        key = request.client.host if request.client else "unknown"
+        if not _rate_limiter.allow(key):
+            return JSONResponse({"ok": False, "error": "请求过于频繁，请稍后再试"}, status_code=429)
+
+    # 2. 认证（白名单与静态资源外全部要求 Bearer token）
+    if _auth_mode == "enabled" and path not in _AUTH_WHITELIST and not path.startswith("/static"):
+        header = request.headers.get("authorization", "")
+        token = header[7:] if header.startswith("Bearer ") else ""
+        if not (_auth_signer and _auth_signer.verify(token)):
+            return JSONResponse({"ok": False, "error": "未认证或登录已过期"}, status_code=401)
+
+    response = await call_next(request)
+
+    # 3. CSP 安全头（所有响应）
+    if _csp:
+        response.headers.setdefault("Content-Security-Policy", _csp)
+    return response
+
+
+@app.post("/api/login")
+def login(req: LoginRequest) -> dict:
+    """密码登录 → 签发 HMAC token（TTL 见 auth.token_ttl）。认证关闭时直接放行。"""
+    if _auth_mode != "enabled":
+        return {"ok": True, "token": None, "auth": "disabled"}
+    if _verify_password(req.password):
+        return {"ok": True, "token": _auth_signer.issue(_auth_token_ttl), "auth": "enabled"}
+    return JSONResponse({"ok": False, "error": "密码错误"}, status_code=401)
+
+
+@app.get("/api/settings")
+def settings() -> dict:
+    """设置页汇总：模型生效配置 / API Key 状态 / 认证状态。外观设置走前端 localStorage。"""
+    agent = get_agent()
+    route = agent.llm.config.resolve_route()
+    return {
+        "llm": {
+            "provider": route.id,
+            "model": route.model,
+            "base_url": route.base_url,
+            "context_tokens": route.context_tokens,
+        },
+        "has_api_key": bool(agent.llm.config.effective_api_key()),
+        "auth": {
+            "enabled": _auth_mode == "enabled",
+            "has_password": bool(_auth_password or _stored_password_hash),
+        },
+    }
+
+
+@app.post("/api/model")
+def set_model(req: ModelRequest) -> dict:
+    """运行时切换模型：整体替换覆盖并重建 agent（保留人格/阶段/API Key/对话）。
+
+    字段语义：非空 = 覆盖；null/空 = 清除覆盖（回退 provider 预设）。
+    整体替换而非合并——否则旧 provider 的 model 覆盖会泄漏到新 provider
+    （如 deepseek + 上次残留的 glm-4-flash，设置看似没生效）。
+    """
+    global _agent
+    old = get_agent()
+    overrides: dict = {}
+    if req.provider:
+        overrides["provider"] = str(req.provider).strip()
+    if req.model:
+        overrides["model"] = str(req.model).strip()
+    if req.base_url:
+        overrides["base_url"] = str(req.base_url).strip()
+    if req.context_tokens:
+        try:
+            overrides["context_tokens"] = int(req.context_tokens)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "context_tokens 必须是数字"}
+    if overrides:
+        _base_overrides["llm"] = overrides
+    else:
+        _base_overrides.pop("llm", None)
+    try:
+        new_agent = _build_agent(
+            project_root=old.project_root,
+            phase=old.phase,
+            style=old.style,
+            api_key=old.llm.config.effective_api_key() or None,
+        )
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"模型切换失败: {e}"}
+    _agent = new_agent
+    route = new_agent.llm.config.resolve_route()
+    return {
+        "ok": True,
+        "provider": route.id,
+        "model": route.model,
+        "base_url": route.base_url,
+        "context_tokens": route.context_tokens,
+    }
+
+
+@app.post("/api/password")
+def set_password(req: PasswordRequest) -> dict:
+    """设置/修改访问密码：PBKDF2 hash 落盘 auth_secret.json（明文不落盘），
+    重建 signer（旧 token 全失效）。已启用认证时需旧密码验证。"""
+    global _auth_mode, _auth_signer, _stored_password_hash
+    new_pw = (req.new_password or "").strip()
+    if len(new_pw) < 6:
+        return {"ok": False, "error": "密码至少 6 位"}
+    if _auth_mode == "enabled" and not _verify_password(req.old_password or ""):
+        return {"ok": False, "error": "旧密码错误"}
+    stored = hash_password(new_pw)
+    try:
+        with open(_auth_secret_path(), "w", encoding="utf-8") as f:
+            json.dump({"hash": stored}, f)
+    except OSError as e:
+        return {"ok": False, "error": f"密码保存失败: {e}"}
+    _stored_password_hash = stored
+    _auth_password = ""  # 文件为准（env 在下次启动仍优先）
+    _auth_mode = "enabled"
+    _auth_signer = TokenSigner(stored)
+    return {"ok": True, "auth": "enabled"}
 
 
 def _key_file() -> Path:
@@ -104,11 +276,13 @@ def save_api_key(api_key: str) -> None:
 
 def init_agent(args: argparse.Namespace) -> None:
     global _agent, _config_path, _base_overrides, _approve_timeout
+    global _auth_mode, _auth_password, _stored_password_hash, _auth_signer, _auth_token_ttl, _rate_limiter, _csp
     from luna_agent.core.config import load_config
 
     _config_path = args.config or str(Path(__file__).resolve().parent / "config.yaml")
     _base_overrides = {}
-    _approve_timeout = float(load_config(_config_path, overrides=None).get("permissions").get("approve_timeout", 120.0))
+    cfg = load_config(_config_path, overrides=None)
+    _approve_timeout = float(cfg.get("permissions").get("approve_timeout", 120.0))
     if args.provider:
         _base_overrides["llm"] = {"provider": args.provider}
     if args.base_url:
@@ -118,6 +292,24 @@ def init_agent(args: argparse.Namespace) -> None:
     if args.api_key_env:
         _base_overrides.setdefault("llm", {})["api_key_env"] = args.api_key_env
 
+    # 认证初始化（v2.9）：密码来源 env 优先，其次 auth_secret.json 的 PBKDF2 hash
+    auth_cfg = cfg.get("auth").to_dict()
+    sec_cfg = cfg.get("security").to_dict()
+    _auth_password = os.environ.get("LUNA_AGENT_PASSWORD", "")
+    _stored_password_hash = "" if _auth_password else _load_stored_password_hash()
+    has_cred = bool(_auth_password or _stored_password_hash)
+    try:
+        _auth_mode = resolve_auth_mode(auth_cfg.get("enabled", "auto"), "x" if has_cred else "")
+    except AuthModeError as e:
+        raise RuntimeError(f"认证配置错误: {e}") from e
+    if _auth_mode == "enabled":
+        _auth_signer = TokenSigner(_auth_password or _stored_password_hash)
+        _auth_token_ttl = int(auth_cfg.get("token_ttl", 86400))
+    else:
+        logger.warning("认证未启用（未设置 LUNA_AGENT_PASSWORD / auth_secret.json，auth.enabled=auto）——本地模式，勿暴露公网")
+    _rate_limiter = RateLimiter(int(sec_cfg.get("rate_limit_per_minute", 60)))
+    _csp = str(sec_cfg.get("csp", ""))
+
     _agent = _build_agent(
         project_root=args.project_root,
         phase=args.phase or "plan",
@@ -125,6 +317,25 @@ def init_agent(args: argparse.Namespace) -> None:
         api_key=None,
         fresh=args.fresh,
     )
+
+
+def _load_stored_password_hash() -> str:
+    """读取 auth_secret.json 里的 PBKDF2 hash；缺失/损坏返回空串。"""
+    try:
+        with open(_auth_secret_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return str(data.get("hash", "")).strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def _verify_password(provided: str) -> bool:
+    """按当前密码来源校验：env 明文恒定时间比较 / 落盘 hash PBKDF2 校验。"""
+    if _auth_password:
+        return check_password(provided, _auth_password)
+    if _stored_password_hash:
+        return verify_password_hash(provided, _stored_password_hash)
+    return False
 
 
 def _build_agent(
@@ -208,6 +419,7 @@ def info() -> dict:
         "project_root": agent.project_root,
         "model": agent.llm.config.effective_model(),
         "has_api_key": bool(agent.llm.config.effective_api_key()),
+        "auth_enabled": _auth_mode == "enabled",
         "tools": list(agent.tool_map.keys()),
         "phase": agent.phase,
         "style": agent.style,

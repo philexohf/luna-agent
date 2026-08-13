@@ -66,18 +66,23 @@ CREATE TABLE IF NOT EXISTS session_autosave (
 """
 
 
+_schema_done: set = set()
+
+
 def open_db(db_path: str | Path) -> sqlite3.Connection:
     """打开（必要时创建）数据库并保证 schema 就绪。
 
-    库文件已存在时跳过 DDL（8 条 CREATE 语句在每次连接都执行会拖慢高频写路径，
-    如每次工具调用的审计落库）；仅首次建库时执行 schema。
+    DDL 幂等（IF NOT EXISTS），按库路径每进程只执行一次：进程冷启动后的首次
+    连接会补建上次运行新增的表（如未来迁移添加的 accounts 表）——不能用
+    `path.exists()` 判断（文件存在 ≠ 表齐全，旧库缺新表会静默不建）；
+    高频写路径（每次工具调用的审计落库）不重复执行 DDL。
     """
-    path = Path(db_path)
+    path = Path(db_path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    first_create = not path.exists()
     conn = sqlite3.connect(str(path))
     conn.execute("PRAGMA journal_mode=WAL")
-    if first_create:
+    if path not in _schema_done:
         conn.executescript(_SCHEMA)
         conn.commit()
+        _schema_done.add(path)
     return conn

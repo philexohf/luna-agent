@@ -130,6 +130,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": True,  # L3 学习者画像自动合成
         "threshold": 20,  # 累计 N 条事件后触发
     },
+    "auth": {
+        "enabled": "auto",  # auto（有 LUNA_AGENT_PASSWORD 则启用）/ true（强制，无密码拒绝启动）/ false（显式关闭）
+        "token_ttl": 86400,  # 登录 token 有效秒数（默认 24h）
+    },
+    "security": {
+        "rate_limit_per_minute": 60,  # 每 IP 每分钟 API 请求上限，0=不限
+        "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+    },
     "meter": {
         "enabled": True,  # LLM 流量计量（llm_usage 表落 SQLite，商业计费/用量分析打底）
         "db": "meter.db",  # 相对智能体包根

@@ -16,6 +16,7 @@
 import math
 import os
 import re
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from typing import Optional
@@ -190,10 +191,19 @@ class BGEEncoder:
         self.model_name = model_name
         self._tokenizer = None
         self._model = None
+        self._lock = threading.Lock()
+
+    def loaded(self) -> bool:
+        """模型是否已加载（search 据此决定走向量路还是纯 BM25，绝不在调用线程加载）。"""
+        return self._model is not None
 
     def _ensure(self) -> None:
         if self._model is not None:
             return
+        # 双检锁：warmup 后台线程与检索线程可能并发触发加载，只允许一个真正加载
+        with self._lock:
+            if self._model is not None:
+                return
         import os as _os
 
         # transformers 5.x 加载后仍会探测 adapter 文件（联网 HEAD），仅靠 local_files_only

@@ -5,7 +5,9 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from openai import APIConnectionError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -251,3 +253,49 @@ class TestUsageMetering:
         client = LLMClient(LLMConfig(provider="kimi"))
         list(client.chat_stream([{"role": "user", "content": "hi"}]))
         assert "stream_options" not in fake.chat.completions.last_kwargs
+
+
+class _FlakyOpenAI:
+    """create() 前 N 次抛 APIConnectionError，之后返回 chunks。"""
+
+    def __init__(self, fail_times, chunks):
+        self.calls = 0
+        self.fail_times = fail_times
+        self.chunks = chunks
+
+    def create(self, **kwargs):
+        self.calls += 1
+        if self.calls <= self.fail_times:
+            raise APIConnectionError(request=httpx.Request("POST", "https://api.deepseek.com"))
+        return self.chunks
+
+
+class TestConnectRetry:
+    """连接类失败自动重试（无输出阶段重试安全）；流中途失败不重试。"""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, monkeypatch):
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+        monkeypatch.setattr(llm_mod.time, "sleep", lambda _s: None)  # 免等重试退避
+
+    def test_retries_then_succeeds(self, monkeypatch):
+        fake = _FlakyOpenAI(fail_times=1, chunks=[_text_chunk("ok")])
+        monkeypatch.setattr(llm_mod, "OpenAI", lambda **kw: SimpleNamespace(chat=SimpleNamespace(completions=fake)))
+        client = LLMClient(LLMConfig())
+        assert client.chat([{"role": "user", "content": "hi"}]) == "ok"
+        assert fake.calls == 2  # 第一次失败，重试成功
+
+    def test_exhausted_retries_raise(self, monkeypatch):
+        fake = _FlakyOpenAI(fail_times=2, chunks=[_text_chunk("ok")])
+        monkeypatch.setattr(llm_mod, "OpenAI", lambda **kw: SimpleNamespace(chat=SimpleNamespace(completions=fake)))
+        client = LLMClient(LLMConfig())
+        with pytest.raises(APIConnectionError):
+            client.chat([{"role": "user", "content": "hi"}])
+        assert fake.calls == 2  # 两次都失败，不再多试
+
+    def test_no_retry_when_success_first(self, monkeypatch):
+        fake = _FlakyOpenAI(fail_times=0, chunks=[_text_chunk("ok")])
+        monkeypatch.setattr(llm_mod, "OpenAI", lambda **kw: SimpleNamespace(chat=SimpleNamespace(completions=fake)))
+        client = LLMClient(LLMConfig())
+        assert client.chat([{"role": "user", "content": "hi"}]) == "ok"
+        assert fake.calls == 1

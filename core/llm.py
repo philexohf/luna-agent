@@ -14,14 +14,20 @@ API Key 从环境变量读取，不硬编码。每个 provider 有专属 env var
 
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from openai import OpenAI
+from openai import APIConnectionError, APITimeoutError, OpenAI
 
 from .meter import UsageRecord
 
 logger = logging.getLogger(__name__)
+
+# 连接类失败的重试次数（仅发生在 create() 建立连接阶段——此时尚无任何输出，
+# 重试安全；流中途的失败不重试，避免把半截输出再发一遍）。
+_MAX_CONNECT_RETRIES = 2
+_RETRY_BACKOFF = 1.0
 
 
 # ═══════════════════════ Zone 1: Route（端点差异）═══════════════════════
@@ -43,7 +49,7 @@ _PRESET_ROUTES: dict[str, Route] = {
     "kimi": Route("kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY", context_tokens=8_000),  # 预设 8k 模型；换 32k/128k 模型时同步覆盖
     "qwen": Route("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY", context_tokens=128_000),
     "glm": Route("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY", context_tokens=128_000),
-    "minimax": Route("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY", context_tokens=128_000),  # 国际站；国内站 api.minimaxi.chat/v1 可用 base_url 显式覆盖
+    "minimax": Route("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY", context_tokens=128_000),  # 国际站；国内站 api.minimaxi.com/v1 可用 base_url 显式覆盖
     "openai": Route("openai", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY", usage_in_stream=True, context_tokens=128_000),
 }
 
@@ -170,20 +176,40 @@ class LLMClient:
         """流式对话，返回 OpenAI 流对象。调用方迭代 chunk，自行组合 delta.content / delta.tool_calls。
 
         内部经 _wrap_stream 包装：流结束（含取消）时提取 usage chunk 上报 usage_callback。
+        连接类失败（网络抖动/API 间歇性不可达）在建立连接阶段自动重试——此时尚无输出，
+        重试安全；流中途失败不重试（避免把半截输出再发一遍）。
         """
         kwargs = _build_chat_request(self.config, messages, tools)
-        stream = self._ensure_client().chat.completions.create(**kwargs)
-        return self._wrap_stream(stream, request_type="chat_stream")
+        client = self._ensure_client()
+        for attempt in range(1, _MAX_CONNECT_RETRIES + 1):
+            try:
+                stream = client.chat.completions.create(**kwargs)
+                return self._wrap_stream(stream, request_type="chat_stream")
+            except (APIConnectionError, APITimeoutError) as e:
+                if attempt >= _MAX_CONNECT_RETRIES:
+                    raise
+                logger.warning("LLM 连接失败（第 %d/%d 次），%.1fs 后重试: %s",
+                               attempt, _MAX_CONNECT_RETRIES, _RETRY_BACKOFF, e)
+                time.sleep(_RETRY_BACKOFF)
 
     def _wrap_stream(self, stream, *, request_type: str):
-        """包装底层流：透传 chunk，末尾提取 usage 上报计量（生成器 close 也触发）。"""
+        """包装底层流：透传 chunk，末尾提取 usage 上报计量（生成器 close 也触发）。
+
+        同时记录请求耗时（阻塞排查依据——此前 LLM 请求延迟无任何日志记录）。
+        """
         usage = None
+        started = time.monotonic()
         try:
             for chunk in stream:
                 if getattr(chunk, "usage", None):
                     usage = chunk.usage
                 yield chunk
         finally:
+            elapsed = time.monotonic() - started
+            if elapsed >= 5.0:  # 只记慢请求，正常流式不被日志刷屏
+                logger.info("LLM 请求耗时 %.1fs（%s，%s token）",
+                            elapsed, request_type,
+                            int(getattr(usage, "total_tokens", 0) or 0) if usage else 0)
             self._report_usage(usage, request_type)
 
     def _report_usage(self, usage, request_type: str) -> None:

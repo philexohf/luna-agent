@@ -1,6 +1,6 @@
 llm:
   provider: deepseek   # 支持: deepseek / kimi / qwen / glm / minimax / openai（全部 OpenAI 兼容）
-  base_url: null       # 覆盖 provider 预设端点（如 minimax 国内站 https://api.minimaxi.chat/v1）
+  base_url: null       # 覆盖 provider 预设端点（如 minimax 国内站 https://api.minimaxi.com/v1）
   model: null          # 覆盖 provider 预设模型（如 glm-4-flash / abab6.5s-chat）
   api_key_env: DEEPSEEK_API_KEY   # 覆盖 provider 预设 env（kimi→MOONSHOT_API_KEY 等）
   temperature: 0.4
@@ -198,3 +198,11 @@ audit:
   enabled: true          # 安全轨迹落 SQLite（audit_log 表），与用量同库
   db: meter.db           # 相对智能体包根
   keep_days: 30          # 审计记录保留天数，超过自动清理
+# -------- 认证与会话（v2.9）--------
+auth:
+  enabled: auto          # auto（有 LUNA_AGENT_PASSWORD 则启用认证，否则禁用+警告）/ true（强制，无密码拒绝启动）/ false（显式关闭）
+  token_ttl: 86400       # 登录 token 有效秒数（默认 24h）
+# -------- 安全加固（v2.9）--------
+security:
+  rate_limit_per_minute: 60    # 每 IP 每分钟 API 请求上限，0=不限
+  csp: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"
