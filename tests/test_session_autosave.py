@@ -135,6 +135,98 @@ class TestAgentAutosave:
         assert len(fresh_agent.messages) == 3  # 2 条历史 + 1 条恢复提示
         assert fresh_agent.messages[0]["content"] == "你好"
 
+    def test_max_history_auto_derived_from_model(self, tmp_path, monkeypatch):
+        """未配置 max_history_chars 时按模型上下文窗口推导（deepseek 1M × 1.2 × 0.8）。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        assert agent.max_history_chars == 960_000
+
+    def test_trim_preserves_canonical_history(self, tmp_path, monkeypatch):
+        """outbound view 分离：硬截断只推进边界，canonical 历史一条不少。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        agent.messages = [{"role": "user", "content": "x" * 30}] * 20
+        agent.max_history_chars = 100
+        agent._compressor = None
+        before = list(agent.messages)
+        agent._trim_history(allow_llm=False)
+        assert agent.messages == before  # canonical 不变
+        assert agent._compaction_boundary > 0
+        assert agent._chars(agent._outbound_messages()) <= 100
+
+    def test_outbound_view_contains_new_messages(self, tmp_path, monkeypatch):
+        """压缩后新消息追加到 canonical，自动出现在发送视图尾部。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        agent.messages = [{"role": "user", "content": "y" * 400}] * 10
+        agent.max_history_chars = 150
+        agent._compressor = None
+        agent._trim_history(allow_llm=False)
+        agent.messages.append({"role": "user", "content": "新的问题"})
+        outbound = agent._outbound_messages()
+        assert outbound[-1]["content"] == "新的问题"
+
+    def test_trim_llm_compaction_folds_summary(self, tmp_path, monkeypatch):
+        """LLM 压缩：推进边界 + 折叠摘要；canonical 不动。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+
+        class FakeCompressor:
+            def summarize(self, messages, prior_summary=""):
+                return "早期对话摘要"
+
+        agent._compressor = FakeCompressor()
+        agent._compression_keep_recent = 2
+        agent.messages = [{"role": "user", "content": "z" * 200}] * 6
+        agent.max_history_chars = 300
+        before = list(agent.messages)
+        agent._trim_history(allow_llm=True)
+        assert agent.messages == before
+        # 压缩后摘要 + 2 条尾部仍超 300 字符 → 边界推进兜底再跳 1 条
+        assert agent._compaction_boundary == 5
+        assert "[上下文摘要" in agent._outbound_messages()[0]["content"]
+        assert "早期对话摘要" in agent._outbound_messages()[0]["content"]
+        assert agent._chars(agent._outbound_messages()) <= 300
+
+    def test_prune_clears_old_tool_outputs_view_only(self, tmp_path, monkeypatch):
+        """prune：旧工具结果只在发送视图替换为占位标记，canonical 保留原文。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        agent.max_history_chars = 10000
+        agent._compressor = None
+        # 3 轮：每轮 user + assistant(tool_calls) + tool(大输出)
+        for i in range(3):
+            agent.messages.append({"role": "user", "content": f"问题{i}"})
+            agent.messages.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"t{i}", "type": "function", "function": {"name": "read", "arguments": "{}"}}]})
+            agent.messages.append({"role": "tool", "tool_call_id": f"t{i}", "content": "文件内容" * 200})
+        old_tool = agent.messages[2]
+        assert old_tool["content"].startswith("文件内容")
+        agent._prune_tool_outputs(protect_turns=2)
+        outbound = agent._outbound_messages()
+        tool_views = [m for m in outbound if m.get("role") == "tool"]
+        assert len(tool_views) == 3
+        assert tool_views[0]["content"] == "[旧工具结果已清理]"  # 最旧一轮被清
+        assert "文件内容" in tool_views[1]["content"]  # 保护区内不动
+        assert old_tool["content"].startswith("文件内容")  # canonical 原文保留
+
+    def test_measured_token_trigger_compacts(self, tmp_path, monkeypatch):
+        """实测 token 触发：字符未超限但上次 prompt_tokens 达预算 → 仍压缩。"""
+        from types import SimpleNamespace
+
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        agent.max_history_chars = 10_000_000  # 字符通道永不触发
+        agent.llm.last_usage = SimpleNamespace(prompt_tokens=900_000)  # ≥ 1M × 0.8
+
+        calls = []
+
+        class FakeCompressor:
+            def summarize(self, messages, prior_summary=""):
+                calls.append(prior_summary)
+                return "实测触发的摘要"
+
+        agent._compressor = FakeCompressor()
+        agent._compression_keep_recent = 2
+        agent.messages = [{"role": "user", "content": "y" * 50}] * 6
+        agent._trim_history(allow_llm=True)
+        assert calls == [""]
+        assert agent._compaction_boundary == 4
+        assert agent._compaction_summary == "实测触发的摘要"
+
     def test_fresh_skips_restore(self, tmp_path, monkeypatch):
         agent = self._mk_agent(tmp_path, monkeypatch)
         agent.messages = [{"role": "user", "content": "你好"}]

@@ -85,6 +85,13 @@ class TestRoutePresets:
         assert LLMConfig(provider="deepseek").resolve_route().usage_in_stream is True
         assert LLMConfig(provider="kimi").resolve_route().usage_in_stream is False
 
+    def test_context_tokens_preset_and_override(self):
+        """契约：resolve_route 透传 context_tokens；显式配置优先（历史压缩上限的依据）。"""
+        assert LLMConfig().resolve_route().context_tokens == 1_000_000
+        assert LLMConfig(provider="kimi").resolve_route().context_tokens == 8_000
+        assert LLMConfig(provider="qwen").resolve_route().context_tokens == 128_000
+        assert LLMConfig(provider="deepseek", context_tokens=64_000).resolve_route().context_tokens == 64_000
+
 
 class TestOverrides:
     def test_explicit_base_url_model_env_win(self):

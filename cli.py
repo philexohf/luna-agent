@@ -70,6 +70,7 @@ def build_agent(args: argparse.Namespace) -> TeachingAgent:
         api_key_env=cfg.get("llm").api_key_env,
         temperature=cfg.get("llm").temperature,
         max_tokens=cfg.get("llm").max_tokens,
+        context_tokens=cfg.get("llm").context_tokens,
     )
     return TeachingAgent(
         llm=LLMClient(llm_cfg),

@@ -45,6 +45,45 @@ def _messages(n):
     return msgs
 
 
+def _llm_capturing(response):
+    """返回 (llm, messages_box)：chat() 记录收到的消息供断言。"""
+
+    class CapturingLLM:
+        def __init__(self):
+            self.messages = []
+
+        def chat(self, messages):
+            self.messages.append(messages)
+            return response
+
+    llm = CapturingLLM()
+    return llm
+
+
+class TestAnchoredSummary:
+    """锚定摘要（对齐 OpenCode）：有旧摘要时要求更新合并而非重新生成。"""
+
+    def test_summarize_without_prior(self):
+        llm = _llm_capturing("新摘要")
+        c = ContextCompressor(llm)
+        out = c.summarize([{"role": "user", "content": "旧对话"}])
+        assert out == "新摘要"
+        assert "<previous-summary>" not in llm.messages[0][0]["content"]
+
+    def test_summarize_with_prior_requests_update(self):
+        llm = _llm_capturing("更新后的摘要")
+        c = ContextCompressor(llm)
+        c.summarize([{"role": "user", "content": "新对话"}], prior_summary="旧摘要内容")
+        system = llm.messages[0][0]["content"]
+        assert "<previous-summary>" in system
+        assert "旧摘要内容" in system
+        assert "更新" in system
+
+    def test_summarize_prior_failure_returns_empty(self):
+        c = ContextCompressor(_llm_raising())
+        assert c.summarize([{"role": "user", "content": "x"}], prior_summary="旧") == ""
+
+
 class TestContextCompressor:
     def test_no_compress_below_threshold(self):
         c = ContextCompressor(_llm_returning("摘要"))

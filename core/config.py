@@ -22,11 +22,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "api_key_env": "DEEPSEEK_API_KEY",
         "temperature": 0.4,
         "max_tokens": 2048,
+        "context_tokens": None,  # 覆盖模型上下文窗口（token）；None=按 provider 预设（deepseek 1M / kimi 8K 等）
     },
     "agent": {
         "max_turns": 100,
         "max_debug_rounds": 3,
-        "max_history_chars": 16000,  # 对话历史字符上限，超出修剪最早消息
+        "max_history_chars": 0,  # 对话历史压缩上限；0=按模型上下文窗口自动推导（token × 1.2 × 0.8）
         "persona_path": None,  # None → luna_agent/prompts/system.md
         "skills_dir": None,  # None → luna_agent/prompts/skills
     },
@@ -35,27 +36,27 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "luna": {
             "role": "理性架构导师",
             "style": "luna",
-            "skills": ["readiness", "math-tutor", "verify", "quiz", "gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
         },
         "artemis": {
             "role": "实干执行导师",
             "style": "artemis",
-            "skills": ["readiness", "math-tutor", "scaffold", "scenario", "quiz", "plan"],
+            "skills": ["readiness", "math-tutor", "verify", "scaffold", "scenario", "quiz", "chinese", "plan"],
         },
         "ishtar": {
             "role": "攻坚鞭策导师",
             "style": "ishtar",
-            "skills": ["readiness", "math-tutor", "verify", "quiz", "diagnose", "deep-probe", "escalate", "correct"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "diagnose", "deep-probe", "escalate", "correct"],
         },
         "aurora": {
             "role": "远景规划导师",
             "style": "aurora",
-            "skills": ["readiness", "math-tutor", "verify", "quiz", "plan", "target", "moderate", "review"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "plan", "target", "moderate", "review"],
         },
         "ostara": {
             "role": "轻松启蒙导师",
             "style": "ostara",
-            "skills": ["readiness", "math-tutor", "verify", "quiz", "fun", "translate", "rebuild", "simplify"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "fun", "translate", "rebuild", "simplify"],
         },
     },
     "permissions": {

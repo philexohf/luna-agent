@@ -1,0 +1,326 @@
+{
+  "version": 1,
+  "note": "受控语文题库（五年级字词）。所有条目人工核对：answer 必须出现在 options 中。只出「哪个正确」题。",
+  "items": [
+    {
+      "id": "poly-001",
+      "kind": "polyphone",
+      "question": "「倔强」的「强」读什么？",
+      "options": ["qiáng", "qiǎng", "jiàng", "qiáng 和 jiàng 都对"],
+      "answer": "jiàng",
+      "explanation": "倔强的「强」读 jiàng（固执、不服软）。qiáng 表示强大有力（坚强、强大），qiǎng 表示勉强（勉强、强迫）。只有「倔强」这个词用 jiàng，单独记住它就行。"
+    },
+    {
+      "id": "poly-002",
+      "kind": "polyphone",
+      "question": "「处理」的「处」读什么？",
+      "options": ["chǔ", "chù", "chū", "两个读音都对"],
+      "answer": "chǔ",
+      "explanation": "「处」作动词（处理、处罚、相处）读 chǔ（三声）；作名词表示地方（到处、住处、处所）读 chù（四声）。处理是动词，读 chǔ。"
+    },
+    {
+      "id": "poly-003",
+      "kind": "polyphone",
+      "question": "「处所」的「处」读什么？",
+      "options": ["chǔ", "chù", "chū", "两个读音都对"],
+      "answer": "chù",
+      "explanation": "「处所」的「处」表示地方，是名词义，读 chù（四声）。「处」作动词（处理、相处）才读 chǔ（三声）。"
+    },
+    {
+      "id": "poly-004",
+      "kind": "polyphone",
+      "question": "「朝阳」的「朝」读什么？",
+      "options": ["cháo", "zhāo", "chāo", "两个读音都对"],
+      "answer": "zhāo",
+      "explanation": "「朝阳」指早晨的太阳，与早晨有关读 zhāo（朝气、朝霞、今朝）。表示朝向、朝代读 cháo（朝向、朝廷、朝代）。记法：跟早晨有关 zhāo，跟方向/朝代有关 cháo。"
+    },
+    {
+      "id": "poly-005",
+      "kind": "polyphone",
+      "question": "「迫击炮」的「迫」读什么？",
+      "options": ["pò", "pǎi", "pāi", "pēi"],
+      "answer": "pǎi",
+      "explanation": "「迫」绝大多数情况读 pò（迫害、迫切、压迫），只有「迫击炮」这个词读 pǎi。单独记住这个特殊词就行。"
+    },
+    {
+      "id": "poly-006",
+      "kind": "polyphone",
+      "question": "「重复」的「重」读什么？",
+      "options": ["zhòng", "chóng", "zhǒng", "两个读音都对"],
+      "answer": "chóng",
+      "explanation": "「重」表示再一次、重复读 chóng（重新、重逢、重复）；表示分量大读 zhòng（重量、重要、沉重）。"
+    },
+    {
+      "id": "poly-007",
+      "kind": "polyphone",
+      "question": "「重量」的「重」读什么？",
+      "options": ["zhòng", "chóng", "zhǒng", "两个读音都对"],
+      "answer": "zhòng",
+      "explanation": "「重」表示分量大读 zhòng（重量、重要）；表示再一次读 chóng（重新、重复）。"
+    },
+    {
+      "id": "poly-008",
+      "kind": "polyphone",
+      "question": "「似的」的「似」读什么？",
+      "options": ["sì", "shì", "sī", "两个读音都对"],
+      "answer": "shì",
+      "explanation": "「似」只有「似的」这个词读 shì，其余情况（似乎、相似、类似）都读 sì。单独记住「似的 shì」这个特例。"
+    },
+    {
+      "id": "poly-009",
+      "kind": "polyphone",
+      "question": "「人参」的「参」读什么？",
+      "options": ["cān", "shēn", "cēn", "sān"],
+      "answer": "shēn",
+      "explanation": "「参」有三个读音：参加读 cān，参差不齐读 cēn，人参读 shēn。人参的「参」读 shēn。"
+    },
+    {
+      "id": "poly-010",
+      "kind": "polyphone",
+      "question": "「音乐」的「乐」读什么？",
+      "options": ["lè", "yuè", "yào", "两个读音都对"],
+      "answer": "yuè",
+      "explanation": "「乐」表示快乐读 lè（快乐、乐趣），表示音乐读 yuè（音乐、乐器、乐队）。"
+    },
+    {
+      "id": "poly-011",
+      "kind": "polyphone",
+      "question": "「记载」的「载」读什么？",
+      "options": ["zǎi", "zài", "zāi", "两个读音都对"],
+      "answer": "zǎi",
+      "explanation": "「载」表示记录、刊登读 zǎi（记载、登载、刊载）；表示装载、充满读 zài（载重、装载、满载）。"
+    },
+    {
+      "id": "poly-012",
+      "kind": "polyphone",
+      "question": "「薄雾」的「薄」读什么？",
+      "options": ["báo", "bó", "bò", "两个读音都对"],
+      "answer": "bó",
+      "explanation": "「薄」有三个读音：báo 用于口语独立成词（薄饼、被子很薄），bó 用于书面词语（薄弱、薄雾、单薄），bò 只用于薄荷。「薄雾」是书面词语，读 bó。"
+    },
+    {
+      "id": "poly-013",
+      "kind": "polyphone",
+      "question": "「模样」的「模」读什么？",
+      "options": ["mó", "mú", "mō", "两个读音都对"],
+      "answer": "mú",
+      "explanation": "「模」表示规范、标准读 mó（模型、模范、规模）；表示形状、样子读 mú（模样、模子、一模一样）。"
+    },
+    {
+      "id": "poly-014",
+      "kind": "polyphone",
+      "question": "「剥削」的「剥」读什么？",
+      "options": ["bō", "bāo", "bōu", "两个读音都对"],
+      "answer": "bō",
+      "explanation": "「剥」在书面复合词中读 bō（剥削、剥夺）；口语中单用读 bāo（剥花生、剥皮）。"
+    },
+    {
+      "id": "look-001",
+      "kind": "lookalike",
+      "question": "下列哪个词写法正确？",
+      "options": ["辨别", "辩别", "辫别", "瓣别"],
+      "answer": "辨别",
+      "explanation": "「辨」中间是「刂」旁加一点（分辨要靠眼和心），辨别、分辨用「辨」。辩论用「辩」（言字旁，说话），辫子用「辫」（绞丝旁，像编的丝线），花瓣用「瓣」（中间是「瓜」，花瓣像瓜瓣）。"
+    },
+    {
+      "id": "look-002",
+      "kind": "lookalike",
+      "question": "下列哪个词写法正确？",
+      "options": ["花瓣", "花辨", "花辫", "花辩"],
+      "answer": "花瓣",
+      "explanation": "花瓣的「瓣」读 bàn（四声），中间是「瓜」——花瓣、蒜瓣、豆瓣。注意跟「辨、辩、辫」区分：它们读 biàn（四声同音，写法不同）。"
+    },
+    {
+      "id": "look-003",
+      "kind": "lookalike",
+      "question": "下列哪个词写法正确？",
+      "options": ["辩论", "辨论", "辫论", "瓣论"],
+      "answer": "辩论",
+      "explanation": "辩论要说话，所以用言字旁的「辩」。分辨、辨别用「辨」，辫子用「辫」，花瓣用「瓣」。"
+    },
+    {
+      "id": "look-004",
+      "kind": "lookalike",
+      "question": "下列哪个词写法正确？",
+      "options": ["辫子", "辨子", "辩子", "瓣子"],
+      "answer": "辫子",
+      "explanation": "辫子像编起来的丝线，所以用绞丝旁的「辫」。分辨用「辨」，辩论用「辩」，花瓣用「瓣」。"
+    },
+    {
+      "id": "look-005",
+      "kind": "lookalike",
+      "question": "「再接再厉」中最后一个字怎么写？",
+      "options": ["厉", "励", "历", "力"],
+      "answer": "厉",
+      "explanation": "再接再厉的「厉」是磨砺、奋起的意思（同「厉兵秣马」的厉），不是「鼓励」的「励」。意思是一次又一次继续努力。"
+    },
+    {
+      "id": "look-006",
+      "kind": "lookalike",
+      "question": "「迫不及待」中第三个字怎么写？",
+      "options": ["及", "急", "既", "即"],
+      "answer": "及",
+      "explanation": "迫不及待的「及」是来得及、赶上的意思——急得来不及等待。不是「着急」的「急」。"
+    },
+    {
+      "id": "look-007",
+      "kind": "lookalike",
+      "question": "「川流不息」中第一个字怎么写？",
+      "options": ["川", "穿", "串", "传"],
+      "answer": "川",
+      "explanation": "川流不息是像河流一样流个不停，「川」就是河流。不是「穿过」的「穿」。"
+    },
+    {
+      "id": "look-008",
+      "kind": "lookalike",
+      "question": "表示「很了不起、难以对付」时，哪个词写法正确？",
+      "options": ["厉害", "励害", "历害", "利害"],
+      "answer": "厉害",
+      "explanation": "「厉害」用磨砺的「厉」（厉害、严厉、变本加厉）。「励」只用于鼓励、奖励、勉励。「利害」是另一个词，表示利益和害处，不能混用。"
+    },
+    {
+      "id": "look-009",
+      "kind": "lookalike",
+      "question": "「变本加厉」中最后一个字怎么写？",
+      "options": ["厉", "励", "历", "利"],
+      "answer": "厉",
+      "explanation": "变本加厉的「厉」是厉害、猛烈的意思（比原来更加厉害），跟「鼓励」的「励」无关。"
+    },
+    {
+      "id": "look-010",
+      "kind": "lookalike",
+      "question": "「谈笑风生」中最后一个字怎么写？",
+      "options": ["生", "声", "升", "胜"],
+      "answer": "生",
+      "explanation": "谈笑风生的「生」是生出、产生的意思——谈话间风趣的话语不断产生。不是「声音」的「声」。"
+    },
+    {
+      "id": "look-011",
+      "kind": "lookalike",
+      "question": "「按部就班」中第二个字怎么写？",
+      "options": ["部", "步", "布", "不"],
+      "answer": "部",
+      "explanation": "按部就班的「部」指门类、次序——按照规定的次序办事。不是「脚步」的「步」。"
+    },
+    {
+      "id": "look-012",
+      "kind": "lookalike",
+      "question": "「病入膏肓」中最后一个字怎么写？",
+      "options": ["肓", "盲", "忙", "茫"],
+      "answer": "肓",
+      "explanation": "病入膏肓的「肓」读 huāng，下面是「月」（肉）——膏肓指心尖脂肪和心脏之间的部位，病到了那里就没法治了。跟「盲」（máng，目字旁）读音不同。"
+    },
+    {
+      "id": "look-013",
+      "kind": "lookalike",
+      "question": "「针砭时弊」中第二个字怎么写？",
+      "options": ["砭", "贬", "鞭", "边"],
+      "answer": "砭",
+      "explanation": "针砭时弊的「砭」读 biān，是石针的意思——用针扎穴位治病，比喻指出问题、批评缺点。跟「贬低」的「贬」（biǎn，三声）不同字不同音。"
+    },
+    {
+      "id": "look-014",
+      "kind": "lookalike",
+      "question": "「一诺千金」中最后一个字怎么写？",
+      "options": ["金", "斤", "今", "津"],
+      "answer": "金",
+      "explanation": "一诺千金的「金」是金子——一个承诺价值千金，形容说话算数、极守信用。不是「斤两」的「斤」。"
+    },
+    {
+      "id": "idiom-001",
+      "kind": "idiom",
+      "question": "「再接再（）」的括号里应填哪个字？",
+      "options": ["厉", "励", "历", "力"],
+      "answer": "厉",
+      "explanation": "再接再厉的「厉」是磨砺、奋起的意思（同「厉兵秣马」）。很多人误写「励」（鼓励），但正确是「厉」。"
+    },
+    {
+      "id": "idiom-002",
+      "kind": "idiom",
+      "question": "「迫不及（）」的括号里应填哪个字？",
+      "options": ["及", "急", "既", "即"],
+      "answer": "及",
+      "explanation": "迫不及待的「及」是来得及的意思——急得来不及等待。误写成「急」是常见错误。"
+    },
+    {
+      "id": "idiom-003",
+      "kind": "idiom",
+      "question": "「（）流不息」的括号里应填哪个字？",
+      "options": ["川", "穿", "串", "传"],
+      "answer": "川",
+      "explanation": "川流不息的「川」是河流——像河水一样流个不停。"
+    },
+    {
+      "id": "idiom-004",
+      "kind": "idiom",
+      "question": "「谈笑风（）」的括号里应填哪个字？",
+      "options": ["生", "声", "升", "胜"],
+      "answer": "生",
+      "explanation": "谈笑风生的「生」是产生的意思——风趣的话不断产生。不是「声音」的「声」。"
+    },
+    {
+      "id": "idiom-005",
+      "kind": "idiom",
+      "question": "「按（）就班」的括号里应填哪个字？",
+      "options": ["部", "步", "布", "不"],
+      "answer": "部",
+      "explanation": "按部就班的「部」指门类、次序——按规定的次序办事。不是「脚步」的「步」。"
+    },
+    {
+      "id": "idiom-006",
+      "kind": "idiom",
+      "question": "「病入膏（）」的括号里应填哪个字？",
+      "options": ["肓", "盲", "忙", "茫"],
+      "answer": "肓",
+      "explanation": "膏肓的「肓」读 huāng，下面是「月」（肉字旁变形）。跟「盲」（máng）不同音不同字。"
+    },
+    {
+      "id": "idiom-007",
+      "kind": "idiom",
+      "question": "「变本加（）」的括号里应填哪个字？",
+      "options": ["厉", "励", "历", "利"],
+      "answer": "厉",
+      "explanation": "变本加厉的「厉」是厉害的意思——比原来更加厉害。"
+    },
+    {
+      "id": "idiom-008",
+      "kind": "idiom",
+      "question": "「一诺千（）」的括号里应填哪个字？",
+      "options": ["金", "斤", "今", "津"],
+      "answer": "金",
+      "explanation": "一诺千金的「金」是金子——一个承诺价值千金，形容极守信用。"
+    },
+    {
+      "id": "idiom-009",
+      "kind": "idiom",
+      "question": "「美（）美奂」的括号里应填哪个字？",
+      "options": ["轮", "伦", "仑", "论"],
+      "answer": "轮",
+      "explanation": "美轮美奂的「轮」指高大（古代房屋轮奂：高大华美）。不是「伦理」的「伦」。"
+    },
+    {
+      "id": "idiom-010",
+      "kind": "idiom",
+      "question": "「不（）其数」的括号里应填哪个字？",
+      "options": ["计", "记", "纪", "既"],
+      "answer": "计",
+      "explanation": "不计其数的「计」是计算——多得没法计算数目。不是「记录」的「记」。"
+    },
+    {
+      "id": "idiom-011",
+      "kind": "idiom",
+      "question": "「（）然一新」的括号里应填哪个字？",
+      "options": ["焕", "换", "涣", "幻"],
+      "answer": "焕",
+      "explanation": "焕然一新的「焕」是光亮的火字旁（焕发、焕然）——光彩夺目、面貌一新。不是「更换」的「换」。"
+    },
+    {
+      "id": "idiom-012",
+      "kind": "idiom",
+      "question": "「（）流而上」的括号里应填哪个字？",
+      "options": ["逆", "溺", "匿", "奕"],
+      "answer": "逆",
+      "explanation": "逆流而上的「逆」是反方向——迎着水流的方向向上走，比喻迎着困难前进。"
+    }
+  ]
+}

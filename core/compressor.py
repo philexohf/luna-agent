@@ -38,6 +38,10 @@ COMPRESSION_PROMPT = """请将以下教学对话历史压缩为结构化摘要�
 
 压缩字数限制：不超过 500 字中文。只输出上述格式的 Markdown，不要任何额外解释或前缀。"""
 
+# 锚定摘要（对齐 OpenCode）：有旧摘要时要求「更新合并」而非重新生成——
+# 保留仍真实的内容、删除过时内容、合并新事实，输出保持恒长不随压缩次数增长。
+COMPRESSION_UPDATE_SUFFIX = """\n\n上面附有 <previous-summary> 锚定摘要块。请更新它，而不是重新生成：保留其中仍然真实的内容、删除已过时的内容、把新对话的事实合并进去。输出是更新后的完整摘要（不是差异列表）。"""
+
 
 class ContextCompressor:
     """用 LLM 压缩对话历史的早期部分为结构化摘要。
@@ -108,13 +112,25 @@ class ContextCompressor:
     # Internal helpers
     # -----------------------------------------------------------------
 
-    def _summarize(self, messages: list[dict[str, Any]]) -> str:
+    def summarize(self, messages: list[dict[str, Any]], prior_summary: str = "") -> str:
+        """公开的纯摘要入口：总结一组消息，返回摘要文本（失败返回空字符串）。
+
+        供边界式压缩使用（agent 管理 canonical/outbound 分离，只需摘要本身）。
+        prior_summary 非空时走锚定摘要：要求 LLM 更新旧摘要而非重新生成
+        （保留仍真实的内容、删除过时内容、合并新事实），摘要保持恒长。
+        """
+        return self._summarize(messages, prior_summary=prior_summary)
+
+    def _summarize(self, messages: list[dict[str, Any]], prior_summary: str = "") -> str:
         """调 LLM 生成对话摘要；失败返回空字符串。"""
         compressed = self._build_compression_text(messages)
         if not compressed:
             return ""
+        system = COMPRESSION_PROMPT
+        if prior_summary:
+            system += f"\n\n<previous-summary>\n{prior_summary[:2000]}\n</previous-summary>" + COMPRESSION_UPDATE_SUFFIX
         llm_messages = [
-            {"role": "system", "content": COMPRESSION_PROMPT},
+            {"role": "system", "content": system},
             {"role": "user", "content": compressed},
         ]
         try:

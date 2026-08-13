@@ -35,15 +35,16 @@ class Route:
     api_key_env: str
     supports_tools: bool = True
     usage_in_stream: bool = False  # 流式响应是否支持 stream_options.include_usage（token 计量）
+    context_tokens: int = 128_000  # 上下文窗口（token）：agent 据此推导历史压缩上限，可用 llm.context_tokens 覆盖
 
 
 _PRESET_ROUTES: dict[str, Route] = {
-    "deepseek": Route("deepseek", "https://api.deepseek.com", "deepseek-chat", "DEEPSEEK_API_KEY", usage_in_stream=True),  # 官方文档确认支持 include_usage
-    "kimi": Route("kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY"),
-    "qwen": Route("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY"),
-    "glm": Route("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY"),
-    "minimax": Route("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY"),  # 国际站；国内站 api.minimaxi.chat/v1 可用 base_url 显式覆盖
-    "openai": Route("openai", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY", usage_in_stream=True),
+    "deepseek": Route("deepseek", "https://api.deepseek.com", "deepseek-chat", "DEEPSEEK_API_KEY", usage_in_stream=True, context_tokens=1_000_000),  # v4 pro 上下文 1M；旧模型可用 context_tokens 覆盖
+    "kimi": Route("kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY", context_tokens=8_000),  # 预设 8k 模型；换 32k/128k 模型时同步覆盖
+    "qwen": Route("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY", context_tokens=128_000),
+    "glm": Route("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY", context_tokens=128_000),
+    "minimax": Route("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY", context_tokens=128_000),  # 国际站；国内站 api.minimaxi.chat/v1 可用 base_url 显式覆盖
+    "openai": Route("openai", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY", usage_in_stream=True, context_tokens=128_000),
 }
 
 
@@ -91,6 +92,7 @@ class LLMConfig:
     temperature: float = 0.4
     max_tokens: int = 2048
     timeout: float = 120.0
+    context_tokens: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     def resolve_route(self) -> Route:
@@ -108,6 +110,7 @@ class LLMConfig:
             api_key_env=self.api_key_env or preset.api_key_env,
             supports_tools=preset.supports_tools,
             usage_in_stream=preset.usage_in_stream,
+            context_tokens=self.context_tokens or preset.context_tokens,
         )
 
     def effective_base_url(self) -> str:
@@ -129,6 +132,7 @@ class LLMClient:
         self.config = config or LLMConfig()
         self._client: OpenAI | None = None
         self.usage_callback: Callable[[UsageRecord], None] | None = None  # 流量计量：agent 层挂 Meter.record
+        self.last_usage: UsageRecord | None = None  # 上次请求实测用量（provider usage 上报），压缩触发依据
 
     def _ensure_client(self) -> OpenAI:
         if self._client is None:
@@ -184,8 +188,6 @@ class LLMClient:
 
     def _report_usage(self, usage, request_type: str) -> None:
         """流结束后上报用量记录；无 usage（provider 不支持或请求被取消）也记一条请求。"""
-        if not self.usage_callback:
-            return
         route = self.config.resolve_route()
         record = UsageRecord(
             provider=route.id,
@@ -195,6 +197,9 @@ class LLMClient:
             completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0,
             total_tokens=int(getattr(usage, "total_tokens", 0) or 0) if usage else 0,
         )
+        self.last_usage = record  # 实测 token 数（压缩触发依据，比字符启发式准确）
+        if not self.usage_callback:
+            return
         try:
             self.usage_callback(record)
         except Exception:  # noqa: BLE001 — 计量失败不阻断对话

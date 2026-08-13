@@ -77,7 +77,14 @@ class TeachingAgent:
         cfg = self.config
         self.max_turns = int(cfg.get("agent").get("max_turns", 6))
         self.max_debug_rounds = int(cfg.get("agent").get("max_debug_rounds", 3))
-        self.max_history_chars = int(cfg.get("agent").get("max_history_chars", 16000))
+        # 上下文压缩上限：0/未配置时按模型上下文窗口自动推导（1 token ≈ 1.2 字符，
+        # 再留 20% 余量给输出与 system prompt）。1M 上下文的模型不应在 1.6 万字符就压缩。
+        configured_chars = int(cfg.get("agent").get("max_history_chars", 0) or 0)
+        if configured_chars > 0:
+            self.max_history_chars = configured_chars
+        else:
+            ctx_tokens = cfg.get("llm").get("context_tokens") or self.llm.config.resolve_route().context_tokens
+            self.max_history_chars = int(int(ctx_tokens) * 1.2 * 0.8)
         self.interactive_confirm = (
             interactive_confirm
             if interactive_confirm is not None
@@ -206,6 +213,10 @@ class TeachingAgent:
         self._tools_enabled = bool(tools_enabled)
         self._rag_enabled = bool(rag_enabled) and self.rag is not None
         self.messages: list[dict[str, Any]] = []
+        # 压缩状态（outbound view 分离）：canonical 历史永不裁剪，压缩只推进边界 + 折叠摘要
+        self._compaction_summary = ""  # 原始摘要文本（_outbound_messages 里包装成系统块）
+        self._compaction_boundary = 0
+        self._pruned_tools: set[int] = set()  # 已清空内容的旧工具消息（对象 id 集合），只影响发送视图
         self.phase = phase if phase in ("plan", "execute") else "plan"
         # prompt 素材文件缓存：key=路径，value=(mtime, content)，mtime 变化自动失效
         self._prompt_file_cache: dict[str, tuple[float, str]] = {}
@@ -337,6 +348,9 @@ class TeachingAgent:
         self.profile = LearnerProfile(mem_base, user_id=self.user_id)
         self.system_prompt = self._build_system_prompt()
         self.messages = []  # 性格切换即新基调，重置对话历史
+        self._compaction_summary = ""
+        self._compaction_boundary = 0
+        self._pruned_tools = set()
         self.tracer.append(TraceEvent(
             ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
             event_type="style_change", surface="chat",
@@ -550,10 +564,11 @@ class TeachingAgent:
         allow_tools=False 时以纯文本模式调用（不传 tools），
         用于强制收尾阶段，防止模型无限调用工具。
         """
-        # 防御：发送前双向修复消息一致性（孤儿 tool / 无响应 tool_calls），
-        # 否则 API 400 "tool must be a response to a preceding tool_calls"
+        # 发送视图 = system prompt + 压缩视图（摘要 + 原文尾部）；修复放在视图副本上，
+        # canonical 历史不因发送前的修复被改写
         self._repair_messages()
-        messages = [{"role": "system", "content": self.system_prompt}, *self.messages]
+        outbound = self._repair_list(list(self._outbound_messages()))
+        messages = [{"role": "system", "content": self.system_prompt}, *outbound]
         tools = [t.schema() for t in self.tools] if (allow_tools and self._tools_enabled) else None
         response = self.llm.chat_stream(messages, tools=tools)
         tool_calls: dict[int, dict[str, Any]] = {}
@@ -659,60 +674,137 @@ class TeachingAgent:
 
     # ---------- 主循环 ----------
 
-    def _trim_history(self, on_text: Callable[[str], None] | None = None, allow_llm: bool = True) -> None:
-        """对话历史管理：LLM 压缩 + 硬截断兜底。
+    # 压缩状态（OpenWorker 模式：canonical 历史永不修改）：
+    # self.messages 是完整落盘历史；_compaction_boundary 之前的消息被折叠进
+    # _compaction_summary，发送给模型的 outbound view = 摘要块 + boundary 后的原文尾部。
 
-        正常流：超出 max_history_chars 时，调压缩器生成早期对话的结构化摘要，
-        保留最近 N 轮不压缩。压缩失败时自动降级为简单截断。
+    def _outbound_messages(self) -> list[dict[str, Any]]:
+        """发送视图：压缩摘要块（若已压缩）+ 边界后的原文尾部。
+
+        canonical 历史（self.messages）永不被裁剪——落盘会话保持完整可追溯，
+        裁剪只影响发给模型的部分（对齐 OpenWorker/OpenCode compaction 设计）。
+        prune 过的旧工具结果在视图里替换为占位标记（canonical 仍保留原文）。
+        """
+        head: list[dict[str, Any]] = []
+        if self._compaction_summary:
+            head.append({
+                "role": "system",
+                "content": (
+                    "[上下文摘要 — 早期对话已压缩]\n\n"
+                    + self._compaction_summary
+                    + "\n\n[摘要结束 — 以下为最近的实时对话]"
+                ),
+            })
+        tail = self.messages[self._compaction_boundary:]
+        if self._pruned_tools:
+            tail = [
+                m if m.get("role") != "tool" or id(m) not in self._pruned_tools
+                else {**m, "content": "[旧工具结果已清理]"}
+                for m in tail
+            ]
+        return head + tail
+
+    def _prune_tool_outputs(self, protect_turns: int = 2) -> int:
+        """压缩前免费释放：清空最近 protect_turns 轮之外的旧工具结果。
+
+        对齐 OpenCode 的 prune：工具输出通常是上下文大头，机械清空无需 LLM。
+        只标记在 _pruned_tools（发送视图里替换），canonical 历史不动。
+        返回本次新清空的字符数。
+        """
+        msgs = self.messages
+        boundary_idx = len(msgs)
+        turns = 0
+        for i in range(len(msgs) - 1, -1, -1):
+            if msgs[i].get("role") == "user":
+                turns += 1
+                if turns >= protect_turns:
+                    boundary_idx = i
+                    break
+        freed = 0
+        for i in range(0, boundary_idx):
+            m = msgs[i]
+            if m.get("role") == "tool" and m.get("content"):
+                if id(m) not in self._pruned_tools:
+                    freed += len(str(m["content"]))
+                self._pruned_tools.add(id(m))
+        if freed:
+            self.logger.info("prune：清空 %d 字符旧工具输出（canonical 不动）", freed)
+        return freed
+
+    def _token_budget_exceeded(self) -> bool:
+        """实测 token 触发（对齐 OpenCode）：上次请求的 prompt_tokens 达到输入预算时，
+        即使字符计数未超限也压缩。usage 来自 provider 上报，比字符启发式准确。"""
+        usage = getattr(self.llm, "last_usage", None)
+        if usage is None or usage.prompt_tokens <= 0:
+            return False
+        budget = int(self.llm.config.resolve_route().context_tokens * 0.8)
+        return usage.prompt_tokens >= budget
+
+    @staticmethod
+    def _chars(messages: list[dict[str, Any]]) -> int:
+        return sum(len(str(m.get("content", ""))) for m in messages)
+
+    def _trim_history(self, on_text: Callable[[str], None] | None = None, allow_llm: bool = True) -> None:
+        """对话历史管理：prune 免费清理 → LLM 压缩 → 边界推进兜底。
+
+        canonical 历史（self.messages）永不修改；压缩只推进 _compaction_boundary
+        并把早期内容折叠进 _compaction_summary（锚定摘要，更新式合并而非拼接）。
+        触发条件双通道：字符计数超限，或上次实测 prompt_tokens 达到输入预算。
         on_text 提供时在压缩开始前推送可见提示（LLM 往返秒级，避免用户误以为卡死）。
-        allow_llm=False 时跳过压缩直接硬截断（服务启动恢复场景：不能为
-        一次历史整理阻塞启动，且此时无流可推提示）。
+        allow_llm=False 时跳过压缩直接推进边界（服务启动恢复场景）。
         """
         if self.max_history_chars <= 0:
             return
         self._repair_messages()
 
-        total = sum(len(str(m.get("content", ""))) for m in self.messages)
-        if total <= self.max_history_chars:
+        # 阶段 0：prune——机械清空旧工具输出（免费释放大头，可能直接免掉 LLM 压缩）
+        self._prune_tool_outputs()
+
+        over_chars = self._chars(self._outbound_messages()) > self.max_history_chars
+        over_tokens = self._token_budget_exceeded()
+        if not over_chars and not over_tokens:
             return
 
-        # 阶段 1：LLM 压缩
+        # 阶段 1：LLM 压缩（锚定摘要：总结尚未折叠部分的前缀，保留最近 keep_recent 条原文）
         if allow_llm and self._compressor is not None:
             if on_text is not None:
                 on_text("\n\n（上下文较长，正在整理历史记录…）\n\n")
             try:
-                self.messages = self._compressor.compress(
-                    self.messages,
-                    keep_recent=self._compression_keep_recent,
-                )
-                total = sum(len(str(m.get("content", ""))) for m in self.messages)
-                if total <= self.max_history_chars:
-                    self.logger.info("对话历史已压缩（%d 字符 → %d 字符）",
-                                    self.max_history_chars, total)
-                    return
+                span = self.messages[self._compaction_boundary:]
+                keep = max(1, self._compression_keep_recent)
+                if len(span) > keep:
+                    to_summarize = span[: len(span) - keep]
+                    summary = self._compressor.summarize(
+                        to_summarize, prior_summary=self._compaction_summary
+                    )
+                    if summary:
+                        self._compaction_summary = summary
+                        self._compaction_boundary += len(to_summarize)
+                        if self._chars(self._outbound_messages()) <= self.max_history_chars:
+                            self.logger.info("对话历史已压缩（%d 字符 → %d 字符）",
+                                             self.max_history_chars, self._chars(self._outbound_messages()))
+                            return
             except Exception as e:  # noqa: BLE001
-                self.logger.warning("上下文压缩失败，回退到简单截断: %s", e)
+                self.logger.warning("上下文压缩失败，回退到边界推进: %s", e)
                 self._compressor = None  # 后续不再尝试
 
-        # 阶段 2：硬截断兜底（压缩未启用或压缩后仍超限）
-        while len(self.messages) > 1:
-            total = sum(len(str(m.get("content", ""))) for m in self.messages)
-            if total <= self.max_history_chars:
-                return
-            # 移除最早的非 system 消息（优先 tool/assistant 对，避免拆散一轮）
-            for i, m in enumerate(self.messages):
-                if m.get("role") == "system":
-                    continue
-                if i + 1 < len(self.messages) and self.messages[i + 1].get("role") == "tool":
-                    # assistant 可能带多个并行 tool_calls → 其后有多条连续 tool 响应；
-                    # 必须全部一起删除，否则残留的 tool 消息失去配对成为孤儿
-                    n = 1
-                    while i + 1 + n < len(self.messages) and self.messages[i + 1 + n].get("role") == "tool":
-                        n += 1
-                    del self.messages[i : i + 1 + n]
-                else:
-                    del self.messages[i]
+        # 阶段 2：边界推进兜底（无 LLM）：按「assistant + 连续 tool 响应」成块跳过早期消息，
+        # canonical 历史不动，只前移边界
+        msgs = self.messages
+        boundary = self._compaction_boundary
+        while boundary < len(msgs) - 1:
+            if len(self._compaction_summary) + self._chars(msgs[boundary:]) <= self.max_history_chars:
                 break
+            i = boundary
+            while i < len(msgs) and msgs[i].get("role") == "system":
+                i += 1
+            if i >= len(msgs) - 1:
+                break
+            n = 1
+            while i + n < len(msgs) and msgs[i + n].get("role") == "tool":
+                n += 1
+            boundary = i + n
+        self._compaction_boundary = boundary
         self.logger.info("对话历史已修剪（上限 %d 字符）", self.max_history_chars)
 
     def _repair_messages(self) -> None:
@@ -723,21 +815,26 @@ class TeachingAgent:
         2) 删除前无 assistant(tool_calls) 配对的孤儿 tool 消息
            （否则 API 400: "tool must be a response to a preceding tool_calls"）
         """
+        self._repair_list(self.messages)
+
+    def _repair_list(self, msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """对任意消息列表执行一致性修复（原地），返回该列表。"""
         for _ in range(4):  # 有限迭代：两类修复互为因果，正常 2 遍内稳定
-            removed = self._strip_orphan_calls()
-            purged = self._purge_orphan_tools_once()
+            removed = self._strip_orphan_calls(msgs)
+            purged = self._purge_orphan_tools_once(msgs)
             if not removed and not purged:
                 break
+        return msgs
 
-    def _strip_orphan_calls(self) -> int:
+    def _strip_orphan_calls(self, msgs: list[dict[str, Any]]) -> int:
         """摘除 assistant 消息中无 tool 响应配对的 tool_calls。返回摘除数。"""
         removed = 0
-        for i, m in enumerate(self.messages):
+        for i, m in enumerate(msgs):
             if m.get("role") != "assistant" or not m.get("tool_calls"):
                 continue
             responded: set[str] = set()
-            for j in range(i + 1, len(self.messages)):
-                nxt = self.messages[j]
+            for j in range(i + 1, len(msgs)):
+                nxt = msgs[j]
                 if nxt.get("role") in ("assistant", "user"):
                     break  # 只认紧接的连续 tool 块
                 if nxt.get("role") == "tool" and nxt.get("tool_call_id"):
@@ -755,19 +852,19 @@ class TeachingAgent:
                 m.pop("tool_calls", None)
         return removed
 
-    def _purge_orphan_tools_once(self) -> int:
+    def _purge_orphan_tools_once(self, msgs: list[dict[str, Any]]) -> int:
         """删除前无 assistant(tool_calls) 配对的孤儿 tool 消息。返回删除数。"""
         purged = 0
         i = 0
-        while i < len(self.messages):
-            if self.messages[i].get("role") != "tool":
+        while i < len(msgs):
+            if msgs[i].get("role") != "tool":
                 i += 1
                 continue
             # 向前查找最近的 assistant 消息是否包含对应 tool_call_id
             orphaned = True
-            tc_id = self.messages[i].get("tool_call_id", "")
+            tc_id = msgs[i].get("tool_call_id", "")
             for j in range(i - 1, -1, -1):
-                prev = self.messages[j]
+                prev = msgs[j]
                 if prev.get("role") == "assistant" and prev.get("tool_calls"):
                     for tc in prev["tool_calls"]:
                         if tc.get("id") == tc_id:
@@ -777,7 +874,7 @@ class TeachingAgent:
                     break  # 只查到最近一个 assistant
             if orphaned:
                 self.logger.warning("移除孤儿 tool 消息（tool_call_id=%s）", tc_id)
-                del self.messages[i]
+                del msgs[i]
                 purged += 1
             else:
                 i += 1
@@ -845,6 +942,9 @@ class TeachingAgent:
 
     def reset(self) -> None:
         self.messages = []
+        self._compaction_summary = ""
+        self._compaction_boundary = 0
+        self._pruned_tools = set()
         self.state_machine.reset()
         # 手动重置后清除自动保存，避免下次启动把已放弃的对话又恢复回来
         if self.autosave_enabled:
@@ -878,6 +978,9 @@ class TeachingAgent:
         if not messages:
             return
         self.messages = messages
+        self._compaction_summary = ""
+        self._compaction_boundary = 0
+        self._pruned_tools = set()
         phase = data.get("phase", "plan")
         if phase in ("plan", "execute"):
             self.phase = phase
@@ -1174,6 +1277,9 @@ class TeachingAgent:
         if data is None:
             return False
         self.messages = data.get("messages", [])
+        self._compaction_summary = ""
+        self._compaction_boundary = 0
+        self._pruned_tools = set()
         self.phase = data.get("phase", "plan")
         loaded_style = data.get("style", "luna")
         if loaded_style in self.valid_styles:

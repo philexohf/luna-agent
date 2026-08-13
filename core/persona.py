@@ -44,6 +44,8 @@ KNOWN_TOOL_NAMES = (
     "math_calc",
     "math_verify",
     "math_problem",
+    "chinese_quiz",
+    "chinese_verify",
     "rag_search",
 )
 
