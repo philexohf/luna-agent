@@ -121,7 +121,20 @@ class TestDangerousPatterns:
         """误伤修复：`format` 词元不拦 `git format-patch`；`a>b` 不再被 `>` 误伤。"""
         assert policy.classify_command("git format-patch -1") == "ask"
         assert policy.classify_command('echo "a>b"') == "ask"
-        assert policy.classify_command('python -c "x.format()"') == "allow"
+        assert policy.classify_command('python -c "x.format()"') == "ask"
+
+    def test_python_c_never_allow(self, policy):
+        """BUG 修复：python -c 是任意代码执行通道，一律 ask 审批，绝不默认放行。
+
+        事故：python -c "os.remove(...)" 命中 allowed_exact 静默删文件，无审批窗。
+        """
+        for cmd in (
+            'python -c "print(1+1)"',
+            'python -c "import os; os.remove(r\'docs/x.pdf\')"',
+            'python -c "import shutil; shutil.rmtree(r\'data\')"',
+            "python -v",
+        ):
+            assert policy.classify_command(cmd) == "ask", cmd
 
     def test_substring_in_quote_not_denied(self, policy):
         assert policy.classify_command('git log --oneline --grep="shutdown"') == "allow"
@@ -142,8 +155,7 @@ class TestWhitelist:
     def test_allowed_exact_allow(self, policy):
         for cmd in (
             "findstr /s /i \"def make_tools\" core\\tools.py",
-            'python -c "print(1+1)"',
-            "python -v",
+            "findstr init README.md",
         ):
             assert policy.classify_command(cmd) == "allow", cmd
 

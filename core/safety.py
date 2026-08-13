@@ -31,9 +31,10 @@ READONLY_PREFIXES = (
 )
 
 # 完整命令白名单（精确匹配整条命令，统一小写存储，允许带参数）。
+# 只收录默认只读的整条命令。python -c/-v 是任意代码执行通道
+# （os.remove/shutil.rmtree/文件写都能干），曾绕过审批静默删文件（2026-08-14 事故），
+# 已移出——一律走 ask 审批，绝不默认放行。
 ALLOWED_EXACT = {
-    "python -c",
-    "python -v",
     "findstr",
 }
 

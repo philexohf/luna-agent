@@ -37,6 +37,13 @@ class TestApprovalToken:
         assert "用户拒绝" not in out
         assert confirm.call_count == 1
 
+    def test_python_c_requires_confirm(self, root):
+        """BUG 修复回归：python -c 删除文件必须弹审批，不能走白名单静默执行。"""
+        run, confirm = _make(root)
+        out = run.handler({"command": 'python -c "import os; os.remove(r\'docs/x.pdf\')"', "timeout": 5})
+        assert "用户拒绝" not in out
+        assert confirm.call_count == 1
+
     def test_same_family_skips_confirm_after_approval(self, root):
         run, confirm = _make(root)
         run.handler({"command": "del 1.csv", "timeout": 5})

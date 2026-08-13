@@ -148,9 +148,7 @@ permissions:
   - pip show
   - where
   allowed_exact:
-  - python -c
-  - python -v
-  - findstr
+  - findstr   # 只收录默认只读命令；python -c/-v 是任意代码执行通道，必须走审批（2026-08-14 事故后移除）
 snapshot:
   enabled: true
   dir: snapshots
