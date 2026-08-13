@@ -130,14 +130,14 @@ tools: [read, grep, list]     # 可选：工具白名单；缺省=不限制（�
 - 项目环境：conda `gleamlm` 环境（`C:\Users\81502\.conda\envs\gleamlm`）。
 - 依赖：`openai`（Function Calling + 流式）、`fastapi`/`uvicorn`（Web 端，可选）。
 
-## 设置页面（v2.10）
+## 设置页面（v2.10）与模型快速切换（v2.11）
 
-Web 顶栏圆形人形按钮打开左侧设置面板，四分区：
+Web 顶栏圆形人形按钮打开左侧设置面板，四分区；标题栏**模型徽章点击弹出快速切换菜单**（多模型 provider 展开多条，如 deepseek 的 v4-flash/v4-pro），选中即保留对话热切换：
 
 | 分区 | 内容 |
 |------|------|
-| **模型** | provider 下拉（deepseek/kimi/qwen/glm/minimax/openai）+ 模型名/Base URL/上下文窗口（留空=预设）；保存后**保留对话**热切换（重建 agent + 会话自动恢复） |
-| **API** | API Key 表单（持久化 api_key.json） |
+| **模型** | provider 下拉（deepseek/kimi/qwen/glm/minimax/openai）+ 模型名/Base URL/上下文窗口（留空=预设）；保存后**保留对话**热切换（重建 agent + 会话自动恢复）；**未配置 Key 的 provider 禁用**（Key 绑定 provider，DeepSeek 的 Key 不能用于 qwen） |
+| **API** | API Key 表单（持久化 api_key.json，绑定当前 provider） |
 | **认证** | 状态显示 + 修改密码（PBKDF2 落盘，改密后旧 token 全失效） |
 | **外观** | 背景颜色 + 图案（images/ 5 张图）+ 图案透明度滑块 + 预设主题（月夜/晨曦/森林/简约）；localStorage 持久化即时生效 |
 
@@ -145,7 +145,7 @@ Web 顶栏圆形人形按钮打开左侧设置面板，四分区：
 
 | provider | base_url | 默认模型 | 上下文 |
 |---|---|---|---|
-| deepseek | https://api.deepseek.com | deepseek-v4-pro | 1M |
+| deepseek | https://api.deepseek.com | deepseek-v4-pro（另有 v4-flash 可选） | 1M |
 | kimi | https://api.moonshot.cn/v1 | moonshot-v1-8k | 8K |
 | qwen | https://dashscope.aliyuncs.com/compatible-mode/v1 | qwen-plus | 128K |
 | glm | https://open.bigmodel.cn/api/paas/v4 | glm-4-plus | 128K |
