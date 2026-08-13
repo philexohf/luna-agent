@@ -252,6 +252,54 @@ class TestAgentAutosave:
         assert "文件内容" in tool_views[1]["content"]  # 保护区内不动
         assert old_tool["content"].startswith("文件内容")  # canonical 原文保留
 
+    def test_prune_protects_all_when_single_user_turn(self, tmp_path, monkeypatch):
+        """BUG 修复：1 条 user 消息 + 多轮工具调用（数文件场景）→ prune 全保护。
+
+        旧默认值 boundary=len(msgs) 会把模型正在累积的所有工具结果清成占位符，
+        导致长任务拿不到任何数据。
+        """
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        agent.messages.append({"role": "user", "content": "数一下项目文件"})
+        for i in range(5):
+            agent.messages.append({"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"t{i}", "type": "function", "function": {"name": "list", "arguments": "{}"}}]})
+            agent.messages.append({"role": "tool", "tool_call_id": f"t{i}", "content": f"目录列表{i}" * 100})
+        freed = agent._prune_tool_outputs(protect_turns=2)
+        assert freed == 0
+        tool_views = [m for m in agent._outbound_messages() if m.get("role") == "tool"]
+        assert len(tool_views) == 5
+        assert all("[旧工具结果已清理]" not in m["content"] for m in tool_views)
+
+    def test_trim_skips_prune_when_under_limit(self, tmp_path, monkeypatch):
+        """BUG 修复：上下文未超限时 _trim_history 不触发 prune（曾在 7% 占用时乱清）。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        agent.max_history_chars = 1_000_000
+        agent.messages.append({"role": "user", "content": "数文件"})
+        agent.messages.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": "t0", "type": "function", "function": {"name": "list", "arguments": "{}"}}]})
+        agent.messages.append({"role": "tool", "tool_call_id": "t0", "content": "数据" * 500})
+        agent._trim_history(allow_llm=False)
+        assert agent._pruned_tools == set()
+        outbound = agent._outbound_messages()
+        tool_view = [m for m in outbound if m.get("role") == "tool"][0]
+        assert tool_view["content"].startswith("数据")
+
+    def test_trim_prunes_then_skips_compaction_when_enough(self, tmp_path, monkeypatch):
+        """超限后先 prune 再复判：清理已达标 → 跳过 LLM 压缩。"""
+        agent = self._mk_agent(tmp_path, monkeypatch)
+        agent._compressor = None
+        agent.max_history_chars = 2000
+        for i in range(4):
+            agent.messages.append({"role": "user", "content": f"问题{i}"})
+            agent.messages.append({"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"t{i}", "type": "function", "function": {"name": "read", "arguments": "{}"}}]})
+            agent.messages.append({"role": "tool", "tool_call_id": f"t{i}", "content": "内容" * 400})
+        # 全量 3212 字符超限；prune 清掉旧 2 轮工具输出（-1600）后 1612 达标
+        agent._trim_history(allow_llm=False)
+        assert agent._pruned_tools  # prune 确实执行了
+        assert agent._compaction_boundary == 0  # prune 已达标 → 未推进边界
+        assert agent._chars(agent._outbound_messages()) <= 2000
+
     def test_measured_token_trigger_compacts(self, tmp_path, monkeypatch):
         """实测 token 触发：字符未超限但上次 prompt_tokens 达预算 → 仍压缩。"""
         from types import SimpleNamespace

@@ -737,9 +737,13 @@ class TeachingAgent:
         对齐 OpenCode 的 prune：工具输出通常是上下文大头，机械清空无需 LLM。
         只标记在 _pruned_tools（发送视图里替换），canonical 历史不动。
         返回本次新清空的字符数。
+
+        ⚠️ user 消息不足 protect_turns 条时全部保护（boundary=0）——单条用户消息
+        长任务（如数文件：1 条 user + 几十轮工具调用）若按旧默认值 len(msgs)
+        会把模型正在累积的工具结果全部清成占位符，导致任务无法继续（真实事故）。
         """
         msgs = self.messages
-        boundary_idx = len(msgs)
+        boundary_idx = 0  # 默认全保护：user 轮数不足时不剪任何东西
         turns = 0
         for i in range(len(msgs) - 1, -1, -1):
             if msgs[i].get("role") == "user":
@@ -772,11 +776,12 @@ class TeachingAgent:
         return sum(len(str(m.get("content", ""))) for m in messages)
 
     def _trim_history(self, on_text: Callable[[str], None] | None = None, allow_llm: bool = True) -> None:
-        """对话历史管理：prune 免费清理 → LLM 压缩 → 边界推进兜底。
+        """对话历史管理：超限检测 → prune 免费清理 → LLM 压缩 → 边界推进兜底。
 
         canonical 历史（self.messages）永不修改；压缩只推进 _compaction_boundary
         并把早期内容折叠进 _compaction_summary（锚定摘要，更新式合并而非拼接）。
         触发条件双通道：字符计数超限，或上次实测 prompt_tokens 达到输入预算。
+        上下文未超限时直接返回——prune 只在超限后执行（见 prune-only-when-over 修复）。
         on_text 提供时在压缩开始前推送可见提示（LLM 往返秒级，避免用户误以为卡死）。
         allow_llm=False 时跳过压缩直接推进边界（服务启动恢复场景）。
         """
@@ -784,9 +789,15 @@ class TeachingAgent:
             return
         self._repair_messages()
 
+        # 先判断是否超限——上下文远未超限时绝不 prune（曾在 7% 占用时每轮清空旧工具
+        # 结果，毁掉模型正在累积的目录列表等数据，导致长任务"拿不到数据"）。
+        over_chars = self._chars(self._outbound_messages()) > self.max_history_chars
+        over_tokens = self._token_budget_exceeded()
+        if not over_chars and not over_tokens:
+            return
+
         # 阶段 0：prune——机械清空旧工具输出（免费释放大头，可能直接免掉 LLM 压缩）
         self._prune_tool_outputs()
-
         over_chars = self._chars(self._outbound_messages()) > self.max_history_chars
         over_tokens = self._token_budget_exceeded()
         if not over_chars and not over_tokens:

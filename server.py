@@ -396,6 +396,7 @@ def _build_agent(
         temperature=cfg.get("llm").temperature,
         max_tokens=cfg.get("llm").max_tokens,
         context_tokens=cfg.get("llm").context_tokens,
+        thinking=cfg.get("llm").thinking,
     )
     return TeachingAgent(
         llm=LLMClient(llm_cfg),

@@ -21,7 +21,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "model": None,
         "api_key_env": "DEEPSEEK_API_KEY",
         "temperature": 0.4,
-        "max_tokens": 2048,
+        "max_tokens": 8192,
+        "thinking": False,  # 思考模式（deepseek v4）：默认关（工具调用快且省）；true=开启
         "context_tokens": None,  # 覆盖模型上下文窗口（token）；None=按 provider 预设（deepseek 1M / kimi 8K 等）
     },
     "agent": {

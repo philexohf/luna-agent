@@ -188,6 +188,32 @@ class TestToolsCapability:
         assert kwargs["max_tokens"] == 999
 
 
+class TestThinkingMode:
+    """思考模式开关（deepseek v4）：默认关 → extra_body 带 chat_template_kwargs disabled。
+
+    chat_template_kwargs 非 OpenAI SDK 已知参数（直接传会报 unexpected keyword argument），
+    走 extra_body 并入 JSON body。
+    """
+
+    def test_default_disables_thinking_for_deepseek(self):
+        kwargs = _build_chat_request(LLMConfig(), [], None)
+        assert kwargs["extra_body"] == {"chat_template_kwargs": {"thinking": {"type": "disabled"}}}
+        assert kwargs["max_tokens"] == 8192
+
+    def test_thinking_enabled_omits_kwargs(self):
+        kwargs = _build_chat_request(LLMConfig(thinking=True), [], None)
+        assert "extra_body" not in kwargs
+
+    def test_non_deepseek_provider_unaffected(self):
+        kwargs = _build_chat_request(LLMConfig(provider="kimi"), [], None)
+        assert "extra_body" not in kwargs
+
+    def test_extra_can_override_thinking(self):
+        cfg = LLMConfig(extra={"extra_body": {"chat_template_kwargs": {"thinking": {"type": "enabled"}}}})
+        kwargs = _build_chat_request(cfg, [], None)
+        assert kwargs["extra_body"] == {"chat_template_kwargs": {"thinking": {"type": "enabled"}}}
+
+
 class TestUsageMetering:
     """流量计量（v2.7）：usage chunk 提取 + usage_callback 上报 + include_usage 参数。"""
 
