@@ -362,26 +362,33 @@ class Tool:
 
         工业 Agent 标准做法：参数在进入 handler 之前统一校验，
         拒绝非法输入，避免工具内部收到脏数据。
+        错误文案带引导修正提示（对齐 OpenCode InvalidArgumentsError）：
+        模型看到的是"怎么改"，而不是冷冰冰的报错。
         """
         known = set(self.parameters)
         unknown = set(args) - known
         if unknown:
-            return f"未知参数: {sorted(unknown)}（本工具支持: {sorted(known)}）"
+            return (
+                f"未知参数: {sorted(unknown)}（本工具支持: {sorted(known)}）。"
+                "请移除未知参数、只保留工具 schema 中声明的参数后重试。"
+            )
         for name, spec in self.parameters.items():
             if name not in args:
                 # required 字段缺省
                 if not spec.get("optional"):
-                    return f"缺少必填参数: {name}"
+                    optional_names = [n for n, s in self.parameters.items() if s.get("optional")]
+                    hint = f"（可选参数: {', '.join(optional_names)}）" if optional_names else ""
+                    return f"缺少必填参数: {name}{hint}。请补全该参数后重试。"
                 continue
             value = args[name]
             expected = spec.get("type")
             if expected == "string" and not isinstance(value, str):
-                return f"参数 {name} 应为 string，收到 {type(value).__name__}"
+                return f"参数 {name} 应为 string，收到 {type(value).__name__}。请转换为字符串后重试。"
             if expected == "integer":
                 if isinstance(value, bool) or not isinstance(value, int):
-                    return f"参数 {name} 应为 integer，收到 {type(value).__name__}"
+                    return f"参数 {name} 应为 integer，收到 {type(value).__name__}。请传入整数后重试。"
             if expected == "boolean" and not isinstance(value, bool):
-                return f"参数 {name} 应为 boolean，收到 {type(value).__name__}"
+                return f"参数 {name} 应为 boolean，收到 {type(value).__name__}。请传 true/false 后重试。"
         return None
 
 

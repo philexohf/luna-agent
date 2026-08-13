@@ -10,6 +10,7 @@ agent:
   max_turns: 100          # 单轮对话内最大工具调用轮数（批量重构任务调高）
   max_debug_rounds: 3
   max_history_chars: 0    # 对话历史压缩上限；0=按模型上下文窗口自动推导（token × 1.2 × 0.8）
+  doom_loop_threshold: 3  # 连续 N 次同工具同参数 → veto 跳过执行（防烧 token 死循环）；0=关闭
   persona_path: null
   skills_dir: null
 # -------- 上下文压缩（v2.3）--------
@@ -185,7 +186,7 @@ traces:
 profile:
   enabled: true
   threshold: 20     # L3 画像合成阈值：累计 N 条事件后触发
-# -------- 执行反思（v3）--------
+# -------- 执行反思（v2）--------
 reflect:
   enabled: true
   frequency: milestone  # always | milestone(仅状态变更工具后触发) | never

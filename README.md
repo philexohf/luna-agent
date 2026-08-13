@@ -145,7 +145,7 @@ Web 顶栏圆形人形按钮打开左侧设置面板，四分区：
 
 | provider | base_url | 默认模型 | 上下文 |
 |---|---|---|---|
-| deepseek | https://api.deepseek.com | deepseek-chat | 1M |
+| deepseek | https://api.deepseek.com | deepseek-v4-pro | 1M |
 | kimi | https://api.moonshot.cn/v1 | moonshot-v1-8k | 8K |
 | qwen | https://dashscope.aliyuncs.com/compatible-mode/v1 | qwen-plus | 128K |
 | glm | https://open.bigmodel.cn/api/paas/v4 | glm-4-plus | 128K |
@@ -260,4 +260,5 @@ python scripts/math_bench.py --fast         # 数学工具基准
 ```
 
 每个功能对应「代码面 → 验收命令」的映射表见 `docs/验收映射.md`——审计/复习直达，含真实链路抽查场景（命令越界拦截、审批令牌、会话自动恢复、导师身份切换、认证 401、语文字词题库完整性）。
+
 <img src="./images/luna_end.png"/>

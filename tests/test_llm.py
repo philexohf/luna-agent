@@ -62,7 +62,7 @@ class TestRoutePresets:
     @pytest.mark.parametrize(
         "provider,base_url,model,env",
         [
-            ("deepseek", "https://api.deepseek.com", "deepseek-chat", "DEEPSEEK_API_KEY"),
+            ("deepseek", "https://api.deepseek.com", "deepseek-v4-pro", "DEEPSEEK_API_KEY"),
             ("kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY"),
             ("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY"),
             ("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY"),
@@ -80,7 +80,7 @@ class TestRoutePresets:
     def test_unknown_provider_falls_back_deepseek(self):
         route = LLMConfig(provider="not-exist").resolve_route()
         assert route.id == "deepseek"
-        assert route.model == "deepseek-chat"
+        assert route.model == "deepseek-v4-pro"
 
     def test_usage_in_stream_flag_preserved_on_resolve(self):
         """契约：resolve_route 重建 Route 必须透传 usage_in_stream（否则计量参数丢失）。"""
@@ -208,7 +208,7 @@ class TestUsageMetering:
         assert len(got) == 1
         rec = got[0]
         assert rec.provider == "deepseek"
-        assert rec.model == "deepseek-chat"
+        assert rec.model == "deepseek-v4-pro"
         assert rec.request_type == "chat_stream"
         assert rec.prompt_tokens == 10
         assert rec.completion_tokens == 5

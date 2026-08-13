@@ -14,6 +14,7 @@ import logging
 import os
 import sys
 import threading
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -67,6 +68,9 @@ _pending_asks: dict[str, dict] = {}
 # 各 worker 线程的 confirm/ask 回调只推入自己请求的流，互不覆盖。
 _stream_tls = threading.local()
 _approve_timeout = 120.0
+# 级联拒绝（v2.11）：每个 /api/chat 请求一个"拒绝组"——用户拒绝一次审批后，
+# 该请求内后续 confirm 直接拒绝、ask 直接跳过，不再连环弹窗。
+_request_groups: dict[str, dict] = {}
 
 class ChatRequest(BaseModel):
     message: str
@@ -164,15 +168,32 @@ def login(req: LoginRequest) -> dict:
 
 @app.get("/api/settings")
 def settings() -> dict:
-    """设置页汇总：模型生效配置 / API Key 状态 / 认证状态。外观设置走前端 localStorage。"""
+    """设置页汇总：模型生效配置 / provider 目录 / API Key 状态 / 认证状态。外观设置走前端 localStorage。"""
+    from luna_agent.core.llm import _PRESET_MODELS, _PRESET_ROUTES
+
     agent = get_agent()
     route = agent.llm.config.resolve_route()
+    saved_key, saved_provider = load_saved_api_key()
     return {
         "llm": {
             "provider": route.id,
             "model": route.model,
             "base_url": route.base_url,
             "context_tokens": route.context_tokens,
+            # 标题栏快速切换用的 provider 目录：has_api_key 标记该 provider 是否已配置密钥。
+            # 密钥绑定 provider——保存的 Key 只对其 provider 生效（DeepSeek 的 Key 不能用于 qwen），
+            # 或该 provider 专属环境变量存在。多模型 provider（如 deepseek flash/pro）带 models 列表。
+            "providers": [
+                {
+                    "id": r.id,
+                    "model": r.model,
+                    "context_tokens": r.context_tokens,
+                    "has_api_key": (bool(saved_key) and saved_provider == r.id)
+                    or bool(os.environ.get(r.api_key_env)),
+                    "models": [{"id": m, "label": lb} for m, lb in _PRESET_MODELS.get(r.id, ())],
+                }
+                for r in _PRESET_ROUTES.values()
+            ],
         },
         "has_api_key": bool(agent.llm.config.effective_api_key()),
         "auth": {
@@ -213,7 +234,7 @@ def set_model(req: ModelRequest) -> dict:
             project_root=old.project_root,
             phase=old.phase,
             style=old.style,
-            api_key=old.llm.config.effective_api_key() or None,
+            api_key=None,  # _build_agent 按 provider 从 api_key.json 重新解析（Key 绑定 provider）
         )
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"模型切换失败: {e}"}
@@ -256,22 +277,31 @@ def _key_file() -> Path:
     return root / "api_key.json"
 
 
-def load_saved_api_key() -> str:
-    """读取用户通过界面保存的 API Key（优先于环境变量）。"""
+def load_saved_api_key() -> tuple[str, str]:
+    """读取用户通过界面保存的 API Key，返回 (key, provider)。
+
+    Key 绑定 provider——DeepSeek 的 Key 不能用于 qwen 等（会 401）。
+    旧格式 api_key.json 无 provider 字段时按 deepseek 兼容（历史默认 provider）。
+    """
     try:
         path = _key_file()
         if path.is_file():
             data = json.loads(path.read_text(encoding="utf-8"))
-            return str(data.get("api_key", "")).strip()
+            key = str(data.get("api_key", "")).strip()
+            provider = str(data.get("provider") or "deepseek").strip()
+            return key, provider
     except (OSError, ValueError):
         pass
-    return ""
+    return "", ""
 
 
-def save_api_key(api_key: str) -> None:
+def save_api_key(api_key: str, provider: str) -> None:
     path = _key_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"api_key": api_key}, ensure_ascii=False), encoding="utf-8")
+    path.write_text(
+        json.dumps({"api_key": api_key, "provider": provider}, ensure_ascii=False),
+        encoding="utf-8",
+    )
 
 
 def init_agent(args: argparse.Namespace) -> None:
@@ -353,9 +383,12 @@ def _build_agent(
     from luna_agent.core.config import load_config
 
     cfg = load_config(_config_path, overrides=_base_overrides or None)
-    key = api_key or load_saved_api_key()
+    provider = str(cfg.get("llm").provider)
+    # 保存的 Key 绑定 provider：仅当与当前 provider 匹配才应用，否则走环境变量/缺 Key 快速失败
+    saved_key, saved_provider = load_saved_api_key()
+    key = api_key if api_key else (saved_key if saved_provider == provider else "")
     llm_cfg = LLMConfig(
-        provider=cfg.get("llm").provider,
+        provider=provider,
         base_url=cfg.get("llm").base_url,
         model=cfg.get("llm").model,
         api_key=key or None,
@@ -546,10 +579,10 @@ def set_project(req: ProjectRequest) -> dict:
     old = get_agent()
     try:
         new_agent = _build_agent(
-            project_root=str(p.resolve()),
+            project_root=old.project_root,
             phase=old.phase,
             style=old.style,
-            api_key=old.llm.config.effective_api_key() or None,
+            api_key=None,  # _build_agent 按 provider 从 api_key.json 重新解析（Key 绑定 provider）
         )
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"项目加载失败: {e}"}
@@ -567,14 +600,18 @@ def set_project(req: ProjectRequest) -> dict:
 
 @app.post("/api/key")
 def set_api_key(req: KeyRequest) -> dict:
-    """设置 LLM API Key：写入当前客户端并持久化到本地，重启仍生效。"""
+    """设置 LLM API Key：写入当前客户端并持久化到本地（绑定当前 provider），重启仍生效。"""
     agent = get_agent()
     try:
         agent.llm.set_api_key(req.api_key)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
-    save_api_key(req.api_key.strip())
-    return {"ok": True, "has_api_key": True, "model": agent.llm.config.effective_model()}
+    provider = agent.llm.config.resolve_route().id
+    save_api_key(req.api_key.strip(), provider)
+    return {
+        "ok": True, "has_api_key": True,
+        "model": agent.llm.config.effective_model(), "provider": provider,
+    }
 
 
 @app.post("/api/rag")
@@ -603,21 +640,43 @@ def set_tools(req: ToolsRequest) -> dict:
     }
 
 
+def _reject_group(group_id: str) -> None:
+    """级联拒绝（v2.11）：用户拒绝一次审批后，本请求内后续 confirm 直接拒绝、
+    ask 直接跳过——已 pending 的同组条目全部解锁，未发生的入口检查直接短路。"""
+    if not group_id:
+        return
+    group = _request_groups.get(group_id)
+    if group is not None:
+        group["denied"] = True
+    for entry in list(_pending_confirms.values()):
+        if entry.get("group") == group_id:
+            entry["allow"] = False
+            entry["event"].set()
+    for entry in list(_pending_asks.values()):
+        if entry.get("group") == group_id:
+            entry["skipped"] = True
+            entry["answer"] = None
+            entry["event"].set()
+
+
 def _web_confirm(name: str, args: dict) -> bool:
     """Web 确认回调（在 agent 的 worker 线程执行）：发 SSE confirm 事件并阻塞等用户决策。
 
     超时未决策默认拒绝；批准后 run 工具才真正执行（ask 级别命令）。
+    请求组已级联拒绝时直接短路（不推事件、不等待）。
     """
     import time
-    import uuid
 
+    gid = getattr(_stream_tls, "group_id", "")
+    if gid and _request_groups.get(gid, {}).get("denied"):
+        return False
     req_id = uuid.uuid4().hex[:12]
     detail = args.get("command") or args.get("path") or json.dumps(args, ensure_ascii=False)
     event = threading.Event()
     q = getattr(_stream_tls, "queue", None)
     loop = getattr(_stream_tls, "loop", None)
     # 队列绑定到本次请求的 worker 线程：并发请求互不覆盖，事件只推入本请求的流
-    _pending_confirms[req_id] = {"event": event, "allow": False, "q": q, "loop": loop}
+    _pending_confirms[req_id] = {"event": event, "allow": False, "q": q, "loop": loop, "group": gid}
     if q is not None and loop is not None:
         loop.call_soon_threadsafe(
             q.put_nowait, ("confirm", {"id": req_id, "name": name, "detail": detail})
@@ -632,15 +691,17 @@ def _web_ask(question: str, options: list[str], multi: bool, allow_skip: bool) -
     """Web 提问回调（在 agent 的 worker 线程执行）：发 SSE ask 事件并阻塞等用户作答。
 
     超时未作答默认跳过；用户作答后 POST /api/answer 解锁。
+    请求组已级联拒绝时直接跳过（不推事件、不等待）。
     """
-    import uuid
-
+    gid = getattr(_stream_tls, "group_id", "")
+    if gid and _request_groups.get(gid, {}).get("denied"):
+        return {"skipped": True}
     req_id = uuid.uuid4().hex[:12]
     event = threading.Event()
     q = getattr(_stream_tls, "queue", None)
     loop = getattr(_stream_tls, "loop", None)
     # 队列绑定到本次请求的 worker 线程：并发请求互不覆盖，事件只推入本请求的流
-    _pending_asks[req_id] = {"event": event, "answer": None, "skipped": False, "q": q, "loop": loop}
+    _pending_asks[req_id] = {"event": event, "answer": None, "skipped": False, "q": q, "loop": loop, "group": gid}
     if q is not None and loop is not None:
         loop.call_soon_threadsafe(
             q.put_nowait, ("ask", {"id": req_id, "question": question, "options": options, "multi": multi, "allow_skip": allow_skip})
@@ -659,12 +720,14 @@ class ConfirmRequest(BaseModel):
 
 @app.post("/api/confirm")
 def confirm_decision(req: ConfirmRequest) -> dict:
-    """前端弹窗后回传审批决策；解锁等待中的 run 工具。"""
+    """前端弹窗后回传审批决策；解锁等待中的 run 工具。拒绝时级联取消本请求内其余审批/提问。"""
     pending = _pending_confirms.get(req.id)
     if pending is None:
         return {"ok": False, "error": f"未知或已超时的审批请求: {req.id}"}
     pending["allow"] = req.allow
     pending["event"].set()
+    if not req.allow:
+        _reject_group(pending.get("group", ""))
     return {"ok": True, "allow": req.allow}
 
 
@@ -676,16 +739,18 @@ class AnswerRequest(BaseModel):
 
 @app.post("/api/answer")
 def submit_answer(req: AnswerRequest) -> dict:
-    """前端弹卡后回传作答；解锁等待中的 ask_user 工具。"""
+    """前端弹卡后回传作答；解锁等待中的 ask_user 工具。跳过时级联取消本请求内其余审批/提问。"""
     pending = _pending_asks.get(req.id)
     if pending is None:
         return {"ok": False, "error": f"未知或已超时的提问: {req.id}"}
     if req.skipped:
         pending["skipped"] = True
+        pending["event"].set()
+        _reject_group(pending.get("group", ""))
     else:
         pending["answer"] = req.answer
         pending["skipped"] = req.skipped
-    pending["event"].set()
+        pending["event"].set()
     return {"ok": True, "skipped": req.skipped}
 
 
@@ -702,9 +767,13 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
         # 线程本地变量必须注入到「执行工具的线程」——agent.stream 内部又开了一个
         # 线程跑 chat()，confirm/ask 回调在那里执行；threading.local 不跨线程传播，
         # 直接设在本线程会导致回调读不到队列、SSE 弹窗永远不出现。
+        gid = uuid.uuid4().hex  # 级联拒绝组：本请求内拒绝一次 → 后续 confirm/ask 全短路
+        _request_groups[gid] = {"denied": False}
+
         def setup():
             _stream_tls.queue = q
             _stream_tls.loop = loop
+            _stream_tls.group_id = gid
 
         try:
             for kind, payload in agent.stream(req.message, cancel_event=cancel, thread_setup=setup):
@@ -712,6 +781,7 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
         except Exception as e:  # noqa: BLE001
             loop.call_soon_threadsafe(q.put_nowait, ("error", str(e)))
         finally:
+            _request_groups.pop(gid, None)
             loop.call_soon_threadsafe(q.put_nowait, ("done", ""))
 
     threading.Thread(target=worker, daemon=True).start()

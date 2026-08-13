@@ -28,6 +28,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_turns": 100,
         "max_debug_rounds": 3,
         "max_history_chars": 0,  # 对话历史压缩上限；0=按模型上下文窗口自动推导（token × 1.2 × 0.8）
+        "doom_loop_threshold": 3,  # 连续 N 次同工具同参数 → veto 跳过执行（防烧 token 死循环）；0=关闭
         "persona_path": None,  # None → luna_agent/prompts/system.md
         "skills_dir": None,  # None → luna_agent/prompts/skills
     },

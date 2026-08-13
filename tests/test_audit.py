@@ -98,6 +98,8 @@ class _FakeLogger:
 
 def _stub_agent(tool_name, handler):
     """构造最小 TeachingAgent 存根，只跑 _execute_tool 的事件发射路径。"""
+    from collections import deque
+
     from luna_agent.core.agent import TeachingAgent
 
     agent = TeachingAgent.__new__(TeachingAgent)
@@ -111,6 +113,8 @@ def _stub_agent(tool_name, handler):
     agent._rag_enabled = False
     agent._tool_hooks_pre = []
     agent._tool_hooks_post = []
+    agent.doom_loop_threshold = 0  # 审计测试关闭 doom-loop，专注事件发射
+    agent._tool_call_history = deque(maxlen=10)
     agent.tool_map = {
         tool_name: type("Tool", (), {
             "validate": lambda self, args: None,

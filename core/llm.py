@@ -45,12 +45,21 @@ class Route:
 
 
 _PRESET_ROUTES: dict[str, Route] = {
-    "deepseek": Route("deepseek", "https://api.deepseek.com", "deepseek-chat", "DEEPSEEK_API_KEY", usage_in_stream=True, context_tokens=1_000_000),  # v4 pro 上下文 1M；旧模型可用 context_tokens 覆盖
+    "deepseek": Route("deepseek", "https://api.deepseek.com", "deepseek-v4-pro", "DEEPSEEK_API_KEY", usage_in_stream=True, context_tokens=1_000_000),
     "kimi": Route("kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY", context_tokens=8_000),  # 预设 8k 模型；换 32k/128k 模型时同步覆盖
     "qwen": Route("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY", context_tokens=128_000),
     "glm": Route("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY", context_tokens=128_000),
-    "minimax": Route("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY", context_tokens=128_000),  # 国际站；国内站 api.minimaxi.com/v1 可用 base_url 显式覆盖
+    "minimax": Route("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY", context_tokens=128_000),  # 国际站；国内站 api.minimaxi.chat/v1 可用 base_url 显式覆盖
     "openai": Route("openai", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY", usage_in_stream=True, context_tokens=128_000),
+}
+
+# 多模型 provider 的预设模型目录（(model_id, 显示标签)）——快速切换菜单展开多条目。
+# 官方文档（api-docs.deepseek.com）确认 v4 两个模型：flash（便宜快）/ pro（强），均 1M 上下文、支持工具调用。
+_PRESET_MODELS: dict[str, tuple[tuple[str, str], ...]] = {
+    "deepseek": (
+        ("deepseek-v4-flash", "v4-flash（快·省）"),
+        ("deepseek-v4-pro", "v4-pro（强）"),
+    ),
 }
 
 

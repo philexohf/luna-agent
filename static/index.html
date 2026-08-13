@@ -25,9 +25,6 @@
   .brand { display:flex; align-items:center; gap:8px; }
   .brand img { width:26px; height:26px; border-radius:50%; object-fit:cover; }
   .spacer { flex:1; }
-  #phaseBadge { font-size:12px; font-family:Consolas, monospace; font-weight:bold; }
-  #phaseBadge.phase-planning { color:#ffb454; }
-  #phaseBadge.phase-executing { color:#2ecc71; }
   .tag { color:var(--dim); font-size:12px; background:#20242f; border:1px solid var(--border); padding:3px 10px; border-radius:10px; }
   .tag b { color:var(--text); font-weight:600; }
   #meta { display:inline-flex; gap:6px; align-items:center; }
@@ -103,7 +100,7 @@
   #micHint { position:absolute; bottom:calc(100% + 10px); left:12px; padding:6px 14px; background:#1b2240; border:1px solid var(--accent); border-radius:8px; font-size:13px; color:#c0cbff; display:none; white-space:nowrap; max-width:420px; overflow:hidden; text-overflow:ellipsis; z-index:10; }
   #micHint.error { border-color:#e74c3c; color:#ffb4a2; }
   #micHint.show { display:block; }
-  #phaseBtn.switch { position:relative; display:flex; gap:0; align-items:center; background:var(--panel); border:1px solid var(--border); border-radius:20px; padding:3px; cursor:pointer; font-size:12px; overflow:hidden; }
+  #phaseBtn.switch { position:relative; display:flex; gap:0; align-items:center; background:var(--panel); border:1px solid var(--border); border-radius:20px; padding:3px; cursor:pointer; font-size:12px; overflow:hidden; flex:none; }
   #phaseBtn.switch .opt { position:relative; z-index:2; padding:5px 14px; border-radius:16px; color:var(--dim); transition:color .25s; user-select:none; }
   #phaseBtn.switch .opt.active { color:#fff; }
   #phaseBtn.switch .thumb { position:absolute; z-index:1; top:3px; bottom:3px; width:50%; border-radius:16px; background:var(--accent); transition:transform .3s cubic-bezier(.4,0,.2,1), background .3s; }
@@ -273,6 +270,19 @@
   #settingsPanel .st-row { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
   #settingsPanel .st-row .st-btn { flex:1; margin-top:0; }
   #settingsPanel .st-row .st-btn.active { background:#232a3d; color:var(--text); border-color:var(--accent); }
+
+  /* ── 模型快速切换悬浮菜单（v2.11）─────────────── */
+  #modelMenu { position:fixed; z-index:150; background:#151a26; border:1px solid var(--border); border-radius:10px; padding:6px; min-width:220px; box-shadow:0 8px 28px rgba(0,0,0,.5); display:none; }
+  #modelMenu.show { display:block; }
+  #modelMenu .mm-title { font-size:11px; color:var(--dim); padding:4px 8px 6px; }
+  #modelMenu .mm-item { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 10px; border-radius:7px; cursor:pointer; font-size:13px; color:var(--text); }
+  #modelMenu .mm-item:hover { background:#1d2434; }
+  #modelMenu .mm-item.current { color:var(--accent); font-weight:600; }
+  #modelMenu .mm-item.disabled { color:var(--dim); cursor:not-allowed; }
+  #modelMenu .mm-item.disabled:hover { background:transparent; }
+  #modelMenu .mm-item.disabled .mm-model { color:#8b6b6b; }
+  #modelMenu .mm-model { font-size:11px; color:var(--dim); }
+  #modelMenu .mm-sep { height:1px; background:var(--border); margin:4px 6px; }
 </style>
 </head>
 <body>
@@ -288,15 +298,10 @@
   <h1>GleamLM 露娜智能体</h1>
   <select id="styleSel" title="切换导师人格">
   </select>
-  <span id="phaseBadge" class="phase-planning">● 规划 · 只读</span>
+  <span class="meta-item" id="authWarn" title="未设置 LUNA_AGENT_PASSWORD，任何人可访问本服务" hidden>⚠️ 未启用认证</span>
   <span class="spacer"></span>
   <span class="tag" id="meta">加载中…</span>
   <button id="sessionsBtn" title="会话记录（保存/恢复/导出）">💬</button>
-  <button id="phaseBtn" class="switch" title="切换规划/执行阶段">
-    <span class="opt" data-phase="plan">规划</span>
-    <span class="opt" data-phase="execute">执行</span>
-    <span class="thumb"></span>
-  </button>
   <button id="stateBtn" title="查看任务状态流转">↻</button>
   <button id="ragToggle" class="rag-switch" title="开关 RAG 知识库检索" aria-pressed="false">
     <span class="rag-label">RAG</span>
@@ -325,6 +330,11 @@
 <div id="inputbar">
   <span id="micHint"></span>
   <input id="input" placeholder="问我任何代码项目、学科知识的任何问题，带你深入理解和学习；改代码请先切换到【执行】" autocomplete="off">
+  <button id="phaseBtn" class="switch" title="切换规划/执行阶段">
+    <span class="opt" data-phase="plan">规划</span>
+    <span class="opt" data-phase="execute">执行</span>
+    <span class="thumb"></span>
+  </button>
   <button id="micBtn" title="语音输入（说话自动转文字）">🎤</button>
   <button id="send">⇧</button>
 </div>
@@ -421,6 +431,12 @@
     <div class="st-note">外观设置仅保存在本浏览器（localStorage），立即生效。</div>
   </div>
 </div>
+<div id="modelMenu" hidden>
+  <div class="mm-title">切换模型（保留对话）</div>
+  <div id="modelMenuList"></div>
+  <div class="mm-sep"></div>
+  <div class="mm-item" id="modelMenuSettings"><span>⚙️ 高级设置…</span></div>
+</div>
 <div id="loginOverlay">
   <div id="loginCard">
     <h2>🌙 露娜智能体</h2>
@@ -436,7 +452,6 @@
   const send = document.getElementById("send");
   const meta = document.getElementById("meta");
   const phaseBtn = document.getElementById("phaseBtn");
-  const phaseBadge = document.getElementById("phaseBadge");
   const stateBtn = document.getElementById("stateBtn");
   const statePanel = document.getElementById("statePanel");
   const todoPanel = document.getElementById("todoPanel");
@@ -551,8 +566,14 @@
   document.getElementById("setModelSave").onclick = () => {
     const err = document.getElementById("setModelErr");
     err.textContent = "";
+    const provider = document.getElementById("setProvider").value;
+    const meta = _providers.find(p => p.id === provider);
+    if (meta && !meta.has_api_key) {
+      err.textContent = `${provider} 未配置 API Key——请在「API」分区配置 Key（仅对当前生效的 provider 绑定）或设置环境变量后重启。`;
+      return;
+    }
     const body = {
-      provider: document.getElementById("setProvider").value,
+      provider,
       model: document.getElementById("setModel").value.trim() || null,
       base_url: document.getElementById("setBaseUrl").value.trim() || null,
       context_tokens: document.getElementById("setContextTokens").value
@@ -578,7 +599,8 @@
       .then(r => r.json()).then(d => {
         if (!d.ok) { err.textContent = d.error || "保存失败"; return; }
         document.getElementById("setApiKey").value = "";
-        ok.textContent = "API Key 已保存";
+        ok.textContent = "API Key 已保存（绑定 provider: " + (d.provider || "当前") + "）";
+        boot();  // 刷新 provider 目录的密钥标记
       }).catch(() => { err.textContent = "无法连接服务"; });
   };
 
@@ -697,8 +719,6 @@
 
   function renderPhase() {
     const on = phase === "execute" ? "execute" : "plan";
-    phaseBadge.className = on === "execute" ? "phase-executing" : "phase-planning";
-    phaseBadge.textContent = on === "execute" ? "● 执行 · 可操作" : "● 规划 · 只读";
     phaseBtn.dataset.on = on;
     phaseBtn.querySelectorAll(".opt").forEach(o => o.classList.toggle("active", o.dataset.phase === on));
     document.body.dataset.phase = on;
@@ -936,11 +956,10 @@
   function boot() {
     fetch("/api/info").then(r => r.json()).then(d => {
       meta.innerHTML =
-        (d.auth_enabled === false
-          ? `<span class="meta-item" id="authWarn" title="未设置 LUNA_AGENT_PASSWORD，任何人可访问本服务">⚠️ 未启用认证</span>`
-          : "") +
         `<span class="meta-item clickable" id="projectBadge" title="点击切换项目"><span class="dot project"></span><span class="k">项目</span><b title="${d.project_root}">${d.project_root.split("\\").pop()}</b></span>` +
-        `<span class="meta-item clickable${d.has_api_key ? " key-ok" : ""}" id="modelBadge" title="点击设置 API Key"><span class="dot model ${d.has_api_key ? "key-ok" : ""}"></span><span class="k">模型</span><b>${d.model}</b></span>`;
+        `<span class="meta-item clickable${d.has_api_key ? " key-ok" : ""}" id="modelBadge" title="点击切换模型（保留对话）；API Key 在设置面板"><span class="dot model ${d.has_api_key ? "key-ok" : ""}"></span><span class="k">模型</span><b>${d.model}</b></span>`;
+      // 未启用认证徽章（固定位于导师切换后，即原阶段徽章位置）
+      document.getElementById("authWarn").hidden = d.auth_enabled !== false;
       phase = d.phase || "plan";
       renderPhase();
       renderRagToggle(!!d.rag_enabled, d.rag_warm);
@@ -952,32 +971,119 @@
         applyAvatar();
       });
     }).catch(() => meta.innerHTML = "无法连接服务");
+
+    // 模型切换菜单的 provider 目录（含当前生效 provider、模型与密钥配置标记）
+    fetch("/api/settings").then(r => r.json()).then(d => {
+      _providers = (d.llm.providers || []).map(p => ({
+        id: p.id, model: p.model, context_tokens: p.context_tokens,
+        has_api_key: !!p.has_api_key,
+        models: p.models || [],
+        current: p.id === d.llm.provider,
+        currentModel: d.llm.model,
+      }));
+      renderModelMenu();
+    }).catch(() => {});
   }
 
   boot();
 
   document.getElementById("meta").addEventListener("click", (e) => {
-    const badge = e.target.closest("#modelBadge");
-    if (badge) {
-      const input = window.prompt("输入 DeepSeek API Key（持久化保存，重启仍生效）:", "");
-      if (!input) return;
-      fetch("/api/key", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ api_key: input.trim() }),
-      }).then(r => r.json()).then(d => {
-        if (!d.ok) { alert("设置失败：" + (d.error || "未知错误")); return; }
-        badge.classList.add("key-ok");
-        badge.querySelector(".dot.model").classList.add("key-ok");
-        badge.querySelector("b").textContent = d.model;
-        addToolLog("API Key 已更新");
-      }).catch(() => alert("无法连接服务"));
+    if (e.target.closest("#modelBadge")) {
+      toggleModelMenu();
       return;
     }
     if (e.target.closest("#projectBadge")) {
       pickProject();
       return;
     }
+  });
+
+  // ── 模型快速切换悬浮菜单（v2.11）──────────────────────────────
+  let _providers = [];
+  function _menuEntries() {
+    const out = [];
+    for (const p of _providers) {
+      if (p.models && p.models.length) {
+        for (const m of p.models) {
+          out.push({
+            provider: p.id, model: m.id,
+            label: `${p.id} · ${m.label}`,
+            sub: m.id,
+            has_api_key: p.has_api_key,
+            current: p.current && p.currentModel === m.id,
+          });
+        }
+      } else {
+        out.push({
+          provider: p.id, model: null,
+          label: p.id, sub: p.model,
+          has_api_key: p.has_api_key, current: p.current,
+        });
+      }
+    }
+    return out;
+  }
+  function renderModelMenu() {
+    const list = document.getElementById("modelMenuList");
+    list.innerHTML = _menuEntries().map(e => `
+      <div class="mm-item${e.current ? " current" : ""}${e.has_api_key ? "" : " disabled"}" data-provider="${escHtml(e.provider)}" data-model="${escHtml(e.model || "")}">
+        <span>${escHtml(e.label)}${e.current ? " ✓" : ""}</span>
+        <span class="mm-model">${e.has_api_key ? escHtml(e.sub) : "未配置 Key"}</span>
+      </div>`).join("");
+    // 设置面板的 provider 下拉同步标记（未配置 Key 加后缀，切换前用户会意识到）
+    const sel = document.getElementById("setProvider");
+    const prev = sel.value;
+    sel.innerHTML = _providers.map(p =>
+      `<option value="${escHtml(p.id)}">${escHtml(p.id)}${p.has_api_key ? "" : "（未配置 Key）"}</option>`
+    ).join("");
+    sel.value = prev;
+  }
+  function toggleModelMenu() {
+    const menu = document.getElementById("modelMenu");
+    if (!menu.classList.contains("show")) {
+      const r = document.getElementById("modelBadge").getBoundingClientRect();
+      menu.style.top = (r.bottom + 6) + "px";
+      menu.style.left = (r.right - 220) + "px";  // 右对齐徽章
+      menu.classList.add("show");
+    } else {
+      menu.classList.remove("show");
+    }
+  }
+  function closeModelMenu() { document.getElementById("modelMenu").classList.remove("show"); }
+  document.getElementById("modelMenuList").addEventListener("click", (e) => {
+    const item = e.target.closest(".mm-item[data-provider]");
+    if (!item) return;
+    const provider = item.dataset.provider;
+    const model = item.dataset.model || null;
+    const meta = _providers.find(p => p.id === provider);
+    if (meta && !meta.has_api_key) {
+      addToolLog(`⚠️ ${provider} 未配置 API Key——请在设置面板「API」分区为当前 provider 配置，或设置环境变量后重启`);
+      return;
+    }
+    closeModelMenu();
+    addToolLog(`正在切换模型: ${provider}${model ? " · " + model : ""} …`);
+    fetch("/api/model", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider, model }),
+    }).then(r => r.json()).then(d => {
+      if (!d.ok) { addToolLog("⚠️ 模型切换失败: " + (d.error || "未知错误")); return; }
+      addToolLog("模型已切换: " + d.model + "（对话已保留）");
+      boot();
+    }).catch(() => addToolLog("⚠️ 无法连接服务"));
+  });
+  document.getElementById("modelMenuSettings").addEventListener("click", () => {
+    closeModelMenu();
+    openSettings();
+  });
+  document.addEventListener("click", (e) => {
+    if (document.getElementById("modelMenu").classList.contains("show")
+        && !e.target.closest("#modelMenu") && !e.target.closest("#modelBadge")) {
+      closeModelMenu();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeModelMenu();
   });
 
   async function pickProject() {

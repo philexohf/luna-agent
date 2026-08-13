@@ -21,6 +21,7 @@ import json
 import os
 import threading
 import time
+from collections import deque
 from typing import Any, Callable
 
 from .config import load_config
@@ -77,6 +78,9 @@ class TeachingAgent:
         cfg = self.config
         self.max_turns = int(cfg.get("agent").get("max_turns", 6))
         self.max_debug_rounds = int(cfg.get("agent").get("max_debug_rounds", 3))
+        self.doom_loop_threshold = int(cfg.get("agent").get("doom_loop_threshold", 3))
+        # doom-loop 检测（对齐 OpenCode）：最近工具调用历史，连续 threshold 次同工具同参数 → veto
+        self._tool_call_history: deque[tuple[str, str]] = deque(maxlen=10)
         # 上下文压缩上限：0/未配置时按模型上下文窗口自动推导（1 token ≈ 1.2 字符，
         # 再留 20% 余量给输出与 system prompt）。1M 上下文的模型不应在 1.6 万字符就压缩。
         configured_chars = int(cfg.get("agent").get("max_history_chars", 0) or 0)
@@ -351,6 +355,7 @@ class TeachingAgent:
         self._compaction_summary = ""
         self._compaction_boundary = 0
         self._pruned_tools = set()
+        self._tool_call_history.clear()
         self.tracer.append(TraceEvent(
             ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
             event_type="style_change", surface="chat",
@@ -510,7 +515,24 @@ class TeachingAgent:
         err = tool.validate(arguments)
         if err:
             self.logger.warning("工具 %s 参数校验失败: %s", name, err)
+            self.events.emit(Event(EventType.ERROR, {"source": name, "message": f"参数校验失败: {err}"}))
             return f"参数校验失败: {err}"
+        # doom-loop 检测（对齐 OpenCode）：连续 threshold 次同工具同参数 → veto 跳过执行，
+        # 返回引导性提示让模型换方案——重复调用不会得到不同结果，只会烧 token
+        args_json = json.dumps(arguments, sort_keys=True, ensure_ascii=False)
+        if self.doom_loop_threshold > 0:
+            # 历史已含最近 threshold-1 条；若它们全部与本次调用相同，则本次是第 threshold 次
+            recent = list(self._tool_call_history)[-(self.doom_loop_threshold - 1):]
+            if len(recent) == self.doom_loop_threshold - 1 and all(call == (name, args_json) for call in recent):
+                veto = (
+                    f"[doom-loop] 已连续 {self.doom_loop_threshold} 次以相同参数调用 {name}，"
+                    "重复执行不会得到不同结果。请停止重复调用，改用其他方案，"
+                    "或向学生说明当前卡点并给出下一步建议。"
+                )
+                self.logger.warning("doom-loop veto: %s（连续 %d 次同参数）", name, self.doom_loop_threshold)
+                self.events.emit(Event(EventType.TOOL_VETO, {"name": name, "arguments": arguments, "reason": veto}))
+                return veto
+        self._tool_call_history.append((name, args_json))
         # 交互确认工具（run/edit/write）进入 PENDING_CONFIRM，确认后回执行态；
         # 命令审批场景（approve_commands）下 run 同样视为待确认操作
         if (self.interactive_confirm or (self.approve_commands and name == "run")) and name in {"run", "edit", "write"}:
@@ -945,6 +967,7 @@ class TeachingAgent:
         self._compaction_summary = ""
         self._compaction_boundary = 0
         self._pruned_tools = set()
+        self._tool_call_history.clear()
         self.state_machine.reset()
         # 手动重置后清除自动保存，避免下次启动把已放弃的对话又恢复回来
         if self.autosave_enabled:
