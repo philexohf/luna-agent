@@ -2,7 +2,7 @@
 
 # GleamLM 露娜智能体
 
-> **v2.10** · 20 个工具 · 5 位导师人格 · 三层记忆 · RAG 知识库 · 上下文压缩（对齐 OpenCode）· 会话自动保存/恢复 · 命令分类+审批令牌 · 路径作用域拦截 · **认证+速率限制+CSP** · **设置页面（模型/API/密码/外观）** · 语文字词程序化出题 · 计量/审计 SQLite · 验收映射
+> **v2.12** · 20+ 工具（含 english_quiz 英语课标出题）· 5 位导师人格 · 三层记忆 · RAG 知识库 · 上下文压缩（对齐 OpenCode）· 会话自动保存/恢复 + 历史回显 · 命令分类+审批令牌 · 路径作用域拦截 · 认证+速率限制+CSP · 设置页面（模型/API/密码/外观）· 语文字词程序化出题 · 计量/审计 SQLite · 模型切换菜单 + 思考模式三档（chat 快 / v4 深度推理）· 上下文计量器 · 主循环 hook 热插拔 · 输入排队（P1）· 验收映射
 
 独立运行的通用 LLM 教学助手（不依赖 opencode）。面向任意代码项目或学科知识，可讲解概念、逐行读代码、诊断训练问题、出题测验（数学/语文字词）、修改代码、沉淀经验。最终目标：教学场景中替代 OpenCode / Trae 等商业 AI 编程助手，安全标准对齐商业产品。
 
@@ -130,7 +130,7 @@ tools: [read, grep, list]     # 可选：工具白名单；缺省=不限制（�
 - 项目环境：conda `gleamlm` 环境（`C:\Users\81502\.conda\envs\gleamlm`）。
 - 依赖：`openai`（Function Calling + 流式）、`fastapi`/`uvicorn`（Web 端，可选）。
 
-## 设置页面（v2.10）与模型快速切换（v2.11）
+## 设置页面（v2.10）与模型快速切换（v2.11/v2.12）
 
 Web 顶栏圆形人形按钮打开左侧设置面板，四分区；标题栏**模型徽章点击弹出快速切换菜单**（多模型 provider 展开多条，如 deepseek 的 v4-flash/v4-pro），选中即保留对话热切换：
 
@@ -255,7 +255,7 @@ Web 顶栏圆形人形按钮打开左侧设置面板，四分区；标题栏**�
 ## 测试与验收映射
 
 ```bash
-python -m pytest tests/ -q                  # 全量单元测试（216 用例）
+python -m pytest tests/ -q                  # 全量单元测试（用例数以 CHANGELOG 最新条目为准，避免数字腐烂）
 python scripts/persona_eval.py --check-only # Persona Manifest 静态体检
 python scripts/math_bench.py --fast         # 数学工具基准
 ```

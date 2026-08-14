@@ -185,6 +185,10 @@ def make_tools(
             return f"文件不存在: {args['path']}"
         if os.path.getsize(path) > 2 * 1024 * 1024:
             return f"文件过大（>2MB），请用 grep 或缩小读取范围: {args['path']}"
+        # 二进制嗅探：含 null 字节的文件不能当文本读（曾把 meter.db 等运行时数据喂给模型）
+        with open(path, "rb") as fb:
+            if b"\x00" in fb.read(512):
+                return f"二进制文件（无法作为文本读取）: {args['path']}"
         line_range = args.get("line_range", "")
         with open(path, encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
@@ -214,13 +218,19 @@ def make_tools(
             return f"正则错误: {e}"
         # 跳过隐藏目录、.git、大型缓存目录
         skip = {".git", ".pytest_cache", "__pycache__", ".venv", "node_modules", "checkpoints", "data"}
+        # 运行时数据/二进制扩展名：搜索代码时不该扫进结果（曾扫出 meter.db 乱码与 L1 追踪记录）
+        skip_exts = (".pyc", ".jpg", ".png", ".pt", ".npy", ".db", ".db-wal", ".db-shm", ".log", ".jsonl")
         for dirpath, dirnames, filenames in os.walk(search_root):
             dirnames[:] = [d for d in dirnames if d not in skip]
             for fn in filenames:
-                if fn.endswith((".pyc", ".jpg", ".png", ".pt", ".npy")):
+                if fn.endswith(skip_exts):
                     continue
                 full = os.path.join(dirpath, fn)
                 try:
+                    # 二进制嗅探：含 null 字节的文件（未知扩展名）直接跳过
+                    with open(full, "rb") as fb:
+                        if b"\x00" in fb.read(512):
+                            continue
                     with open(full, encoding="utf-8", errors="replace") as f:
                         for i, line in enumerate(f, 1):
                             if regex.search(line):
