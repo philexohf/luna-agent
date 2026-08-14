@@ -192,6 +192,14 @@ english:
     6:
       vocab: [holiday, environment, daily life]
       grammar: [现在进行时, 比较级最高级]
+# -------- 文件上传（v2.13）--------
+upload:
+  enabled: true
+  dir: data/uploads   # 相对智能体包根；gitignore；受 protected_substrings("data") 与 grep skip 天然覆盖
+  max_size_mb: 10     # 单文件上限
+  max_count: 3        # 单条消息最多附件数
+  max_excerpt_chars: 2000  # 注入对话的截断长度（全文用 read_upload 工具读取）
+  pdf: true           # PDF 提取文本层（pypdf）；未安装/扫描件时明确提示
 learning_path:
   enabled: true
 traces:

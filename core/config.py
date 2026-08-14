@@ -132,6 +132,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "6": {"vocab": ["holiday", "environment", "daily life"], "grammar": ["现在进行时", "比较级最高级"]},
         },
     },
+    "upload": {
+        # 文件上传（v2.13）：PDF/MD/PY/TXT 等提取文本注入对话，read_upload 读全文
+        "enabled": True,
+        "dir": "data/uploads",  # 相对智能体包根；gitignore；受 protected_substrings("data") 与 grep skip 覆盖
+        "max_size_mb": 10,
+        "max_count": 3,
+        "max_excerpt_chars": 2000,
+        "pdf": True,
+    },
     "learning_path": {
         "enabled": True,  # 知识驱动学习路径（learning_path 工具）
     },

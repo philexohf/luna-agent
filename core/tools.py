@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from .path_scope import validate_command_paths
 from .safety import SafetyPolicy, _cmd_tokens, run_command
+from .uploads import read_upload_handler
 # 教学专用工具（数学/语文/英语）在 teaching/ 包——core 不携带具体学科知识。
 # 统一用包前缀导入（与 cli/server/测试一致），不依赖项目根在 sys.path 的隐式前提
 from luna_agent.teaching.chinese import chinese_quiz, chinese_verify
@@ -155,6 +156,7 @@ def make_tools(
     ask_callback: Callable[[str, list[str], bool, bool], dict] | None = None,
     approve_token_ttl: float = 0,
     english_grades: dict | None = None,
+    uploads_dir: str | None = None,
 ) -> list[Tool]:
     root = os.path.abspath(project_root)
     policy = policy or SafetyPolicy()
@@ -163,6 +165,9 @@ def make_tools(
         from .config import DEFAULT_CONFIG
 
         english_grades = DEFAULT_CONFIG.get("english", {}).get("grades", {})
+    # 附件目录：优先调用方传入；缺省回退智能体包根 data/uploads
+    if uploads_dir is None:
+        uploads_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "uploads")
     # 审批令牌缓存：命令族 → 到期时刻（monotonic）。批准一次，ttl 内同类命令免确认。
     _approval_cache: dict[str, float] = {}
 
@@ -989,6 +994,17 @@ def make_tools(
                 "count": {"type": "integer", "description": "题量（可选，默认 5，1-10）", "optional": True},
             },
             handler=english_quiz,
+            readonly=True,
+        ),
+        Tool(
+            name="read_upload",
+            description="读取用户上传的附件全文（PDF/MD/PY/TXT 等已提取为文本，v2.13）。"
+            "参数 file_id 来自对话中的 [附件 xxx] 标记。附件与项目根无关，可随时读取；"
+            "对话里只注入截断预览，需要全文/后文时必须调用本工具。",
+            parameters={
+                "file_id": {"type": "string", "description": "附件 id（对话中 [附件 xxx] 标记里的 xxx）"},
+            },
+            handler=lambda args: read_upload_handler(uploads_dir, args),
             readonly=True,
         ),
     ]

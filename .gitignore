@@ -12,6 +12,8 @@ meter.db-wal
 meter.db-shm
 # 测试临时数据库残留（曾误入库 _tmp_schema_test.db，2026-08-14 移除）
 _tmp_*.db
+# 上传附件（v2.13：运行时用户数据，不随仓库）
+data/uploads/
 
 # Python
 __pycache__/

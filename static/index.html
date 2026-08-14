@@ -101,6 +101,17 @@
   #micBtn { flex:none; width:40px; height:40px; border-radius:50%; border:1px solid var(--border); background:var(--panel); cursor:pointer; font-size:18px; transition:all .2s; display:flex; align-items:center; justify-content:center; padding:0; color:var(--dim); }
   #micBtn:hover { border-color:var(--accent); color:var(--text); }
   #micBtn.listening { color:#e74c3c; border-color:#e74c3c; animation:micPulse 1.2s ease-in-out infinite; box-shadow:0 0 14px rgba(231,76,60,.35); }
+  #micBtn .bars { display:flex; align-items:flex-end; gap:2px; height:16px; }
+  #micBtn .bars i { width:3px; background:currentColor; border-radius:1px; }
+  #micBtn .bars i:nth-child(1) { height:6px; }
+  #micBtn .bars i:nth-child(2) { height:12px; }
+  #micBtn .bars i:nth-child(3) { height:16px; }
+  #micBtn .bars i:nth-child(4) { height:9px; }
+  #micBtn.listening .bars i { animation:barDance .6s ease-in-out infinite; transform-origin:bottom; }
+  #micBtn.listening .bars i:nth-child(2) { animation-delay:.15s; }
+  #micBtn.listening .bars i:nth-child(3) { animation-delay:.3s; }
+  #micBtn.listening .bars i:nth-child(4) { animation-delay:.45s; }
+  @keyframes barDance { 0%,100% { transform:scaleY(.4); } 50% { transform:scaleY(1); } }
   #micBtn:disabled { opacity:.3; cursor:not-allowed; }
   @keyframes micPulse { 0%,100% { box-shadow:0 0 6px rgba(231,76,60,.2); } 50% { box-shadow:0 0 22px rgba(231,76,60,.55); } }
   #micHint { position:absolute; bottom:calc(100% + 10px); left:12px; padding:6px 14px; background:#1b2240; border:1px solid var(--accent); border-radius:8px; font-size:13px; color:#c0cbff; display:none; white-space:nowrap; max-width:420px; overflow:hidden; text-overflow:ellipsis; z-index:10; }
@@ -122,6 +133,18 @@
   #stateBtn.on { box-shadow:0 0 10px currentColor; }
   #sessionsBtn { width:32px; height:32px; border-radius:50%; background:var(--panel); border:1px solid var(--border); cursor:pointer; font-size:14px; display:flex; align-items:center; justify-content:center; padding:0; transition:border-color .2s,color .2s; flex:none; color:var(--dim); margin-left:8px; }
   #sessionsBtn:hover { color:var(--accent); border-color:var(--accent); }
+  #attachBtn { flex:none; width:40px; height:40px; border-radius:50%; border:1px solid var(--border); background:var(--panel); cursor:pointer; font-size:20px; transition:all .2s; display:flex; align-items:center; justify-content:center; padding:0; color:var(--dim); }
+  #attachBtn:hover { border-color:var(--accent); color:var(--text); }
+  #attachChips { display:flex; flex-wrap:wrap; gap:6px; padding:0 16px 6px; }
+  .attach-chip { font-size:11px; background:#1a1f2c; border:1px solid var(--border); border-radius:12px; padding:3px 10px; color:var(--dim); display:inline-flex; align-items:center; gap:6px; }
+  .attach-chip b.x { color:var(--dim); cursor:pointer; font-weight:400; }
+  .attach-chip b.x:hover { color:#e74c3c; }
+  .attach-note { font-size:11px; color:var(--dim); margin-top:5px; }
+  .ul-row { display:flex; align-items:center; gap:6px; padding:5px 0; border-bottom:1px solid var(--border); font-size:11px; }
+  .ul-row .ul-name { flex:1; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ul-row .ul-meta { color:var(--dim); }
+  .ul-row .ul-del { background:none; border:1px solid var(--border); color:var(--dim); border-radius:5px; cursor:pointer; font-size:11px; padding:2px 7px; }
+  .ul-row .ul-del:hover { color:#e74c3c; border-color:#e74c3c; }
   #toolToggle { width:32px; height:32px; border-radius:50%; background:var(--panel); color:var(--dim); border:1px solid var(--border); cursor:pointer; font-size:16px; display:flex; align-items:center; justify-content:center; padding:0; transition:border-color .2s,box-shadow .2s,color .2s; flex:none; }
   #toolToggle:hover { border-color:var(--accent); color:#fff; }
   #toolToggle.on { color:var(--accent); border-color:var(--accent); box-shadow:0 0 8px rgba(91,140,255,.35); }
@@ -346,6 +369,7 @@
 </div>
 <div id="todoPanel"></div>
 <div id="chat"></div>
+<div id="attachChips" hidden></div>
 <div id="inputbar">
   <span id="micHint"></span>
   <input id="input" placeholder="问我任何代码项目、学科知识的任何问题，带你深入理解和学习；改代码请先切换到【执行】" autocomplete="off">
@@ -354,7 +378,9 @@
     <span class="opt" data-phase="execute">执行</span>
     <span class="thumb"></span>
   </button>
-  <button id="micBtn" title="语音输入（说话自动转文字）">🎤</button>
+  <button id="attachBtn" title="上传附件（PDF/MD/PY/TXT 等，单条消息最多 3 个）">+</button>
+  <input type="file" id="attachInput" multiple hidden accept=".pdf,.md,.py,.txt,.json,.yaml,.yml,.csv,.log">
+  <button id="micBtn" title="语音输入（说话自动转文字）"><span class="bars"><i></i><i></i><i></i><i></i></span></button>
   <button id="send">⇧</button>
   <div id="usageMeter" title="上下文占用（80% 处竖线 = 压缩触发点） / 今日 token 总量">
     <div class="um-ctx"><span class="um-bar"><i id="umFill"></i></span><b id="umCtx">…</b></div>
@@ -428,6 +454,13 @@
     <button class="st-btn" id="setPwSave">设置密码</button>
     <div class="st-err" id="setPwErr"></div>
     <div class="st-ok" id="setPwOk"></div>
+  </div>
+
+  <div class="st-sec">
+    <div class="st-title">上传附件（v2.13）</div>
+    <div id="uploadList" class="st-note">打开设置时加载…</div>
+    <button class="st-btn" id="uploadRefreshBtn">刷新列表</button>
+    <div class="st-note">上传的 PDF/MD/PY/TXT 等会提取文本供智能体解析；删除后旧对话中的附件标记将无法再读取。</div>
   </div>
 
   <div class="st-sec">
@@ -549,12 +582,43 @@
     settingsOverlay.classList.add("show");
     settingsOverlay.hidden = false;
     loadSettings();
+    loadUploadList();
   }
   function closeSettings() {
     settingsPanel.classList.remove("open");
     settingsOverlay.classList.remove("show");
     settingsOverlay.hidden = true;
   }
+
+  // ── 上传附件管理区（v2.13）────────────────────────────────
+  async function loadUploadList() {
+    const el = document.getElementById("uploadList");
+    if (!el) return;
+    try {
+      const r = await fetch("/api/uploads");
+      const d = await r.json();
+      if (!d.uploads || !d.uploads.length) { el.innerHTML = "暂无上传的附件"; return; }
+      el.innerHTML = d.uploads.map(u => `
+        <div class="ul-row">
+          <span class="ul-name" title="${escHtml(u.name || '')}">${escHtml((u.name || "").slice(0, 30))}</span>
+          <span class="ul-meta">${fmtSize(u.size)}</span>
+          <button class="ul-del" data-id="${u.file_id}">删除</button>
+        </div>`).join("");
+      el.querySelectorAll(".ul-del").forEach(b => b.onclick = () => deleteUpload(b.dataset.id));
+    } catch (e) {
+      el.innerHTML = "加载失败: " + (e.message || e);
+    }
+  }
+  async function deleteUpload(id) {
+    try {
+      const r = await fetch(`/api/uploads/${id}`, { method: "DELETE" });
+      const d = await r.json();
+      if (d.ok) { loadUploadList(); } else { addSystemBubble("⚠️ 删除失败: " + (d.error || "未知错误")); }
+    } catch (e) {
+      addSystemBubble("⚠️ 删除失败: " + e.message);
+    }
+  }
+  document.getElementById("uploadRefreshBtn").addEventListener("click", loadUploadList);
   settingsBtn.addEventListener("click", openSettings);
   settingsCloseBtn.addEventListener("click", closeSettings);
   settingsOverlay.addEventListener("click", closeSettings);
@@ -1480,7 +1544,53 @@
 
   // ── 输入排队（P1）：busy 时 Enter 入队（上限 3 条）；⏹ 停止当前并清空队列 ──
   const QUEUE_MAX = 3;
+  const ATTACH_MAX = 3;   // 单条消息附件上限（与 config.yaml upload.max_count 一致）
   let _msgQueue = [];
+  let _attachments = [];  // 待发送附件 {file_id, name, size}
+
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + "MB";
+    if (n >= 1024) return (n / 1024).toFixed(1) + "KB";
+    return n + "B";
+  }
+
+  function renderAttachChips() {
+    const box = document.getElementById("attachChips");
+    if (!_attachments.length) { box.innerHTML = ""; box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = _attachments.map((a, i) =>
+      `<span class="attach-chip" title="${escHtml(a.name)}（${fmtSize(a.size)}）">📎 ${escHtml(a.name.slice(0, 24))} <b class="x" data-i="${i}">×</b></span>`
+    ).join("");
+  }
+  document.getElementById("attachChips").addEventListener("click", (e) => {
+    const x = e.target.closest(".x[data-i]");
+    if (!x) return;
+    _attachments.splice(Number(x.dataset.i), 1);
+    renderAttachChips();
+  });
+  document.getElementById("attachBtn").addEventListener("click", () => document.getElementById("attachInput").click());
+  document.getElementById("attachInput").addEventListener("change", async () => {
+    const files = [...document.getElementById("attachInput").files];
+    document.getElementById("attachInput").value = "";
+    for (const f of files) {
+      if (_attachments.length >= ATTACH_MAX) {
+        addSystemBubble(`⚠️ 单条消息最多 ${ATTACH_MAX} 个附件`);
+        break;
+      }
+      const fd = new FormData();
+      fd.append("file", f);
+      try {
+        const r = await fetch("/api/upload", { method: "POST", body: fd });
+        const d = await r.json();
+        if (!d.ok) { addSystemBubble(`⚠️ ${f.name} 上传失败: ${d.error || "未知错误"}`); continue; }
+        _attachments.push({ file_id: d.file_id, name: d.name, size: d.size });
+        renderAttachChips();
+      } catch (err) {
+        addSystemBubble(`⚠️ ${f.name} 上传失败: ${err.message}`);
+      }
+    }
+  });
 
   function sendMessage() {
     if (busy) {
@@ -1511,8 +1621,14 @@
       addSystemBubble(`⚠️ 排队已满（最多 ${QUEUE_MAX} 条），请等当前任务完成`);
       return;
     }
-    _msgQueue.push(text);
-    addMsg(text, "user");
+    const item = { text, attachments: [..._attachments] };
+    _attachments = [];
+    renderAttachChips();
+    _msgQueue.push(item);
+    const el = addMsg(text, "user");
+    if (item.attachments.length) {
+      el.innerHTML = escHtml(text) + `<div class="attach-note">📎 ${item.attachments.map(a => escHtml(a.name)).join("、")}</div>`;
+    }
     if (busy) {
       addSystemBubble(`⏳ 已排队（第 ${_msgQueue.length}/${QUEUE_MAX} 条），当前任务完成后自动处理`);
     }
@@ -1521,12 +1637,12 @@
 
   function drainQueue() {
     if (busy) return;
-    const text = _msgQueue.shift();
-    if (text === undefined) return;
-    runMessage(text);
+    const item = _msgQueue.shift();
+    if (item === undefined) return;
+    runMessage(item);
   }
 
-  async function runMessage(text) {
+  async function runMessage(item) {
     setBusy(true);
     const anchor = addMsg("", "bot");
     _abortCtrl = new AbortController();
@@ -1536,7 +1652,7 @@
       resp = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ message: item.text, attachments: item.attachments.map(a => a.file_id) }),
         signal: _abortCtrl.signal,
       });
     } catch (e) {
@@ -1831,8 +1947,7 @@
       try {
         _recognition.start();
         _listening = true;
-        micBtn.classList.add("listening");
-        micBtn.textContent = "🔴";
+        micBtn.classList.add("listening");  // 红色 + 竖条跳动（不再替换按钮内容）
         micHint.textContent = "正在听…";
         micHint.className = "show";
         clearTimeout(_silenceTimer);
@@ -1853,8 +1968,7 @@
 
   function stopListening() {
     _listening = false;
-    micBtn.classList.remove("listening");
-    micBtn.textContent = "🎤";
+    micBtn.classList.remove("listening");  // 恢复静态竖条波形
     micHint.className = "";
     clearTimeout(_silenceTimer);
     input.focus();

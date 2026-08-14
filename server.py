@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -35,7 +35,14 @@ from luna_agent.core.auth import (
     resolve_auth_mode,
     verify_password_hash,
 )
+from luna_agent.core.config import load_config
 from luna_agent.core.llm import LLMClient, LLMConfig
+from luna_agent.core.uploads import (
+    build_attachment_block,
+    delete_upload,
+    list_uploads,
+    save_upload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +81,7 @@ _request_groups: dict[str, dict] = {}
 
 class ChatRequest(BaseModel):
     message: str
+    attachments: list[str] = []  # 附件 file_id 列表（v2.13：注入提取文本，read_upload 读全文）
 
 
 class PhaseRequest(BaseModel):
@@ -124,6 +132,35 @@ def get_agent() -> TeachingAgent:
     if _agent is None:
         raise RuntimeError("agent 未初始化")
     return _agent
+
+
+# ── 文件上传（v2.13）：附件注入对话，read_upload 读全文 ──────────────────
+
+
+def _upload_config() -> dict:
+    cfg = load_config(_config_path, overrides=_base_overrides or None)
+    return cfg.get("upload").to_dict()
+
+
+def _uploads_dir() -> Path:
+    rel = str(_upload_config().get("dir", "data/uploads"))
+    p = Path(rel)
+    return p if p.is_absolute() else Path(__file__).resolve().parent / p
+
+
+def _compose_attachment_message(attachments: list[str], message: str) -> tuple[bool, str, str]:
+    """附件注入：(ok, 合成后的消息, 错误信息)。校验数量 + 拼附件标记块（截断 + 指引）。"""
+    up_cfg = _upload_config()
+    if not attachments:
+        return True, message, ""
+    max_count = int(up_cfg.get("max_count", 3))
+    if len(attachments) > max_count:
+        return False, message, f"附件数量超过上限（最多 {max_count} 个）"
+    blocks = [
+        build_attachment_block(str(_uploads_dir()), fid, int(up_cfg.get("max_excerpt_chars", 2000)))
+        for fid in attachments
+    ]
+    return True, "\n\n".join(blocks) + "\n\n" + message, ""
 
 
 # ── 安全中间件（v2.9）：速率限制 → token 认证 → CSP 头 ─────────────────
@@ -485,6 +522,31 @@ def state_history() -> dict:
     }
 
 
+@app.post("/api/upload")
+async def upload_file(file: UploadFile = File(...)) -> dict:
+    """上传附件（v2.13）：校验 → 提取文本 → 落盘 uploads/，返回 file_id 与预览。"""
+    up_cfg = _upload_config()
+    if not up_cfg.get("enabled", True):
+        return {"ok": False, "error": "上传功能未启用（config.yaml upload.enabled）"}
+    data = await file.read()
+    ok, result, meta = save_upload(str(_uploads_dir()), file.filename or "未命名", data, up_cfg)
+    if not ok:
+        return {"ok": False, "error": result}
+    return {"ok": True, **meta}
+
+
+@app.get("/api/uploads")
+def upload_list() -> dict:
+    """附件管理区列表（设置面板）。"""
+    return {"uploads": list_uploads(str(_uploads_dir()))}
+
+
+@app.delete("/api/uploads/{file_id}")
+def upload_delete(file_id: str) -> dict:
+    ok = delete_upload(str(_uploads_dir()), file_id)
+    return {"ok": True} if ok else {"ok": False, "error": "附件不存在"}
+
+
 @app.get("/api/history")
 def chat_history() -> dict:
     """当前会话的用户/助手消息（前端渲染聊天历史用）。
@@ -781,6 +843,9 @@ def submit_answer(req: AnswerRequest) -> dict:
 @app.post("/api/chat")
 async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     agent = get_agent()
+    ok, composed, err = _compose_attachment_message(req.attachments, req.message)
+    if not ok:
+        return JSONResponse({"error": err}, status_code=400)
     cancel = threading.Event()
     loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue()
@@ -800,7 +865,7 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
             _stream_tls.group_id = gid
 
         try:
-            for kind, payload in agent.stream(req.message, cancel_event=cancel, thread_setup=setup):
+            for kind, payload in agent.stream(composed, cancel_event=cancel, thread_setup=setup):
                 loop.call_soon_threadsafe(q.put_nowait, (kind, payload))
         except Exception as e:  # noqa: BLE001
             loop.call_soon_threadsafe(q.put_nowait, ("error", str(e)))
