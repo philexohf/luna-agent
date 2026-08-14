@@ -81,6 +81,9 @@ class TeachingAgent:
         self.doom_loop_threshold = int(cfg.get("agent").get("doom_loop_threshold", 3))
         # doom-loop 检测（对齐 OpenCode）：最近工具调用历史，连续 threshold 次同工具同参数 → veto
         self._tool_call_history: deque[tuple[str, str]] = deque(maxlen=10)
+        # veto 前置纠正：doom-loop 拦截后，下一次 LLM 请求前注入的 system 纠正指令
+        # （对齐 dsh 的 pre-step 拦截思想：纠正前置到请求前，而非只留在工具结果里）
+        self._pending_correction: str | None = None
         # 上下文压缩上限：0/未配置时按模型上下文窗口自动推导（1 token ≈ 1.2 字符，
         # 再留 20% 余量给输出与 system prompt）。1M 上下文的模型不应在 1.6 万字符就压缩。
         configured_chars = int(cfg.get("agent").get("max_history_chars", 0) or 0)
@@ -533,6 +536,11 @@ class TeachingAgent:
                 )
                 self.logger.warning("doom-loop veto: %s（连续 %d 次同参数）", name, self.doom_loop_threshold)
                 self.events.emit(Event(EventType.TOOL_VETO, {"name": name, "arguments": arguments, "reason": veto}))
+                # 前置纠正：下一次请求前以 system 指令再强调一次（工具结果易被模型忽略）
+                self._pending_correction = (
+                    f"你刚才对 {name} 的重复调用已被拦截（相同参数连续 {self.doom_loop_threshold} 次）。"
+                    "禁止再次调用同一工具同一参数。请改用其他方案，或直接向学生说明当前卡点、给出建议的下一步。"
+                )
                 return veto
         self._tool_call_history.append((name, args_json))
         # 交互确认工具（run/edit/write）进入 PENDING_CONFIRM，确认后回执行态；
@@ -620,6 +628,52 @@ class TeachingAgent:
                     if tc.function and tc.function.arguments:
                         entry["arguments"] += tc.function.arguments
         return tool_calls, "".join(text_parts)
+
+    def _is_context_overflow_error(self, exc: Exception) -> bool:
+        """判定 provider 错误是否为上下文超限类（可恢复：prune+压缩后重试）。"""
+        text = f"{type(exc).__name__} {exc}".lower()
+        return any(k in text for k in (
+            "context_length_exceeded",
+            "maximum context",
+            "context length",
+            "too many tokens",
+            "exceeds token",
+            "insufficient context",
+        ))
+
+    def _stream_turn_recover(
+        self, on_text: Callable[[str], None], allow_tools: bool = True,
+        on_reason: Callable[[str], None] | None = None,
+    ) -> tuple[dict[int, dict[str, Any]], str]:
+        """_stream_turn + 上下文超限恢复闭环（对齐 dsh 的 request-error → 重试轮）。
+
+        provider 报超限时：prune 旧工具输出 + 强制压缩历史；仅在清理/摘要确有推进时
+        重试一次（否则原错误权威上抛——重复重试不会得到不同结果）。
+        请求失败发生在 _stream_turn 内部，canonical 消息尚未 append，重试前无需修复。
+        """
+        try:
+            return self._stream_turn(on_text, allow_tools=allow_tools, on_reason=on_reason)
+        except Exception as exc:  # noqa: BLE001 - 恢复闭环：超限类重试，其余上抛
+            if not self._is_context_overflow_error(exc):
+                raise
+            self.logger.warning("上下文超限错误（%s），尝试 prune+压缩后重试一次", type(exc).__name__)
+            before_boundary = self._compaction_boundary
+            summary_before = self._compaction_summary
+            freed = self._prune_tool_outputs()
+            self._trim_history(on_text, allow_llm=True, force=True)
+            advanced = (
+                freed > 0
+                or self._compaction_boundary > before_boundary
+                or self._compaction_summary != summary_before
+            )
+            if not advanced:
+                self.logger.warning("恢复未推进（无可清理内容），原错误上抛")
+                raise
+            return self._stream_turn(on_text, allow_tools=allow_tools, on_reason=on_reason)
+
+    def _inject_correction(self, text: str) -> None:
+        """注入 system 纠正/引导消息（统一入口：doom-loop 纠正 / 强制收尾 / 调试重试）。"""
+        self.messages.append({"role": "system", "content": text})
 
     def _append_assistant(self, text: str, tool_calls: dict[int, dict[str, Any]]) -> None:
         # 只保留完整可执行的 tool_calls（id + name 必须齐全），
@@ -781,13 +835,17 @@ class TeachingAgent:
     def _chars(messages: list[dict[str, Any]]) -> int:
         return sum(len(str(m.get("content", ""))) for m in messages)
 
-    def _trim_history(self, on_text: Callable[[str], None] | None = None, allow_llm: bool = True) -> None:
+    def _trim_history(
+        self, on_text: Callable[[str], None] | None = None, allow_llm: bool = True,
+        force: bool = False,
+    ) -> None:
         """对话历史管理：超限检测 → prune 免费清理 → LLM 压缩 → 边界推进兜底。
 
         canonical 历史（self.messages）永不修改；压缩只推进 _compaction_boundary
         并把早期内容折叠进 _compaction_summary（锚定摘要，更新式合并而非拼接）。
         触发条件双通道：字符计数超限，或上次实测 prompt_tokens 达到输入预算。
         上下文未超限时直接返回——prune 只在超限后执行（见 prune-only-when-over 修复）。
+        force=True 跳过未超限早退（provider 已报超限的恢复场景，本地启发式可能低估）。
         on_text 提供时在压缩开始前推送可见提示（LLM 往返秒级，避免用户误以为卡死）。
         allow_llm=False 时跳过压缩直接推进边界（服务启动恢复场景）。
         """
@@ -799,14 +857,14 @@ class TeachingAgent:
         # 结果，毁掉模型正在累积的目录列表等数据，导致长任务"拿不到数据"）。
         over_chars = self._chars(self._outbound_messages()) > self.max_history_chars
         over_tokens = self._token_budget_exceeded()
-        if not over_chars and not over_tokens:
+        if not force and not over_chars and not over_tokens:
             return
 
         # 阶段 0：prune——机械清空旧工具输出（免费释放大头，可能直接免掉 LLM 压缩）
         self._prune_tool_outputs()
         over_chars = self._chars(self._outbound_messages()) > self.max_history_chars
         over_tokens = self._token_budget_exceeded()
-        if not over_chars and not over_tokens:
+        if not force and not over_chars and not over_tokens:
             return
 
         # 阶段 1：LLM 压缩（锚定摘要：总结尚未折叠部分的前缀，保留最近 keep_recent 条原文）
@@ -1013,6 +1071,7 @@ class TeachingAgent:
         self._compaction_boundary = 0
         self._pruned_tools = set()
         self._tool_call_history.clear()
+        self._pending_correction = None
         self.state_machine.reset()
 
     def reset(self) -> None:
@@ -1203,7 +1262,11 @@ class TeachingAgent:
             if cancel_event is not None and cancel_event.is_set():
                 self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
                 return ""
-            tool_calls, text = self._stream_turn(on_text, on_reason=on_reasoning)
+            # veto 前置纠正：上一步被 doom-loop 拦截时，本次请求前先注入 system 纠正
+            if self._pending_correction:
+                self._inject_correction(self._pending_correction)
+                self._pending_correction = None
+            tool_calls, text = self._stream_turn_recover(on_text, on_reason=on_reasoning)
             self._append_assistant(text, tool_calls)
             if text and text.strip():
                 self.tracer.append(TraceEvent(
@@ -1217,24 +1280,19 @@ class TeachingAgent:
             # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
             if turn_idx >= self.max_turns - 2:
                 self._append_tool_results(tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
-                self.messages.append(
-                    {
-                        "role": "system",
-                        "content": (
-                            f"工具轮次即将耗尽（已用 {turn_idx + 1}/{self.max_turns} 轮）。"
-                            "这是最后的机会，请基于目前掌握的信息，直接输出完整的最终回答，"
-                            "不要再调用任何工具。给出结论、依据（引用已读到的代码/文档位置）、"
-                            "以及建议的下一步。"
-                        ),
-                    }
+                self._inject_correction(
+                    f"工具轮次即将耗尽（已用 {turn_idx + 1}/{self.max_turns} 轮）。"
+                    "这是最后的机会，请基于目前掌握的信息，直接输出完整的最终回答，"
+                    "不要再调用任何工具。给出结论、依据（引用已读到的代码/文档位置）、"
+                    "以及建议的下一步。"
                 )
                 self.logger.warning("轮次将尽，强制收尾（第 %d/%d 轮）", turn_idx + 1, self.max_turns)
-                final_tool_calls, final_text = self._stream_turn(on_text, on_reason=on_reasoning)
+                final_tool_calls, final_text = self._stream_turn_recover(on_text, on_reason=on_reasoning)
                 self._append_assistant(final_text, final_tool_calls)
                 # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
                 if final_tool_calls:
                     self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
-                    final_tool_calls, final_text = self._stream_turn(on_text, allow_tools=False, on_reason=on_reasoning)
+                    final_tool_calls, final_text = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning)
                     self._append_assistant(final_text, final_tool_calls)
                     if not final_tool_calls:
                         return final_text or text
@@ -1314,32 +1372,22 @@ class TeachingAgent:
                 if debug_rounds >= self.max_debug_rounds:
                     # 达到上限：停止重试，注入结束指令让模型总结现状
                     self.logger.warning("调试已达上限 %d 轮，停止重试", self.max_debug_rounds)
-                    self.messages.append(
-                        {
-                            "role": "system",
-                            "content": (
-                                f"调试已重试 {debug_rounds} 次仍失败。"
-                                "现在必须停止重试。总结：1) 已尝试的方案 2) 失败原因 "
-                                "3) 建议下一步（可留给学习者手动执行）。"
-                            ),
-                        }
+                    self._inject_correction(
+                        f"调试已重试 {debug_rounds} 次仍失败。"
+                        "现在必须停止重试。总结：1) 已尝试的方案 2) 失败原因 "
+                        "3) 建议下一步（可留给学习者手动执行）。"
                     )
-                    final_tool_calls, final_text = self._stream_turn(on_text, on_reason=on_reasoning)
+                    final_tool_calls, final_text = self._stream_turn_recover(on_text, on_reason=on_reasoning)
                     self._append_assistant(final_text, final_tool_calls)
                     if final_tool_calls:
                         self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
                         return "（调试已达上限，已请模型总结现状）"
                     return final_text
                 # 换方案重试
-                self.messages.append(
-                    {
-                        "role": "system",
-                        "content": (
-                            f"上一步运行失败（第 {debug_rounds} 次）。失败信息：{run_failure[:500]}\n"
-                            "请分析失败原因，换一种不同的修复方案重试。"
-                            f"最多还能尝试 {self.max_debug_rounds - debug_rounds} 轮。"
-                        ),
-                    }
+                self._inject_correction(
+                    f"上一步运行失败（第 {debug_rounds} 次）。失败信息：{run_failure[:500]}\n"
+                    "请分析失败原因，换一种不同的修复方案重试。"
+                    f"最多还能尝试 {self.max_debug_rounds - debug_rounds} 轮。"
                 )
                 self.logger.info("run 失败，触发调试重试 %d/%d", debug_rounds, self.max_debug_rounds)
             continue

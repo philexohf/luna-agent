@@ -1,0 +1,150 @@
+"""主循环 P0 恢复/纠正测试 — 上下文超限重试闭环 + veto 前置纠正（对齐 dsh 主循环设计）。"""
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import luna_agent.core.agent as agent_mod  # noqa: E402
+from luna_agent.core.tools import Tool  # noqa: E402
+
+
+def _delta(**kw):
+    return SimpleNamespace(**kw)
+
+
+def _chunk(delta):
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+
+def _tool_call_chunk(name, args_json, idx=0):
+    tc = SimpleNamespace(index=idx, id="call_1", function=SimpleNamespace(name=name, arguments=args_json))
+    return _chunk(_delta(content=None, reasoning_content=None, tool_calls=[tc]))
+
+
+def _text_chunk(text):
+    return _chunk(_delta(content=text, reasoning_content=None, tool_calls=None))
+
+
+class ScriptedLLM:
+    """按脚本逐次产出 chunk 的 LLM 桩；记录每次请求的 messages 供断言。"""
+
+    def __init__(self, script):
+        self.script = script
+        self.calls = 0
+        self.sent: list[list[dict]] = []
+        self.last_usage = None
+
+    def chat_stream(self, messages, tools=None):
+        self.sent.append(list(messages))
+        i = self.calls
+        self.calls += 1
+        step = self.script[i]
+        if isinstance(step, Exception):
+            raise step
+        return iter(step)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_agent_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_mod, "agent_root", lambda: str(tmp_path / "agent_root"))
+
+
+def _mk_agent(tmp_path, monkeypatch, **kwargs):
+    from luna_agent.core.agent import TeachingAgent
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    return TeachingAgent(
+        project_root=str(tmp_path / "proj"),
+        config_path=str(tmp_path / "nonexistent.yaml"),
+        fresh=kwargs.pop("fresh", True),
+        **kwargs,
+    )
+
+
+def _fake_read_agent(tmp_path, monkeypatch, calls):
+    agent = _mk_agent(tmp_path, monkeypatch)
+    tool = Tool(name="read", description="读文件", parameters={"path": {"type": "string"}},
+                handler=lambda a: f"内容:{a['path']}", readonly=True)
+    agent.tool_map = {"read": tool}
+    agent._all_tools = [tool]
+    agent.doom_loop_threshold = 3
+    return agent
+
+
+class TestOverflowRecovery:
+    def test_overflow_recovers_with_prune_and_retry(self, tmp_path, monkeypatch):
+        """provider 报上下文超限 → prune 旧工具输出 → 重试成功。"""
+        agent = _mk_agent(tmp_path, monkeypatch)
+        agent.messages = []
+        for i in range(3):
+            agent.messages += [
+                {"role": "user", "content": f"u{i}"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": f"t{i}", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": f"t{i}", "content": "x" * 400},
+            ]
+        agent.messages.append({"role": "user", "content": "final"})
+
+        overflow = Exception("Error code: 400 - context_length_exceeded: maximum context exceeded")
+        llm = ScriptedLLM([overflow, [_text_chunk("恢复成功")]])
+        agent.llm = llm
+        out: list[str] = []
+        result = agent.chat("final", on_stream=out.append)
+        assert result == "恢复成功"
+        assert llm.calls == 2  # 失败一次 + 重试一次
+        assert agent._pruned_tools  # prune 确实释放了旧工具输出
+
+    def test_non_overflow_error_reraises_without_retry(self, tmp_path, monkeypatch):
+        agent = _mk_agent(tmp_path, monkeypatch)
+        agent.messages = [{"role": "user", "content": "hi"}]
+        llm = ScriptedLLM([RuntimeError("provider boom"), [_text_chunk("不该到达")]])
+        agent.llm = llm
+        with pytest.raises(RuntimeError, match="provider boom"):
+            agent.chat("hi")
+        assert llm.calls == 1  # 非超限错误：不重试，原错误上抛
+
+    def test_overflow_without_cleanable_content_reraises(self, tmp_path, monkeypatch):
+        """无可清理内容（单条消息）→ 恢复未推进 → 原错误权威上抛，不空转重试。"""
+        agent = _mk_agent(tmp_path, monkeypatch)
+        agent.messages = [{"role": "user", "content": "hi"}]
+        overflow = Exception("context_length_exceeded")
+        llm = ScriptedLLM([overflow, overflow])
+        agent.llm = llm
+        with pytest.raises(Exception, match="context_length_exceeded"):
+            agent.chat("hi")
+        assert llm.calls == 1  # 未推进 → 不重试
+
+
+class TestVetoPreCorrection:
+    def test_veto_sets_pending_correction(self, tmp_path, monkeypatch):
+        agent = _fake_read_agent(tmp_path, monkeypatch, [])
+        for _ in range(2):
+            agent._execute_tool("read", {"path": "a.py"})
+        assert agent._pending_correction is None
+        agent._execute_tool("read", {"path": "a.py"})  # 第 3 次 → veto
+        assert agent._pending_correction is not None
+        assert "已被拦截" in agent._pending_correction
+
+    def test_loop_injects_correction_before_next_request(self, tmp_path, monkeypatch):
+        """veto 后下一次请求前注入 system 纠正（工具结果之外的第二重信号）。"""
+        agent = _fake_read_agent(tmp_path, monkeypatch, [])
+        agent.max_turns = 10
+        script = [
+            [_tool_call_chunk("read", '{"path": "a.py"}')],   # 第 1 次执行
+            [_tool_call_chunk("read", '{"path": "a.py"}')],   # 第 2 次执行
+            [_tool_call_chunk("read", '{"path": "a.py"}')],   # 第 3 次 → veto
+            [_text_chunk("好的，我换个方式")],                    # 纠正后给出文本
+        ]
+        llm = ScriptedLLM(script)
+        agent.llm = llm
+        result = agent.chat("读一下", on_stream=lambda _: None)
+        assert "我换个方式" in result
+        assert llm.calls == 4
+        # 第 4 次请求的消息里包含 system 纠正指令（在下一次请求前注入）
+        last_messages = llm.sent[3]
+        corrections = [m for m in last_messages if m.get("role") == "system" and "已被拦截" in str(m.get("content", ""))]
+        assert len(corrections) == 1
