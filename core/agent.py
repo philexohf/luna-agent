@@ -97,6 +97,14 @@ class TeachingAgent:
         # 输入排队（P1，对齐 dsh inbox）：chat() 全程持锁——并发/排队请求串行化，
         # 消息顺序 = 到达顺序；取消的排队消息在拿锁后直接跳过
         self._chat_lock = threading.Lock()
+        # 主循环 hook（P2，对齐 dsh「新行为挂扩展点、不改循环」）：
+        # pre = 请求前（返回纠正文本则注入）；post = step 完成后（观察/补记/纠正）。
+        # reflect / 自动回滚已迁入 post hooks；调试重试留在循环（per-chat 计数器 + 收尾控制流）。
+        self._step_hooks_pre: list[Callable[[int], str | None]] = []
+        self._step_hooks_post: list[Callable[[_StepResult, int], None]] = [
+            self._reflect_hook,
+            self._rollback_hook,
+        ]
         # 上下文压缩上限：0/未配置时按模型上下文窗口自动推导（1 token ≈ 1.2 字符，
         # 再留 20% 余量给输出与 system prompt）。1M 上下文的模型不应在 1.6 万字符就压缩。
         configured_chars = int(cfg.get("agent").get("max_history_chars", 0) or 0)
@@ -1317,6 +1325,14 @@ class TeachingAgent:
         if self._pending_correction:
             self._inject_correction(self._pending_correction)
             self._pending_correction = None
+        # pre-step hooks：扩展点（返回纠正文本则注入，异常不阻断主循环）
+        for hook in self._step_hooks_pre:
+            try:
+                correction = hook(turn_idx)
+                if correction:
+                    self._inject_correction(correction)
+            except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
+                self.logger.warning("pre-step hook 异常（%s）", hook)
         tool_calls, text = self._stream_turn_recover(on_text, on_reason=on_reasoning)
         self._append_assistant(text, tool_calls)
         if text and text.strip():
@@ -1332,6 +1348,90 @@ class TeachingAgent:
                 tool_calls, on_tool=on_tool, on_todo=on_todo, on_tool_start=on_tool_start,
             )
         return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure)
+
+    def add_step_hook(self, when: str, fn: Callable[..., Any]) -> None:
+        """注册主循环 hook（P2，对齐 dsh 扩展点纪律：新行为挂 hook，不改循环）。
+
+        when='pre'：每次请求前调用 fn(turn_idx)，返回文本则注入 system 纠正；
+        when='post'：每个执行了工具的 step 完成后调用 fn(step_result, turn_idx)
+        （纯文本步不触发——策略（reflect/回滚）只需要工具步）。
+        """
+        if when == "pre":
+            self._step_hooks_pre.append(fn)
+        elif when == "post":
+            self._step_hooks_post.append(fn)
+        else:
+            raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
+
+    def _reflect_hook(self, step: _StepResult, _turn_idx: int) -> None:
+        """post hook：执行自检（v3）——execute 阶段每步后内部复盘。"""
+        if not (self.reflect_enabled and self.phase == "execute"):
+            return
+        _stateful_tools = {
+            "run", "edit", "write", "quiz_start", "quiz_answer", "memory_save",
+        }
+        _should_reflect = self.reflect_frequency == "always" or (
+            self.reflect_frequency == "milestone"
+            and any(tc["name"] in _stateful_tools
+                    for tc in step.tool_calls.values() if tc.get("name"))
+        )
+        if not _should_reflect:
+            return
+        # 收集本轮工具执行摘要，供自检上下文参考
+        _tool_lines: list[str] = []
+        for tc in step.tool_calls.values():
+            if not tc.get("name"):
+                continue
+            try:
+                args = json.loads(tc["arguments"]) if tc.get("arguments") else {}
+            except json.JSONDecodeError:
+                args = {}
+            # 只保留有价值的关键参数
+            _key_args = {k: v for k, v in args.items()
+                         if k in ("path", "command", "regex", "pattern", "query")}
+            _arg_str = json.dumps(_key_args, ensure_ascii=False) if _key_args else ""
+            _tool_lines.append(f"  {tc['name']} {_arg_str}".rstrip())
+        _tool_summary = "\n".join(_tool_lines) if _tool_lines else "（上一步无关键操作）"
+        self.messages.append({
+            "role": "system",
+            "content": (
+                "[执行自检 — 内部判断，不要对用户输出这段话]\n"
+                f"上一步操作:\n{_tool_summary}\n"
+                "检查：结果是否达到预期？学生理解程度如何？下一步需要调整吗？\n"
+                "→ 一切正常：直接继续，不提\"自检\"二字\n"
+                "→ 需要调整：自然地改变策略，不显式说\"我调整了计划\""
+            ),
+        })
+
+    def _rollback_hook(self, step: _StepResult, _turn_idx: int) -> None:
+        """post hook：快照自动回滚（v3）——edit/write 后 run 失败时恢复文件。"""
+        if not step.run_failure:
+            return
+        _rolled_back: list[str] = []
+        for tc in step.tool_calls.values():
+            if tc.get("name") not in ("edit", "write") or not tc.get("arguments"):
+                continue
+            try:
+                args = json.loads(tc["arguments"]) if tc["arguments"] else {}
+            except json.JSONDecodeError:
+                continue
+            rel = args.get("path", "")
+            if not rel:
+                continue
+            try:
+                if self.snapshot.undo_last_edit(rel):
+                    _rolled_back.append(rel)
+            except Exception:
+                pass
+        if _rolled_back:
+            self.logger.warning("自动回滚 %d 个文件: %s", len(_rolled_back), ", ".join(_rolled_back))
+            self.messages.append({
+                "role": "system",
+                "content": (
+                    f"⚠️ run 执行失败，已自动回滚以下文件到修改前状态: "
+                    f"{', '.join(_rolled_back)}。请基于原始代码重新分析问题。"
+                ),
+            })
 
     def _chat_loop(
         self,
@@ -1381,70 +1481,12 @@ class TeachingAgent:
                 return final_text or step.text
             run_failure = step.run_failure
 
-            # ── Reflect 自检（v3）：execute 阶段每步后内部复盘 ──
-            if self.reflect_enabled and self.phase == "execute":
-                _stateful_tools = {
-                    "run", "edit", "write", "quiz_start", "quiz_answer", "memory_save",
-                }
-                _should_reflect = self.reflect_frequency == "always" or (
-                    self.reflect_frequency == "milestone"
-                    and any(tc["name"] in _stateful_tools
-                            for tc in step.tool_calls.values() if tc.get("name"))
-                )
-                if _should_reflect:
-                    # 收集本轮工具执行摘要，供自检上下文参考
-                    _tool_lines: list[str] = []
-                    for tc in step.tool_calls.values():
-                        if not tc.get("name"):
-                            continue
-                        try:
-                            args = json.loads(tc["arguments"]) if tc.get("arguments") else {}
-                        except json.JSONDecodeError:
-                            args = {}
-                        # 只保留有价值的关键参数
-                        _key_args = {k: v for k, v in args.items()
-                                     if k in ("path", "command", "regex", "pattern", "query")}
-                        _arg_str = json.dumps(_key_args, ensure_ascii=False) if _key_args else ""
-                        _tool_lines.append(f"  {tc['name']} {_arg_str}".rstrip())
-                    _tool_summary = "\n".join(_tool_lines) if _tool_lines else "（上一步无关键操作）"
-                    self.messages.append({
-                        "role": "system",
-                        "content": (
-                            "[执行自检 — 内部判断，不要对用户输出这段话]\n"
-                            f"上一步操作:\n{_tool_summary}\n"
-                            "检查：结果是否达到预期？学生理解程度如何？下一步需要调整吗？\n"
-                            "→ 一切正常：直接继续，不提\"自检\"二字\n"
-                            "→ 需要调整：自然地改变策略，不显式说\"我调整了计划\""
-                        ),
-                    })
-
-            # ── 快照自动回滚（v3）：edit/write 后 run 失败时恢复文件 ──
-            if run_failure:
-                _rolled_back: list[str] = []
-                for tc in step.tool_calls.values():
-                    if tc.get("name") not in ("edit", "write") or not tc.get("arguments"):
-                        continue
-                    try:
-                        args = json.loads(tc["arguments"]) if tc["arguments"] else {}
-                    except json.JSONDecodeError:
-                        continue
-                    rel = args.get("path", "")
-                    if not rel:
-                        continue
-                    try:
-                        if self.snapshot.undo_last_edit(rel):
-                            _rolled_back.append(rel)
-                    except Exception:
-                        pass
-                if _rolled_back:
-                    self.logger.warning("自动回滚 %d 个文件: %s", len(_rolled_back), ", ".join(_rolled_back))
-                    self.messages.append({
-                        "role": "system",
-                        "content": (
-                            f"⚠️ run 执行失败，已自动回滚以下文件到修改前状态: "
-                            f"{', '.join(_rolled_back)}。请基于原始代码重新分析问题。"
-                        ),
-                    })
+            # post-step hooks（P2 扩展点）：reflect 自检 / 自动回滚等策略挂在此处
+            for hook in self._step_hooks_post:
+                try:
+                    hook(step, turn_idx)
+                except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
+                    self.logger.warning("post-step hook 异常（%s）", hook)
 
             if run_failure:
                 debug_rounds += 1
