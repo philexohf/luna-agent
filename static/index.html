@@ -89,13 +89,12 @@
   #input { flex:1; background:var(--bg); border:1px solid var(--border); color:var(--text); padding:10px 14px; border-radius:8px; font-size:14px; outline:none; transition:border-color .3s, box-shadow .3s; }
   body[data-phase="plan"] #input:focus { border-color:#ffb454; box-shadow:0 0 0 3px rgba(255,180,84,.15); }
   body[data-phase="execute"] #input:focus { border-color:#2ecc71; box-shadow:0 0 0 3px rgba(46,204,113,.15); }
-  #send { color:#fff; border:none; width:40px; height:40px; border-radius:50%; cursor:pointer; font-size:22px; font-weight:900; transition:filter .2s,transform .1s,box-shadow .2s; display:flex; align-items:center; justify-content:center; padding:0; text-shadow:0 1px 2px rgba(0,0,0,.25); flex:none; }
-  body[data-phase="plan"] #send { background:linear-gradient(135deg,#ff9f43,#ffb454); box-shadow:0 2px 8px rgba(255,180,84,.35); }
-  body[data-phase="plan"] #send:hover:not(:disabled) { filter:brightness(1.12); box-shadow:0 3px 14px rgba(255,180,84,.5); }
-  body[data-phase="execute"] #send { background:linear-gradient(135deg,#27ae60,#2ecc71); box-shadow:0 2px 8px rgba(46,204,113,.35); }
-  body[data-phase="execute"] #send:hover:not(:disabled) { filter:brightness(1.12); box-shadow:0 3px 14px rgba(46,204,113,.5); }
+  #send { color:var(--dim); border:1px solid var(--border); background:var(--panel); width:40px; height:40px; border-radius:12px; cursor:pointer; font-size:20px; font-weight:900; transition:color .2s,border-color .2s,transform .1s; display:flex; align-items:center; justify-content:center; padding:0; flex:none; }
+  body[data-phase="plan"] #send { color:#ffb454; }        /* 规划：黄色尖头 */
+  body[data-phase="execute"] #send { color:#2ecc71; }      /* 执行：绿色尖头 */
+  #send:hover:not(:disabled) { border-color:currentColor; }
   #send:active:not(:disabled) { transform:translateY(1px); }
-  #send:disabled { opacity:.5; cursor:not-allowed; filter:grayscale(.4); box-shadow:none; }
+  #send:disabled { opacity:.5; cursor:not-allowed; }
   /* 语音输入按钮（v2.5） */
   #inputbar { position:relative; }
   #micBtn { flex:none; width:40px; height:40px; border-radius:50%; border:1px solid var(--border); background:var(--panel); cursor:pointer; font-size:18px; transition:all .2s; display:flex; align-items:center; justify-content:center; padding:0; color:var(--dim); }
@@ -119,10 +118,11 @@
   #micHint.show { display:block; }
   #phaseBtn.switch { position:relative; display:flex; gap:0; align-items:center; background:var(--panel); border:1px solid var(--border); border-radius:20px; padding:3px; cursor:pointer; font-size:12px; overflow:hidden; flex:none; }
   #phaseBtn.switch .opt { position:relative; z-index:2; padding:5px 14px; border-radius:16px; color:var(--dim); transition:color .25s; user-select:none; }
-  #phaseBtn.switch .opt.active { color:#fff; }
-  #phaseBtn.switch .thumb { position:absolute; z-index:1; top:3px; bottom:3px; width:50%; border-radius:16px; background:var(--accent); transition:transform .3s cubic-bezier(.4,0,.2,1), background .3s; }
-  #phaseBtn.switch[data-on="plan"] .thumb { transform:translateX(0); background:linear-gradient(90deg,#ff9f43,#ffb454); box-shadow:0 0 12px rgba(255,180,84,.5); }
-  #phaseBtn.switch[data-on="execute"] .thumb { transform:translateX(100%); background:linear-gradient(90deg,#2ecc71,#27ae60); box-shadow:0 0 12px rgba(46,204,113,.5); }
+  #phaseBtn.switch .thumb { position:absolute; z-index:1; top:3px; bottom:3px; width:50%; border-radius:16px; background:#232a3d; transition:transform .3s cubic-bezier(.4,0,.2,1); }
+  #phaseBtn.switch[data-on="plan"] .thumb { transform:translateX(0); }
+  #phaseBtn.switch[data-on="execute"] .thumb { transform:translateX(100%); }
+  #phaseBtn.switch[data-on="plan"] .opt.active { color:#ffb454; }     /* 规划：黄色文字 */
+  #phaseBtn.switch[data-on="execute"] .opt.active { color:#2ecc71; }  /* 执行：绿色文字 */
   #stateBtn { width:32px; height:32px; border-radius:50%; background:transparent; cursor:pointer; font-size:16px; display:flex; align-items:center; justify-content:center; padding:0; transition:border-color .3s,color .3s,box-shadow .3s; flex:none; color:var(--accent); border:1px solid var(--accent); }
   #stateBtn:hover { box-shadow:0 0 8px rgba(91,140,255,.25); }
   #stateBtn.st-idle { color:var(--dim); border-color:var(--dim); }
@@ -381,7 +381,7 @@
   <button id="attachBtn" title="上传附件（PDF/MD/PY/TXT 等，单条消息最多 3 个）">+</button>
   <input type="file" id="attachInput" multiple hidden accept=".pdf,.md,.py,.txt,.json,.yaml,.yml,.csv,.log">
   <button id="micBtn" title="语音输入（说话自动转文字）"><span class="bars"><i></i><i></i><i></i><i></i></span></button>
-  <button id="send">⇧</button>
+  <button id="send">⮝</button>
   <div id="usageMeter" title="上下文占用（80% 处竖线 = 压缩触发点） / 今日 token 总量">
     <div class="um-ctx"><span class="um-bar"><i id="umFill"></i></span><b id="umCtx">…</b></div>
     <div class="um-tok">今日Token总量：<b id="umTokens">…</b></div>
@@ -1434,7 +1434,7 @@
 
   function setBusy(b) {
     busy = b;
-    send.textContent = b ? "⏹" : "⇧";
+    send.textContent = b ? "⏹" : "⮝";
   }
 
   let _confirmId = null;
