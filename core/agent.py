@@ -235,6 +235,7 @@ class TeachingAgent:
             todo_list=self.todo_list,
             ask_callback=self._ask_callback,
             approve_token_ttl=float(perm.get("approve_token_ttl", 0)),
+            english_grades=cfg.get("english").get("grades").to_dict(),
         )
         self.tool_map: dict[str, Tool] = {t.name: t for t in self._all_tools}
         # 运行时开关：工具调用默认开启（CLI/库默认），RAG 默认由构造参数决定（web 传入 False 则关闭）

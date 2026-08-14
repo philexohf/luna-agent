@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.tools import math_calc  # noqa: E402
+from luna_agent.teaching.math import math_calc  # noqa: E402
 
 
 def norm(s: str) -> str:

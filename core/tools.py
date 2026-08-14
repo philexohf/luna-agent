@@ -14,7 +14,6 @@ agent 主循环将其作为 tool 消息注入上下文。参数校验复用 JSON
 
 import json
 import os
-import random
 import re
 import time
 from dataclasses import dataclass
@@ -22,294 +21,16 @@ from typing import Any, Callable
 
 from .path_scope import validate_command_paths
 from .safety import SafetyPolicy, _cmd_tokens, run_command
+# 教学专用工具（数学/语文/英语）在 teaching/ 包——core 不携带具体学科知识
+from teaching.chinese import chinese_quiz, chinese_verify
+from teaching.english import english_quiz_handler
+from teaching.math import math_calc, math_problem, math_verify
 
 MAX_READ_LINES = 2000
 MAX_GREP_MATCHES = 40
 
-# 受控语文题库（五年级字词）：程序化出题/判题的权威数据源。
-# LLM 只当「念题人」：出题和判题都不依赖模型自己的知识（数学已用 math_* 工具验证此模式）。
-_CHINESE_BANK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "chinese_words.json")
-_CHINESE_KIND_LABEL = {"polyphone": "多音字", "lookalike": "形近字", "idiom": "易错成语"}
-_CHINESE_KINDS = tuple(_CHINESE_KIND_LABEL)
-
-
-# ═══════════════════════════════════════════════════════════════════════
-# 数学计算 — sympy 精确运算（治 LLM 心算必错）
-# 模型不可信任的算术/方程/微积分，一律通过此模块做确定性计算。
-# ═══════════════════════════════════════════════════════════════════════
-
-def _sympy():
-    """延迟导入 sympy：只有真正用到数学工具才加载。"""
-    try:
-        import sympy
-    except ImportError as e:
-        raise RuntimeError("缺少 sympy，无法进行数学计算。请先 `pip install sympy`。") from e
-    return sympy
-
-
-def _to_sympy_expr(text: str):
-    """把用户/模型给出的数学文本解析为 sympy 表达式。
-
-    允许定义变量（如 'x=3'）、方程（'x**2=4'）与普通表达式。
-    非零自由度方程返回 (lhs-rhs, symbols)，求解时统一走 solve。
-    """
-    sp = _sympy()
-    text = text.strip()
-    if "=" in text and not text.startswith("="):
-        lhs_s, rhs_s = text.split("=", 1)
-        lhs = sp.sympify(lhs_s)
-        rhs = sp.sympify(rhs_s)
-        return lhs - rhs
-    return sp.sympify(text)
-
-
-def _math_solve(sp, expr):
-    """解方程/方程组；解不出（不等式等）时回退数值。返回 (ok, result)。"""
-    symbols = sorted(expr.free_symbols, key=lambda s: s.name)
-    if not symbols:
-        return True, str(expr)
-    try:
-        if len(symbols) == 1:
-            sol = sp.solve(expr, symbols[0])
-            return True, "; ".join(str(s) for s in sol) or "无解"
-        sol = sp.solve(expr, symbols, dict=True)
-        if sol:
-            return True, "; ".join(str(d) for d in sol)
-        return True, "无解"
-    except Exception as e:  # noqa: BLE001 - 数值回退
-        try:
-            return True, str(sp.nsolve(expr, symbols[0], tol=1e-10))
-        except Exception:  # noqa: BLE001
-            return False, f"无法求解: {e}"
-
-
-def math_calc(args: dict[str, Any]) -> str:
-    """sympy 精确计算：表达式求值 / 方程求解 / 微积分 / 化简 / 数值化。"""
-    try:
-        sp = _sympy()
-    except RuntimeError as e:
-        return f"[math-error] {e}（请先 pip install sympy）"
-    expression = args.get("expression", "").strip()
-    operation = args.get("operation", "simplify")
-    if not expression:
-        return "参数错误: 缺少 expression"
-    try:
-        expr = _to_sympy_expr(expression)
-        if operation in ("solve", "equation"):
-            ok, res = _math_solve(sp, expr)
-            return f"[math] {expression} 的解: {res}" if ok else res
-        if operation == "evalf":
-            val = expr.evalf()
-            return f"[math] {expression} = {val}"
-        if operation == "integrate":
-            res = sp.integrate(expr)
-            return f"[math] ∫({expression}) dx = {res}"
-        if operation == "diff":
-            symbols = sorted(expr.free_symbols, key=lambda s: s.name)
-            var = sp.Symbol("x") if "x" in {s.name for s in symbols} else (symbols[0] if symbols else sp.Symbol("x"))
-            res = sp.diff(expr, var)
-            return f"[math] d/d{var}({expression}) = {res}"
-        if operation == "factor":
-            return f"[math] factor({expression}) = {sp.factor(expr)}"
-        if operation == "expand":
-            return f"[math] expand({expression}) = {sp.expand(expr)}"
-        if operation == "limit":
-            symbols = sorted(expr.free_symbols, key=lambda s: s.name)
-            var = sp.Symbol("x") if "x" in {s.name for s in symbols} else (symbols[0] if symbols else sp.Symbol("x"))
-            at = args.get("at", "0")
-            pt = sp.sympify(at) if at not in ("inf", "-inf") else sp.oo if at == "inf" else -sp.oo
-            return f"[math] lim({expression}, {var}→{at}) = {sp.limit(expr, var, pt)}"
-        # 默认 simplify：始终保留精确形式（分数/根式），需要小数显式用 evalf
-        res = sp.simplify(expr)
-        return f"[math] {expression} = {res}"
-    except Exception as e:  # noqa: BLE001
-        return f"[math-error] 无法计算: {e}"
-
-
-def math_verify(args: dict[str, Any]) -> str:
-    """验证答案：给定题目/期望值与学生的答案，回代判定对错。"""
-    try:
-        sp = _sympy()
-    except RuntimeError as e:
-        return f"[verify-error] {e}（请先 pip install sympy）"
-    problem = args.get("problem", "").strip()
-    answer = args.get("answer", "").strip()
-    if not answer:
-        return "参数错误: 缺少 answer"
-    try:
-        # 情况1：期望值已知（expression 提供）→ 直接比较
-        expected_expr = args.get("expected")
-        if expected_expr:
-            exp_v = sp.sympify(expected_expr)
-            ans_v = sp.sympify(answer)
-            diff = sp.simplify(exp_v - ans_v)
-            if diff == 0:
-                return "[verify] 正确（数值与期望一致）"
-            return f"[verify-fail] 不正确。期望 {exp_v}，你的答案 {ans_v}，差值 {diff}"
-        # 情况2：有方程 → 回代验证
-        if problem:
-            expr = _to_sympy_expr(problem)
-            symbols = sorted(expr.free_symbols, key=lambda s: s.name)
-            if symbols:
-                ans_sym = sp.sympify(answer)
-                subs_expr = expr.subs({symbols[0]: ans_sym})
-                if sp.simplify(subs_expr) == 0:
-                    return "[verify] 正确（回代后方程成立）"
-                return f"[verify-fail] 回代后方程不成立（代入得 {sp.simplify(subs_expr)}，应为 0）"
-        # 情况3：只有答案 → 求值展示
-        val = sp.sympify(answer).evalf()
-        return f"[verify] 数值化结果: {answer} = {val}"
-    except Exception as e:  # noqa: BLE001
-        return f"[verify-error] 验证异常: {e}"
-
-
-def math_problem(args: dict[str, Any]) -> str:
-    """模板出题 + 程序化预生成答案：保证题目可解、答案正确（不依赖模型心算）。"""
-    try:
-        sp = _sympy()
-    except RuntimeError as e:
-        return f"[math-error] {e}（请先 pip install sympy）"
-    import random
-
-    kind = args.get("kind", "linear")
-    level = args.get("level", "junior")
-    x = sp.Symbol("x")
-
-    if kind == "linear":
-        a = random.randint(1, 9) if level == "junior" else random.randint(2, 20)
-        b = random.randint(1, 9)
-        c = random.randint(1, 30)
-        # ax + b = c → x = (c-b)/a，保证整除才可出题
-        if (c - b) % a != 0:
-            return math_problem({"kind": kind, "level": level})
-        root = sp.Rational(c - b, a)
-        statement = f"解方程 {a}x + {b} = {c}"
-        solution = f"x = {a}x = {c} - {b} = {c - b} → x = {c - b} ÷ {a} = {root}"
-        return f"【题目】{statement}\n【标准答案】x = {root}\n【解析】{solution}"
-    if kind == "quadratic":
-        r1, r2 = random.randint(1, 9), random.randint(1, 9)
-        if r1 == r2:
-            r2 += 1
-        a = random.randint(1, 3)
-        b, c = -(r1 + r2) * a, r1 * r2 * a
-        statement = f"解方程 {a}x² {'+ ' if b >= 0 else '- '}{abs(b)}x {'+ ' if c >= 0 else '- '}{abs(c)} = 0"
-        roots = sorted(sp.solve(a * x ** 2 + b * x + c, x))
-        return f"【题目】{statement}\n【标准答案】x = {' 或 '.join(str(r) for r in roots)}\n【解析】因式分解: {a}(x-{r1})(x-{r2}) = 0"
-    if kind == "fraction":
-        n = random.randint(1, 9)
-        d = random.randint(2, 9)
-        f = sp.Rational(n, d)
-        return f"【题目】化简分数 {n}/{d}\n【标准答案】{f}\n【解析】分子分母约去最大公约数 {sp.gcd(n, d)}"
-    if kind == "percent":
-        base = random.randint(20, 500)
-        pct = random.randint(5, 90)
-        val = sp.Rational(base * pct, 100)
-        return f"【题目】求 {base} 的 {pct}%\n【标准答案】{val}\n【解析】{base} × {pct}/100 = {base * pct} ÷ 100 = {val}"
-    if kind == "arithmetic":
-        a, b = random.randint(10, 999), random.randint(10, 999)
-        op = random.choice(["+", "-", "×"])
-        val = {"+": a + b, "-": a - b, "×": a * b}[op]
-        return f"【题目】计算 {a} {op} {b}\n【标准答案】{val}\n【解析】{a} {op} {b} = {val}"
-    return f"未知题型: {kind}（可选 linear/quadratic/fraction/percent/arithmetic）"
-
-
-# ═══════════════════════════════════════════════════════════════════════
-# 语文字词 — 受控题库出题/判题（治 LLM 自编题必错）
-# LLM 出过「四个选项全对」「判错正确答案」的事故（第 5/7/8 题连续出错）。
-# 数学靠 sympy 程序化出题治好了，语文照搬：题库程序化出题、程序化判题，
-# 模型只是「念题人」——出题不靠模型知识，判题不靠模型判断。
-# ═══════════════════════════════════════════════════════════════════════
-
-
-def _load_chinese_bank() -> dict[str, Any]:
-    """加载受控语文题库；损坏时抛 RuntimeError（由 handler 转为友好提示）。"""
-    with open(_CHINESE_BANK_PATH, encoding="utf-8") as f:
-        bank = json.load(f)
-    items = bank.get("items")
-    if not isinstance(items, list) or not items:
-        raise RuntimeError("题库为空或格式非法")
-    return bank
-
-
-def _resolve_choice(answer: str, options: list[str]) -> str | None:
-    """把学生答案解析为选项原文：支持选项原文或字母（A/B/C/D）。"""
-    a = str(answer).strip()
-    if len(a) == 1 and a.upper() in "ABCDEFGHIJ":
-        idx = ord(a.upper()) - 65
-        return options[idx] if 0 <= idx < len(options) else None
-    if a in options:
-        return a
-    return None
-
-
-# 进程内已出题 id 集合：避免同一会话反复抽到同一道题
-_CHINESE_ASKED: set[str] = set()
-
-
-def chinese_quiz(args: dict[str, Any]) -> str:
-    """从受控题库程序化抽题。返回题干与选项，**不含标准答案**——答案只在 chinese_verify 判定时出现。"""
-    kind = str(args.get("kind", "all")).strip() or "all"
-    try:
-        count = int(args.get("count", 1))
-    except (TypeError, ValueError):
-        count = 1  # 模型传非法值（如非数字）时钳回默认，不让工具调用报错
-    count = max(1, min(count, 5))
-    try:
-        bank = _load_chinese_bank()
-    except (OSError, json.JSONDecodeError, RuntimeError) as e:
-        return f"语文题库加载失败: {e}"
-    pool = [it for it in bank["items"] if kind == "all" or it.get("kind") == kind]
-    if not pool:
-        return f"题库中没有该类型题目。可用类型: polyphone（多音字）/ lookalike（形近字）/ idiom（易错成语）/ all"
-    avail = [it for it in pool if it["id"] not in _CHINESE_ASKED]
-    if not avail:
-        _CHINESE_ASKED.clear()
-        avail = pool
-    picked = random.sample(avail, min(count, len(avail)))
-    _CHINESE_ASKED.update(it["id"] for it in picked)
-    parts = []
-    for it in picked:
-        parts.append(
-            f"[题目 {it['id']} | {_CHINESE_KIND_LABEL.get(it['kind'], it['kind'])}]\n"
-            f"{it['question']}\n"
-            f"[选项] " + " / ".join(it["options"])
-        )
-    parts.append(
-        "[指令] 一次只出上面一道题。用 ask_user 工具呈现选项让学生点击作答"
-        "（选项原样使用，不要改动、不要自己加选项）。"
-        "学生作答后必须调用 chinese_verify(id='<题目id>', answer='<学生选择>') 判定对错。"
-        "严禁自己判定对错，严禁凭记忆补标准答案——你的判定历史上出过错。"
-    )
-    return "\n\n".join(parts)
-
-
-def chinese_verify(args: dict[str, Any]) -> str:
-    """程序化判题：按题目 id 从题库取标准答案比对，返回判定 + 解析。"""
-    qid = str(args.get("id", "")).strip()
-    answer = str(args.get("answer", "")).strip()
-    if not qid:
-        return "参数错误: 缺少 id（题目编号）"
-    if not answer:
-        return "参数错误: 缺少 answer（学生的选择）"
-    try:
-        bank = _load_chinese_bank()
-    except (OSError, json.JSONDecodeError, RuntimeError) as e:
-        return f"语文题库加载失败: {e}"
-    item = next((it for it in bank["items"] if it["id"] == qid), None)
-    if item is None:
-        return f"未找到题目 {qid}。请核对 id（如 poly-001），或重新用 chinese_quiz 出题。"
-    resolved = _resolve_choice(answer, item["options"])
-    if resolved is None:
-        return f"无法识别学生答案「{answer}」。请传入选项原文或字母（A/B/C/D）。"
-    correct = resolved == item["answer"]
-    verdict = "正确" if correct else "错误"
-    tail = (
-        "[指令] 表扬学生（一句话），把解析讲给学生听，然后用 chinese_quiz 继续出下一题。"
-        if correct
-        else "[指令] 先把解析讲给学生听；然后调用 memory_save 沉淀错题："
-             "topic='quiz-wrong-语文-<知识点>'，content 记录题目、标准答案与解析。之后可继续出题。"
-    )
-    return f"[判定] {verdict}\n[标准答案] {item['answer']}\n[解析] {item['explanation']}\n{tail}"
+# 数学/语文/英语的教学专用实现已迁至 teaching/ 包（math.py / chinese.py / english.py）——
+# core 只保留通用框架：本文件仅做工具注册（import 见文件头）。
 
 
 class TodoList:
@@ -432,9 +153,15 @@ def make_tools(
     todo_list: TodoList | None = None,
     ask_callback: Callable[[str, list[str], bool, bool], dict] | None = None,
     approve_token_ttl: float = 0,
+    english_grades: dict | None = None,
 ) -> list[Tool]:
     root = os.path.abspath(project_root)
     policy = policy or SafetyPolicy()
+    # 英语课标基准：优先调用方传入（agent 从配置注入），缺省回退 DEFAULT_CONFIG（三处同步）
+    if english_grades is None:
+        from .config import DEFAULT_CONFIG
+
+        english_grades = DEFAULT_CONFIG.get("english", {}).get("grades", {})
     # 审批令牌缓存：命令族 → 到期时刻（monotonic）。批准一次，ttl 内同类命令免确认。
     _approval_cache: dict[str, float] = {}
 
@@ -996,6 +723,14 @@ def make_tools(
         items = todo_list.update(todos)
         return json.dumps(items, ensure_ascii=False)
 
+    def english_quiz(args: dict[str, Any]) -> str:
+        """英语课标出题入口：程序化校验参数（年级/知识点超纲），返回出题基准块。
+
+        实现与基准在 teaching/english.py（core 不携带学科知识）；
+        本工具只负责把配置注入的 english_grades 交给领域模块。
+        """
+        return english_quiz_handler(english_grades, args)
+
     tools = [
         Tool(
             name="read",
@@ -1224,6 +959,25 @@ def make_tools(
                 "answer": {"type": "string", "description": "学生的选择（选项原文或字母 A/B/C/D）"},
             },
             handler=chinese_verify,
+            readonly=True,
+        ),
+        Tool(
+            name="english_quiz",
+            description="英语课标出题入口（小学 3-6 年级）：程序化校验年级/知识点是否超纲，"
+            "返回本年级词汇/语法基准与出题规范。出英语题必须先调用本工具获取基准，"
+            "再按返回指令生成纯 JSON 题目——严禁跳过本工具自行编题、严禁超纲词汇语法。",
+            parameters={
+                "grade": {"type": "integer", "description": "年级（3-6）"},
+                "knowledge_points": {
+                    "type": "array",
+                    "description": "知识点列表，如 ['一般过去时','动词过去式']",
+                    "items": {"type": "string"},
+                },
+                "textbook_version": {"type": "string", "description": "教材版本：人教版/外研版（可选，默认人教版）", "optional": True},
+                "question_type": {"type": "string", "description": "题型：single_choice/fill_blank/reading_comprehension（可选，默认 single_choice）", "optional": True},
+                "count": {"type": "integer", "description": "题量（可选，默认 5，1-10）", "optional": True},
+            },
+            handler=english_quiz,
             readonly=True,
         ),
     ]

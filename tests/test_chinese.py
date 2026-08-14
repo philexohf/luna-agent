@@ -5,27 +5,28 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import luna_agent.core.tools as tools_mod  # noqa: E402
-from luna_agent.core.tools import chinese_quiz, chinese_verify, make_tools  # noqa: E402
+import luna_agent.teaching.chinese as chinese_mod  # noqa: E402
+from luna_agent.teaching.chinese import chinese_quiz, chinese_verify  # noqa: E402
+from luna_agent.core.tools import make_tools  # noqa: E402
 
 
 class TestBankIntegrity:
     """受控题库数据完整性：答案必在选项中、id 唯一、kind 合法——题库是权威数据源。"""
 
     def test_bank_loads_and_has_items(self):
-        bank = tools_mod._load_chinese_bank()
+        bank = chinese_mod._load_chinese_bank()
         assert len(bank["items"]) >= 20
 
     def test_answer_always_in_options(self):
-        for it in tools_mod._load_chinese_bank()["items"]:
+        for it in chinese_mod._load_chinese_bank()["items"]:
             assert it["answer"] in it["options"], f"{it['id']}: answer 不在选项中"
 
     def test_ids_unique(self):
-        ids = [it["id"] for it in tools_mod._load_chinese_bank()["items"]]
+        ids = [it["id"] for it in chinese_mod._load_chinese_bank()["items"]]
         assert len(ids) == len(set(ids))
 
     def test_kind_valid_and_options_four(self):
-        for it in tools_mod._load_chinese_bank()["items"]:
+        for it in chinese_mod._load_chinese_bank()["items"]:
             assert it["kind"] in ("polyphone", "lookalike", "idiom"), it["id"]
             assert len(it["options"]) == 4, it["id"]
             assert it["explanation"].strip(), it["id"]

@@ -57,7 +57,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "ostara": {
             "role": "轻松启蒙导师",
             "style": "ostara",
-            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "fun", "translate", "rebuild", "simplify"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "english", "fun", "translate", "rebuild", "simplify"],
         },
     },
     "permissions": {
@@ -122,6 +122,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "quiz": {
         "enabled": True,  # 结构化测验系统（quiz_start / quiz_answer / quiz_review）
+    },
+    "english": {
+        # 英语课标出题（english_quiz 工具）：分年级词汇/语法基准，超纲判定唯一依据
+        "grades": {
+            "3": {"vocab": ["cat", "dog", "red", "blue", "book", "pen", "milk", "egg"], "grammar": ["be动词am/is/are", "名词单复数基础"]},
+            "4": {"vocab": ["school", "friend", "family", "food", "sport"], "grammar": ["一般现在时", "can情态动词"]},
+            "5": {"vocab": ["travel", "weekend", "hobby", "season"], "grammar": ["一般过去时", "一般将来时will"]},
+            "6": {"vocab": ["holiday", "environment", "daily life"], "grammar": ["现在进行时", "比较级最高级"]},
+        },
     },
     "learning_path": {
         "enabled": True,  # 知识驱动学习路径（learning_path 工具）
