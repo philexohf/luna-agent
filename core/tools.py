@@ -1029,8 +1029,8 @@ def make_tools(
         ),
         Tool(
             name="run",
-            description="执行命令。只读命令（git log/status/diff、python -c 等）直接执行；"
-            "其余命令（如 del、move 等写操作）在执行阶段会弹出审批窗口，用户批准后才真正执行，"
+            description="执行命令。只读白名单命令（git log/status/diff、findstr 等）直接执行；"
+            "其余命令（如 python -c、del、move 等）在执行阶段会弹出审批窗口，用户批准后才真正执行，"
             "危险片段（rm -rf、管道、重定向等）会被系统直接拦截。",
             parameters={
                 "command": {"type": "string", "description": "要执行的命令"},

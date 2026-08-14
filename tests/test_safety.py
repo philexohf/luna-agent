@@ -213,3 +213,47 @@ class TestConfigInjection:
         assert policy.classify_command("rm -rf x") == "deny"
         assert policy.classify_command("dir > out") == "deny"
         assert policy.classify_command("python train.py") == "ask"
+
+    def test_default_config_no_dangerous_whitelist(self, tmp_path):
+        """BUG 修复：无 config.yaml 时 DEFAULT_CONFIG 不得复活 python -c 白名单。
+
+        事故：safety.py 与 config.yaml 已移除 python -c/-v，但 DEFAULT_CONFIG 残留——
+        config.yaml 缺失或 write_default_config 生成的配置会让危险通道绕过审批静默执行。
+        """
+        from luna_agent.core.config import DEFAULT_CONFIG, load_config, write_default_config
+
+        # 场景 1：无 config.yaml（path=None）→ DEFAULT_CONFIG
+        policy = SafetyPolicy.from_config(load_config(path=None))
+        assert policy.classify_command('python -c "import os; os.remove(r\'docs/x.pdf\')"') == "ask"
+        assert policy.classify_command("findstr init README.md") == "allow"
+
+        # 场景 2：write_default_config 生成的配置 → 加载后同样 ask
+        cfg_path = str(tmp_path / "generated.yaml")
+        write_default_config(cfg_path)
+        policy2 = SafetyPolicy.from_config(load_config(cfg_path))
+        assert policy2.classify_command('python -c "print(1+1)"') == "ask"
+
+    def test_config_lists_synced_with_safety_defaults(self):
+        """防漂移：DEFAULT_CONFIG 的安全清单必须与 safety.py 默认一致（三处同步可执行化）。"""
+        import luna_agent.core.safety as safety_mod
+        from luna_agent.core.config import DEFAULT_CONFIG
+
+        assert sorted(DEFAULT_CONFIG["permissions"]["allowed_exact"]) == sorted(safety_mod.ALLOWED_EXACT)
+        assert sorted(DEFAULT_CONFIG["permissions"]["deny_fragments"]) == sorted(safety_mod.DENY_FRAGMENTS)
+        assert sorted(DEFAULT_CONFIG["permissions"]["readonly_prefixes"]) == sorted(safety_mod.READONLY_PREFIXES)
+
+
+class TestRunToolDescription:
+    def test_description_matches_whitelist_reality(self, tmp_path):
+        """run 工具描述注入 tools schema——「直接执行」侧不得含已移出白名单的命令。
+
+        事故：描述仍写「python -c 等直接执行」，误导模型走已改走审批的通道。
+        """
+        from luna_agent.core.tools import make_tools
+
+        tools = {t.name: t for t in make_tools(str(tmp_path))}
+        desc = tools["run"].description
+        direct_clause = desc.split("（", 1)[1].split("）", 1)[0]
+        assert "python -c" not in direct_clause  # 不得声称直接执行
+        assert "findstr" in direct_clause
+        assert "python -c" in desc.split("直接执行", 1)[1]  # 必须出现在审批侧举例

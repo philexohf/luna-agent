@@ -10,6 +10,8 @@ memory/learner/
 meter.db
 meter.db-wal
 meter.db-shm
+# 测试临时数据库残留（曾误入库 _tmp_schema_test.db，2026-08-14 移除）
+_tmp_*.db
 
 # Python
 __pycache__/

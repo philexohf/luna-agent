@@ -76,7 +76,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "git remote", "git tag", "pytest --collect-only", "python --version",
             "pip show", "where",
         ],
-        "allowed_exact": ["python -c", "python -v", "findstr"],
+        # 只收录默认只读的整条命令。python -c/-v 是任意代码执行通道，
+        # 2026-08-14 事故后移出（须与 core/safety.py ALLOWED_EXACT、config.yaml 三处同步；
+        # tests/test_safety.py 有一致性断言锁定，新增白名单项需同时改三处）
+        "allowed_exact": ["findstr"],
     },
     "snapshot": {
         "enabled": True,
