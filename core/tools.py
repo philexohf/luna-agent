@@ -21,10 +21,11 @@ from typing import Any, Callable
 
 from .path_scope import validate_command_paths
 from .safety import SafetyPolicy, _cmd_tokens, run_command
-# 教学专用工具（数学/语文/英语）在 teaching/ 包——core 不携带具体学科知识
-from teaching.chinese import chinese_quiz, chinese_verify
-from teaching.english import english_quiz_handler
-from teaching.math import math_calc, math_problem, math_verify
+# 教学专用工具（数学/语文/英语）在 teaching/ 包——core 不携带具体学科知识。
+# 统一用包前缀导入（与 cli/server/测试一致），不依赖项目根在 sys.path 的隐式前提
+from luna_agent.teaching.chinese import chinese_quiz, chinese_verify
+from luna_agent.teaching.english import english_quiz_handler
+from luna_agent.teaching.math import math_calc, math_problem, math_verify
 
 MAX_READ_LINES = 2000
 MAX_GREP_MATCHES = 40

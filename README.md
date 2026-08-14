@@ -17,7 +17,7 @@ luna_agent/
 ├── config.yaml             # 单一 YAML 配置（模型/权限/快照/记忆/日志/认证/安全）
 ├── static/index.html       # 单页前端（无构建工具，SSE 流式 + 语音输入 + 设置面板 + 登录遮罩 + 外观主题）
 ├── data/
-│   └── chinese_words.json  # 语文字词受控题库（多音字/形近字/易错成语，人工核对）
+│   └── chinese_words.json  # 语文字词受控题库（多音字/形近字/易错成语，人工核对；知识库不随代码分发，实际使用请放置/替换自有题库）
 ├── prompts/
 │   ├── system.md           # 教学人设总纲（角色/原则/知识边界/人格纪律）
 │   ├── personas/           # 导师人格清单（前端注册表自动发现）
@@ -188,6 +188,7 @@ Web 顶栏圆形人形按钮打开左侧设置面板，四分区；标题栏**�
 ## RAG 知识库（教程检索增强）
 
 - `luna_agent/RAG/` 存放教材 markdown（如《第6章 大语言模型》），`rag_search` 工具检索对应章节辅助讲解。
+- **知识库由使用者自行导入，不随代码分发**（`RAG/`、`data/` 同理）——教学素材版权自理，仅代码框架随仓库发布。
 - 对齐工业级链路：**结构感知分块（带章节溯源）→ BM25 + bge 向量双路召回 → RRF 融合**。
 - embedding 用 `BAAI/bge-small-zh-v1.5`（本地缓存，CPU 可跑）；首次构建索引落盘 `luna_agent/rag_index/`，源文档变更自动重建。
 - 关停：`config.yaml` 设 `rag.enabled: false` 即隐藏 `rag_search` 工具。

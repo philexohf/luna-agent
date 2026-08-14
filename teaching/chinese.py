@@ -52,7 +52,7 @@ def chinese_quiz(args: dict[str, Any]) -> str:
     try:
         bank = _load_chinese_bank()
     except (OSError, json.JSONDecodeError, RuntimeError) as e:
-        return f"语文题库加载失败: {e}"
+        return f"语文题库加载失败: {e}（请将题库文件放到 {os.path.dirname(_CHINESE_BANK_PATH)} 目录）"
     pool = [it for it in bank["items"] if kind == "all" or it.get("kind") == kind]
     if not pool:
         return f"题库中没有该类型题目。可用类型: polyphone（多音字）/ lookalike（形近字）/ idiom（易错成语）/ all"
@@ -89,7 +89,7 @@ def chinese_verify(args: dict[str, Any]) -> str:
     try:
         bank = _load_chinese_bank()
     except (OSError, json.JSONDecodeError, RuntimeError) as e:
-        return f"语文题库加载失败: {e}"
+        return f"语文题库加载失败: {e}（请将题库文件放到 {os.path.dirname(_CHINESE_BANK_PATH)} 目录）"
     item = next((it for it in bank["items"] if it["id"] == qid), None)
     if item is None:
         return f"未找到题目 {qid}。请核对 id（如 poly-001），或重新用 chinese_quiz 出题。"
