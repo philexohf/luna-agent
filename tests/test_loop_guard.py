@@ -48,8 +48,8 @@ def _stub_agent(tool_name, handler, parameters=None, threshold=3):
     agent.approve_commands = False
     agent.phase = "execute"
     agent._rag_enabled = False
-    agent._tool_hooks_pre = []
-    agent._tool_hooks_post = []
+    agent._tool_hooks_pre = {}
+    agent._tool_hooks_post = {}
     agent.doom_loop_threshold = threshold
     agent._tool_call_history = __import__("collections").deque(maxlen=10)
     agent.tool_map = {

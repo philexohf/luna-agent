@@ -506,3 +506,16 @@ class TestStyleResetSymmetry:
         assert agent.style == "aurora"
         assert agent.tracer.user_id == "u1"
         assert agent.profile.user_id == "u1"
+
+    def test_load_session_cross_style_preserves_messages(self, tmp_path, monkeypatch):
+        """BUG 修复：跨风格加载会话——先切风格再赋消息，消息不被 set_style 清空。"""
+        agent = self._mk_agent(tmp_path, monkeypatch, fresh=True)
+        sid = agent._session_mgr.save(
+            [{"role": "user", "content": "aurora 会话内容"}, {"role": "assistant", "content": "回答"}],
+            style="aurora", phase="execute", title="t",
+        )
+        assert agent.load_session(sid) is True
+        assert agent.style == "aurora"
+        contents = [str(m.get("content", "")) for m in agent.messages]
+        assert "aurora 会话内容" in contents  # 历史保留，未被清空
+        assert agent.phase == "execute"

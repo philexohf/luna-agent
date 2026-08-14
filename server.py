@@ -485,6 +485,22 @@ def state_history() -> dict:
     }
 
 
+@app.get("/api/history")
+def chat_history() -> dict:
+    """当前会话的用户/助手消息（前端渲染聊天历史用）。
+
+    会话加载（/api/sessions/{id}/load）与重启自动恢复后，前端靠本接口把
+    历史渲染进聊天区；system/tool 内部消息（恢复提示/纠正/自检/工具结果）不外泄。
+    """
+    agent = get_agent()
+    visible = [
+        {"role": m.get("role"), "content": str(m.get("content") or "")}
+        for m in agent.messages
+        if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()
+    ]
+    return {"messages": visible, "style": agent.style, "phase": agent.phase}
+
+
 @app.get("/api/usage")
 def usage_summary(days: int = 7) -> dict:
     """可观测/计费：LLM 流量用量按日聚合（请求数 / token）。"""

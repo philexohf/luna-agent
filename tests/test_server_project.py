@@ -60,3 +60,23 @@ def test_set_project_rejects_missing_dir(tmp_path, monkeypatch):
     resp = server_mod.set_project(req)
     assert resp["ok"] is False
     assert "路径不存在" in resp["error"]
+
+
+def test_chat_history_filters_internal_messages(monkeypatch):
+    """/api/history：只返回 user/assistant 可见消息，system/tool 内部消息不外泄。"""
+    fake = Mock(style="luna", phase="plan")
+    fake.messages = [
+        {"role": "system", "content": "内部提示，不外泄"},
+        {"role": "user", "content": "学生问题"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "t", "function": {"name": "read"}}]},
+        {"role": "tool", "content": "工具结果"},
+        {"role": "assistant", "content": "导师回答"},
+        {"role": "system", "content": "会话恢复提示"},
+    ]
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    resp = server_mod.chat_history()
+    assert resp["style"] == "luna"
+    assert [(m["role"], m["content"]) for m in resp["messages"]] == [
+        ("user", "学生问题"),
+        ("assistant", "导师回答"),
+    ]

@@ -128,6 +128,128 @@ class TestHookExtensionPoints:
             agent.add_step_hook("mid", lambda: None)
 
 
+class TestHotPlug:
+    """P2+ 热插拔：命名注册表 + 运行时增删（add/remove，同名替换）。"""
+
+    def test_named_hook_replace_and_remove(self, tmp_path, monkeypatch):
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+        calls = []
+
+        def h1(_turn):
+            calls.append("h1")
+            return None
+
+        def h2(_turn):
+            calls.append("h2")
+            return None
+
+        agent.add_step_hook("pre", h1, name="my-hook")
+        agent.add_step_hook("pre", h2, name="my-hook")  # 同名替换
+        assert len(agent._step_hooks_pre) == 1
+        llm = ScriptedLLM([[_text_chunk("ok")], [_text_chunk("ok2")]])
+        agent.llm = llm
+        agent.chat("hi")
+        assert calls == ["h2"]  # 只有替换后的 hook 生效
+
+        assert agent.remove_step_hook("pre", "my-hook") is True
+        assert agent.remove_step_hook("pre", "my-hook") is False  # 二次移除返回 False
+        calls.clear()
+        agent.chat("again")
+        assert calls == []  # 卸载后不再触发
+
+    def test_tool_hook_pre_veto_and_remove(self, tmp_path, monkeypatch):
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+
+        def block(name, args):
+            return f"禁止调用 {name}"
+
+        agent.add_tool_hook("pre", block, name="block-read")
+        result = agent._execute_tool("read", {"path": "a.py"})
+        assert result == "禁止调用 read"  # veto：工具未执行
+
+        assert agent.remove_tool_hook("pre", "block-read") is True
+        result2 = agent._execute_tool("read", {"path": "a.py"})
+        assert result2 == "内容"  # 卸载后正常执行
+
+    def test_tool_hook_post_receives_result(self, tmp_path, monkeypatch):
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+        captured = []
+
+        def cap(name, args, result):
+            captured.append((name, args.get("path"), result))
+
+        agent.add_tool_hook("post", cap, name="capture")
+        agent._execute_tool("read", {"path": "b.py"})
+        assert captured == [("read", "b.py", "内容")]
+
+    def test_default_name_from_function(self, tmp_path, monkeypatch):
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+
+        def my_strategy(_turn):
+            return None
+
+        agent.add_step_hook("pre", my_strategy)  # 无 name → 用函数名
+        assert "my_strategy" in agent._step_hooks_pre
+        assert agent.remove_step_hook("pre", "my_strategy") is True
+
+
+class TestHotPlugHardening:
+    """评审加固：迭代期热插拔快照 / 内置保留键 / 匿名自动编号 / 多纠正合并。"""
+
+    def test_self_removing_hook_no_crash(self, tmp_path, monkeypatch):
+        """P1 回归：迭代期间 hook 自删（无快照时 RuntimeError: dictionary changed size）。"""
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+        calls = []
+
+        def self_removing(_turn):
+            calls.append("ran")
+            agent.remove_step_hook("pre", "self-removing")
+            return None
+
+        agent.add_step_hook("pre", self_removing, name="self-removing")
+        llm = ScriptedLLM([[_text_chunk("ok")]])
+        agent.llm = llm
+        assert agent.chat("hi") == "ok"  # 不崩溃
+        assert calls == ["ran"]  # 快照内本次仍执行一次
+
+    def test_protected_names_rejected(self, tmp_path, monkeypatch):
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match="受保护"):
+            agent.add_step_hook("post", lambda s, t: None, name="rollback")
+        with pytest.raises(ValueError, match="受保护"):
+            agent.add_step_hook("post", lambda s, t: None, name="reflect")
+        with pytest.raises(ValueError, match="受保护"):
+            agent.add_tool_hook("post", lambda n, a, r: None, name="audit")
+        with pytest.raises(ValueError, match="受保护"):
+            agent.remove_step_hook("post", "reflect")
+        with pytest.raises(ValueError, match="受保护"):
+            agent.remove_tool_hook("post", "audit")
+        # 内置 hook 未被破坏
+        assert "reflect" in agent._step_hooks_post and "rollback" in agent._step_hooks_post
+        assert "audit" in agent._tool_hooks_post
+
+    def test_anonymous_hooks_auto_numbered(self, tmp_path, monkeypatch):
+        """匿名 lambda 的 __name__ 是 '<lambda>'——自动编号，多次注册不互相覆盖。"""
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+        agent.add_step_hook("pre", lambda _t: None)
+        agent.add_step_hook("pre", lambda _t: None)
+        assert len(agent._step_hooks_pre) == 2
+        assert list(agent._step_hooks_pre) == ["hook-0", "hook-1"]
+
+    def test_multiple_corrections_merged_into_one_message(self, tmp_path, monkeypatch):
+        """多 pre hook 纠正合并为一条 system 消息，防上下文累积膨胀。"""
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+        agent.add_step_hook("pre", lambda _t: "纠正A", name="a")
+        agent.add_step_hook("pre", lambda _t: "纠正B", name="b")
+        llm = ScriptedLLM([[_text_chunk("ok")]])
+        agent.llm = llm
+        agent.chat("hi")
+        sent = llm.sent[0]
+        merged = [m for m in sent if m.get("role") == "system" and "纠正A" in str(m.get("content", ""))]
+        assert len(merged) == 1
+        assert "纠正B" in merged[0]["content"]  # 两条合并在同一条消息里
+
+
 class TestDefaultHooks:
     def test_reflect_hook_appends_self_check(self, tmp_path, monkeypatch):
         """默认 post hook：reflect_frequency=always + execute 阶段 → 自检消息注入。"""

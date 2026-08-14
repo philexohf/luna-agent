@@ -57,6 +57,11 @@ class _StepResult:
     run_failure: str | None
 
 
+# 内置 hook 保留键：框架拥有（reflect/rollback 由 config 开关控制，audit 是合规路径），
+# 外部 add_*_hook 覆盖或 remove_*_hook 移除这些键会与 config.yaml 双通道漂移——直接拒绝。
+_PROTECTED_HOOK_NAMES = frozenset({"reflect", "rollback", "audit"})
+
+
 class TeachingAgent:
     def __init__(
         self,
@@ -82,8 +87,12 @@ class TeachingAgent:
         self.user_id = user_id
         self.events = EventBus()
 
-        self._tool_hooks_pre: list[Callable[[str, dict[str, Any]], str | None]] = []
-        self._tool_hooks_post: list[Callable[[str, dict[str, Any], str], None]] = []
+        # 工具级 hook（热插拔）：命名注册表 dict[name, fn]，保持插入顺序（3.7+）。
+        # pre 返回非空文本 = veto（工具不执行）；post 观察/记录。
+        # 分层边界：安全关键机制（doom-loop / 路径拦截）内联不可拔（见 _execute_tool）；
+        # 策略机制（veto 扩展 / 观察记录）走 hooks。内置名 reflect/rollback/audit 受保护。
+        self._tool_hooks_pre: dict[str, Callable[[str, dict[str, Any]], str | None]] = {}
+        self._tool_hooks_post: dict[str, Callable[[str, dict[str, Any], str], None]] = {}
 
         cfg = self.config
         self.max_turns = int(cfg.get("agent").get("max_turns", 6))
@@ -97,14 +106,14 @@ class TeachingAgent:
         # 输入排队（P1，对齐 dsh inbox）：chat() 全程持锁——并发/排队请求串行化，
         # 消息顺序 = 到达顺序；取消的排队消息在拿锁后直接跳过
         self._chat_lock = threading.Lock()
-        # 主循环 hook（P2，对齐 dsh「新行为挂扩展点、不改循环」）：
+        # 主循环 hook（P2，对齐 dsh「新行为挂扩展点、不改循环」）+ 热插拔（命名注册表）：
         # pre = 请求前（返回纠正文本则注入）；post = step 完成后（观察/补记/纠正）。
         # reflect / 自动回滚已迁入 post hooks；调试重试留在循环（per-chat 计数器 + 收尾控制流）。
-        self._step_hooks_pre: list[Callable[[int], str | None]] = []
-        self._step_hooks_post: list[Callable[[_StepResult, int], None]] = [
-            self._reflect_hook,
-            self._rollback_hook,
-        ]
+        self._step_hooks_pre: dict[str, Callable[[int], str | None]] = {}
+        self._step_hooks_post: dict[str, Callable[[_StepResult, int], None]] = {
+            "reflect": self._reflect_hook,
+            "rollback": self._rollback_hook,
+        }
         # 上下文压缩上限：0/未配置时按模型上下文窗口自动推导（1 token ≈ 1.2 字符，
         # 再留 20% 余量给输出与 system prompt）。1M 上下文的模型不应在 1.6 万字符就压缩。
         configured_chars = int(cfg.get("agent").get("max_history_chars", 0) or 0)
@@ -145,7 +154,7 @@ class TeachingAgent:
             enabled=bool(audit_cfg.get("enabled", True)),
             keep_days=int(audit_cfg.get("keep_days", 30)),
         )
-        self._tool_hooks_post.append(self._audit.post_tool_hook)
+        self._tool_hooks_post["audit"] = self._audit.post_tool_hook  # 框架直挂（保留键，外部不可热插拔）
         self._audit.subscribe(self.events)
 
         # 会话持久化（v2.4）：保存/恢复完整教学对话；后端可切换（file 默认 / sqlite 多实例）
@@ -572,7 +581,7 @@ class TeachingAgent:
                 self.state_machine.transit(AgentState.PENDING_CONFIRM, reason=f"工具 {name} 待确认")
             # 审批请求留痕（审计轨迹：何时对什么工具请求了人工确认）
             self.events.emit(Event(EventType.CONFIRM_REQUIRED, {"tool": name, "arguments": arguments}))
-        for hook in self._tool_hooks_pre:
+        for hook_name, hook in list(self._tool_hooks_pre.items()):
             try:
                 veto = hook(name, arguments)
                 if veto is not None:
@@ -580,7 +589,7 @@ class TeachingAgent:
                     self.events.emit(Event(EventType.TOOL_VETO, {"name": name, "arguments": arguments, "reason": veto}))
                     return veto
             except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
-                self.logger.warning("PreToolUse hook 异常（%s）: %s", name, hook)
+                self.logger.warning("PreToolUse hook 异常（%s）: %s", hook_name, hook)
         try:
             result = tool.handler(arguments)
         except ValueError as e:
@@ -601,11 +610,11 @@ class TeachingAgent:
         # 关键操作落日志（修改/运行/记忆）
         if name in {"edit", "run", "memory_save"}:
             self.logger.info("工具 %s args=%s", name, json.dumps(arguments, ensure_ascii=False)[:500])
-        for hook in self._tool_hooks_post:
+        for hook_name, hook in list(self._tool_hooks_post.items()):
             try:
                 hook(name, arguments, result)
             except Exception:  # noqa: BLE001
-                self.logger.warning("PostToolUse hook 异常（%s）: %s", name, hook)
+                self.logger.warning("PostToolUse hook 异常（%s）: %s", hook_name, hook)
         return result
 
     # ---------- 流式生成（共享核心） ----------
@@ -1326,14 +1335,18 @@ class TeachingAgent:
         if self._pending_correction:
             self._inject_correction(self._pending_correction)
             self._pending_correction = None
-        # pre-step hooks：扩展点（返回纠正文本则注入，异常不阻断主循环）
-        for hook in self._step_hooks_pre:
+        # pre-step hooks：扩展点（返回纠正文本则注入，异常不阻断主循环）。
+        # 快照迭代：热插拔 API 不加锁，迭代期增删会抛 RuntimeError，list() 快照规避。
+        corrections: list[str] = []
+        for hook_name, hook in list(self._step_hooks_pre.items()):
             try:
                 correction = hook(turn_idx)
                 if correction:
-                    self._inject_correction(correction)
+                    corrections.append(correction)
             except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
-                self.logger.warning("pre-step hook 异常（%s）", hook)
+                self.logger.warning("pre-step hook 异常（%s）", hook_name)
+        if corrections:
+            self._inject_correction("\n".join(corrections))  # 多条纠正合并为一条，防 system 消息累积
         tool_calls, text = self._stream_turn_recover(on_text, on_reason=on_reasoning)
         self._append_assistant(text, tool_calls)
         if text and text.strip():
@@ -1350,19 +1363,72 @@ class TeachingAgent:
             )
         return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure)
 
-    def add_step_hook(self, when: str, fn: Callable[..., Any]) -> None:
-        """注册主循环 hook（P2，对齐 dsh 扩展点纪律：新行为挂 hook，不改循环）。
+    @staticmethod
+    def _hook_key(fn: Callable[..., Any], name: str | None, target: dict) -> str:
+        """hook 身份：显式 name 优先；否则用函数名（bound method 也有 __name__）。
+
+        匿名函数（lambda）的 __name__ 是 "<lambda>"，多个匿名 hook 会互相覆盖——
+        此时退化为自动编号 hook-{n}。建议匿名函数显式传 name。
+        """
+        if name:
+            return name
+        fn_name = getattr(fn, "__name__", "")
+        if fn_name and fn_name != "<lambda>":
+            return fn_name
+        return f"hook-{len(target)}"
+
+    def add_step_hook(self, when: str, fn: Callable[..., Any], name: str | None = None) -> None:
+        """注册主循环 hook（P2 扩展点 + 热插拔）。
 
         when='pre'：每次请求前调用 fn(turn_idx)，返回文本则注入 system 纠正；
         when='post'：每个执行了工具的 step 完成后调用 fn(step_result, turn_idx)
         （纯文本步不触发——策略（reflect/回滚）只需要工具步）。
+        name 为可选身份标识——同名重复注册即替换，remove_step_hook(name) 按名卸载。
+        内置名（reflect/rollback/audit）受保护：覆盖会与 config.yaml 双通道漂移，直接拒绝。
         """
+        if name in _PROTECTED_HOOK_NAMES:
+            raise ValueError(f"内置 hook 名称受保护（{name}）——框架拥有，不可热插拔覆盖")
         if when == "pre":
-            self._step_hooks_pre.append(fn)
+            self._step_hooks_pre[self._hook_key(fn, name, self._step_hooks_pre)] = fn
         elif when == "post":
-            self._step_hooks_post.append(fn)
+            self._step_hooks_post[self._hook_key(fn, name, self._step_hooks_post)] = fn
         else:
             raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
+
+    def remove_step_hook(self, when: str, name: str) -> bool:
+        """运行时卸载 step hook（热插拔）。返回是否存在并已移除。内置名受保护。"""
+        if name in _PROTECTED_HOOK_NAMES:
+            raise ValueError(f"内置 hook 名称受保护（{name}）——框架拥有，不可热插拔移除")
+        if when == "pre":
+            return self._step_hooks_pre.pop(name, None) is not None
+        if when == "post":
+            return self._step_hooks_post.pop(name, None) is not None
+        raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
+
+    def add_tool_hook(self, when: str, fn: Callable[..., Any], name: str | None = None) -> None:
+        """注册工具级 hook（热插拔）：pre 返回非空文本 = veto 阻止执行；post 观察/记录。
+
+        pre 签名 fn(tool_name, arguments) -> str | None；post 签名 fn(tool_name, arguments, result)。
+        内置名（reflect/rollback/audit）受保护：覆盖会与 config.yaml 双通道漂移，直接拒绝。
+        """
+        if name in _PROTECTED_HOOK_NAMES:
+            raise ValueError(f"内置 hook 名称受保护（{name}）——框架拥有，不可热插拔覆盖")
+        if when == "pre":
+            self._tool_hooks_pre[self._hook_key(fn, name, self._tool_hooks_pre)] = fn
+        elif when == "post":
+            self._tool_hooks_post[self._hook_key(fn, name, self._tool_hooks_post)] = fn
+        else:
+            raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
+
+    def remove_tool_hook(self, when: str, name: str) -> bool:
+        """运行时卸载工具级 hook（热插拔）。返回是否存在并已移除。内置名受保护。"""
+        if name in _PROTECTED_HOOK_NAMES:
+            raise ValueError(f"内置 hook 名称受保护（{name}）——框架拥有，不可热插拔移除")
+        if when == "pre":
+            return self._tool_hooks_pre.pop(name, None) is not None
+        if when == "post":
+            return self._tool_hooks_post.pop(name, None) is not None
+        raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
 
     def _reflect_hook(self, step: _StepResult, _turn_idx: int) -> None:
         """post hook：执行自检（v3）——execute 阶段每步后内部复盘。"""
@@ -1482,12 +1548,13 @@ class TeachingAgent:
                 return final_text or step.text
             run_failure = step.run_failure
 
-            # post-step hooks（P2 扩展点）：reflect 自检 / 自动回滚等策略挂在此处
-            for hook in self._step_hooks_post:
+            # post-step hooks（P2 扩展点）：reflect 自检 / 自动回滚等策略挂在此处。
+            # 快照迭代：热插拔 API 不加锁，迭代期增删会抛 RuntimeError，list() 快照规避。
+            for hook_name, hook in list(self._step_hooks_post.items()):
                 try:
                     hook(step, turn_idx)
                 except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
-                    self.logger.warning("post-step hook 异常（%s）", hook)
+                    self.logger.warning("post-step hook 异常（%s）", hook_name)
 
             if run_failure:
                 debug_rounds += 1
@@ -1534,18 +1601,23 @@ class TeachingAgent:
         )
 
     def load_session(self, session_id: str) -> bool:
-        """加载会话，恢复 messages + phase + style。返回是否成功。"""
+        """加载会话，恢复 messages + phase + style。返回是否成功。
+
+        顺序约定：先切风格（set_style 会清空历史），再加载 messages——
+        曾先加载再切风格，跨风格会话被 set_style 清空（已知遗留，2026-08-14 修复）。
+        """
         data = self._session_mgr.load(session_id)
         if data is None:
             return False
+        loaded_style = data.get("style", "luna")
+        if loaded_style in self.valid_styles and loaded_style != self.style:
+            self.set_style(loaded_style)  # 风格不同先切（内部清空历史 + 清旧 autosave）
         self.messages = data.get("messages", [])
         self._compaction_summary = ""
         self._compaction_boundary = 0
         self._pruned_tools = set()
+        self._pending_correction = None
         self.phase = data.get("phase", "plan")
-        loaded_style = data.get("style", "luna")
-        if loaded_style in self.valid_styles:
-            self.set_style(loaded_style)
         return True
 
     def stream(self, user_message: str, cancel_event=None, timeout: float | None = None, thread_setup=None):

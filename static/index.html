@@ -1023,6 +1023,8 @@
         renderPersonas(p.personas, p.current);
         applyAvatar();
       });
+      // 渲染当前会话历史（会话加载/重启自动恢复后，聊天区不再是空白）
+      fetch("/api/history").then(r => r.json()).then(h => renderHistory(h.messages || [])).catch(() => {});
     }).catch(() => meta.innerHTML = "无法连接服务");
 
     // 模型切换菜单的 provider 目录（含当前生效 provider、模型与密钥配置标记）
@@ -1301,6 +1303,31 @@
       chat.insertBefore(row, anchor);
     });
     if (!streaming) highlightBlocks();
+  }
+
+  // 渲染会话历史（页面加载 / 会话加载 / 重启自动恢复后）
+  function renderHistory(messages) {
+    chat.innerHTML = "";
+    for (const m of messages) {
+      if (m.role === "user") {
+        addMsg(String(m.content || ""), "user");
+      } else if (m.role === "assistant" && m.content) {
+        const row = document.createElement("div");
+        row.className = "row bot-bubble";
+        const av = document.createElement("img");
+        av.className = "avatar style-" + currentStyle;
+        av.src = currentAvatar;
+        av.alt = currentMentorName();
+        row.appendChild(av);
+        const b = document.createElement("div");
+        b.className = "msg bot phase-" + phase + " style-" + currentStyle;
+        b.innerHTML = renderMarkdown(String(m.content));
+        row.appendChild(b);
+        chat.appendChild(row);
+      }
+    }
+    chat.scrollTop = chat.scrollHeight;
+    highlightBlocks();
   }
 
   function _sanitizeHtml(html) {

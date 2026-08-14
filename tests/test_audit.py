@@ -111,8 +111,8 @@ def _stub_agent(tool_name, handler):
     agent.approve_commands = False
     agent.phase = "execute"
     agent._rag_enabled = False
-    agent._tool_hooks_pre = []
-    agent._tool_hooks_post = []
+    agent._tool_hooks_pre = {}
+    agent._tool_hooks_post = {}
     agent.doom_loop_threshold = 0  # 审计测试关闭 doom-loop，专注事件发射
     agent._tool_call_history = deque(maxlen=10)
     agent.tool_map = {
