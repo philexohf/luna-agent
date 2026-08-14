@@ -45,6 +45,12 @@
   .meta-item.clickable#projectBadge:hover { border-color:var(--accent); }
   #chat { flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:14px; background:transparent; }
   .msg { max-width:78%; padding:10px 14px; border-radius:10px; line-height:1.7; word-break:break-word; }
+  .msg .thinking { color:var(--dim); font-style:italic; }
+  .msg .thinking .d { display:inline-block; width:1.4em; }
+  .msg .thinking .d i { font-style:normal; animation:tdot 1.2s infinite; }
+  .msg .thinking .d i:nth-child(2) { animation-delay:.2s; }
+  .msg .thinking .d i:nth-child(3) { animation-delay:.4s; }
+  @keyframes tdot { 0%,60%,100% { opacity:.15; } 30% { opacity:1; } }
   .row { display:flex; gap:10px; align-items:flex-start; }
   .row.user { flex-direction:row-reverse; }
   .row .msg { max-width:80%; }
@@ -1492,6 +1498,35 @@
     let buffer = "";
     let mdBuf = "";
     let renderTimer = null;
+
+    // ── 思考中…指示：reason 事件（v4 推理流）或 600ms 无内容即显示 ──
+    let thinkingShown = false;
+    let thinkingTimer = setTimeout(showThinking, 600);
+    function showThinking() {
+      if (thinkingShown || mdBuf) return;
+      thinkingShown = true;
+      const row = document.createElement("div");
+      row.className = "row bot-bubble";
+      row.id = "thinkingRow";
+      const av = document.createElement("img");
+      av.className = "avatar style-" + currentStyle;
+      av.src = currentAvatar;
+      av.alt = currentMentorName();
+      row.appendChild(av);
+      const b = document.createElement("div");
+      b.className = "msg bot phase-" + phase + " style-" + currentStyle;
+      b.innerHTML = '<span class="thinking">思考中<span class="d"><i>.</i><i>.</i><i>.</i></span></span>';
+      row.appendChild(b);
+      chat.insertBefore(row, anchor);
+      chat.scrollTop = chat.scrollHeight;
+    }
+    function hideThinking() {
+      if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
+      if (!thinkingShown) return;
+      thinkingShown = false;
+      const row = document.getElementById("thinkingRow");
+      if (row) row.remove();
+    }
     const scheduleRender = () => {
       if (renderTimer) return;
       renderTimer = setTimeout(() => {
@@ -1512,9 +1547,14 @@
             if (!line.startsWith("data: ")) continue;
             const data = JSON.parse(line.slice(6));
             if (data.content !== undefined) {
+              hideThinking();
               mdBuf += data.content;
               scheduleRender();
+            } else if (data._ev === "reason") {
+              if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
+              if (!thinkingShown) showThinking();  // 收到推理流：立即显示，不随每个分片重绘
             } else if (data._ev === "tool_start" && data.id) {
+              hideThinking();
               addToolPending(data.id, data.name, data.args || "{}");
             } else if (data._ev === "tool" && data.id) {
               completeToolEntry(data.id);
@@ -1533,11 +1573,14 @@
         }
       }
       if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+      hideThinking();
       renderBubbles(anchor, mdBuf, false);
     } catch (e) {
       if (e && e.name === "AbortError") {
+        hideThinking();
         renderBubbles(anchor, mdBuf + "\n\n⏹ 已停止", false);
       } else {
+        hideThinking();
         renderBubbles(anchor, mdBuf + "\n\n⚠️ 读取中断: " + (e && e.message ? e.message : String(e)), false);
       }
     }

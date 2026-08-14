@@ -42,11 +42,10 @@ class Route:
     supports_tools: bool = True
     usage_in_stream: bool = False  # 流式响应是否支持 stream_options.include_usage（token 计量）
     context_tokens: int = 128_000  # 上下文窗口（token）：agent 据此推导历史压缩上限，可用 llm.context_tokens 覆盖
-    thinking_kwargs: bool = False  # 是否支持 chat_template_kwargs 关闭思考模式（仅 deepseek v4）
 
 
 _PRESET_ROUTES: dict[str, Route] = {
-    "deepseek": Route("deepseek", "https://api.deepseek.com", "deepseek-v4-pro", "DEEPSEEK_API_KEY", usage_in_stream=True, context_tokens=1_000_000, thinking_kwargs=True),
+    "deepseek": Route("deepseek", "https://api.deepseek.com", "deepseek-chat", "DEEPSEEK_API_KEY", usage_in_stream=True, context_tokens=1_000_000),
     "kimi": Route("kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY", context_tokens=8_000),  # 预设 8k 模型；换 32k/128k 模型时同步覆盖
     "qwen": Route("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY", context_tokens=128_000),
     "glm": Route("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY", context_tokens=128_000),
@@ -55,9 +54,11 @@ _PRESET_ROUTES: dict[str, Route] = {
 }
 
 # 多模型 provider 的预设模型目录（(model_id, 显示标签)）——快速切换菜单展开多条目。
-# 官方文档（api-docs.deepseek.com）确认 v4 两个模型：flash（便宜快）/ pro（强），均 1M 上下文、支持工具调用。
+# deepseek 三模型：chat（经典快·默认）/ v4-flash（快·省）/ v4-pro（强·支持思考开关），
+# 均 1M 上下文、支持工具调用（api-docs.deepseek.com）。
 _PRESET_MODELS: dict[str, tuple[tuple[str, str], ...]] = {
     "deepseek": (
+        ("deepseek-chat", "chat（快·默认）"),
         ("deepseek-v4-flash", "v4-flash（快·省）"),
         ("deepseek-v4-pro", "v4-pro（强）"),
     ),
@@ -88,10 +89,6 @@ def _build_chat_request(
         kwargs["tools"] = tools
     if route.usage_in_stream:
         kwargs["stream_options"] = {"include_usage": True}  # 流末尾带 usage chunk（token 计量）
-    if route.thinking_kwargs and not config.thinking:
-        # 默认关思考：工具密集场景快且省；config.thinking=true 时不传（provider 默认开）。
-        # chat_template_kwargs 不是 OpenAI SDK 的已知参数，走 extra_body 原样并入 JSON body。
-        kwargs["extra_body"] = {"chat_template_kwargs": {"thinking": {"type": "disabled"}}}
     if config.extra:
         kwargs.update(config.extra)
     return kwargs
@@ -113,7 +110,6 @@ class LLMConfig:
     max_tokens: int = 8192
     timeout: float = 120.0
     context_tokens: int | None = None
-    thinking: bool = False  # 思考模式（deepseek v4）：默认关（工具调用快且省）；true=显式开启（不传禁用参数，provider 默认开）
     extra: dict[str, Any] = field(default_factory=dict)
 
     def resolve_route(self) -> Route:
@@ -132,7 +128,6 @@ class LLMConfig:
             supports_tools=preset.supports_tools,
             usage_in_stream=preset.usage_in_stream,
             context_tokens=self.context_tokens or preset.context_tokens,
-            thinking_kwargs=preset.thinking_kwargs,
         )
 
     def effective_base_url(self) -> str:

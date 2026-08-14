@@ -62,7 +62,7 @@ class TestRoutePresets:
     @pytest.mark.parametrize(
         "provider,base_url,model,env",
         [
-            ("deepseek", "https://api.deepseek.com", "deepseek-v4-pro", "DEEPSEEK_API_KEY"),
+            ("deepseek", "https://api.deepseek.com", "deepseek-chat", "DEEPSEEK_API_KEY"),
             ("kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY"),
             ("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY"),
             ("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY"),
@@ -80,7 +80,7 @@ class TestRoutePresets:
     def test_unknown_provider_falls_back_deepseek(self):
         route = LLMConfig(provider="not-exist").resolve_route()
         assert route.id == "deepseek"
-        assert route.model == "deepseek-v4-pro"
+        assert route.model == "deepseek-chat"
 
     def test_usage_in_stream_flag_preserved_on_resolve(self):
         """契约：resolve_route 重建 Route 必须透传 usage_in_stream（否则计量参数丢失）。"""
@@ -189,29 +189,32 @@ class TestToolsCapability:
 
 
 class TestThinkingMode:
-    """思考模式开关（deepseek v4）：默认关 → extra_body 带 chat_template_kwargs disabled。
+    """思考模式按模型分工（2026-08-14 终态）：
 
-    chat_template_kwargs 非 OpenAI SDK 已知参数（直接传会报 unexpected keyword argument），
-    走 extra_body 并入 JSON body。
+    - deepseek-chat：无思考模式（快·默认）
+    - deepseek-v4-*：始终思考（provider 默认），不发送任何开关参数。
+      实测 chat_template_kwargs disabled 对 v4 无效（仍输出 reasoning_content），
+      故不做"逃生门"——要快就切 chat，要深就切 v4。
     """
 
-    def test_default_disables_thinking_for_deepseek(self):
+    def test_chat_model_no_thinking_kwargs(self):
         kwargs = _build_chat_request(LLMConfig(), [], None)
-        assert kwargs["extra_body"] == {"chat_template_kwargs": {"thinking": {"type": "disabled"}}}
+        assert "extra_body" not in kwargs
         assert kwargs["max_tokens"] == 8192
 
-    def test_thinking_enabled_omits_kwargs(self):
-        kwargs = _build_chat_request(LLMConfig(thinking=True), [], None)
-        assert "extra_body" not in kwargs
+    def test_v4_no_thinking_kwargs(self):
+        for model in ("deepseek-v4-pro", "deepseek-v4-flash"):
+            kwargs = _build_chat_request(LLMConfig(model=model), [], None)
+            assert "extra_body" not in kwargs  # v4 默认思考，不传禁用参数
 
     def test_non_deepseek_provider_unaffected(self):
         kwargs = _build_chat_request(LLMConfig(provider="kimi"), [], None)
         assert "extra_body" not in kwargs
 
-    def test_extra_can_override_thinking(self):
-        cfg = LLMConfig(extra={"extra_body": {"chat_template_kwargs": {"thinking": {"type": "enabled"}}}})
+    def test_extra_still_mergeable(self):
+        cfg = LLMConfig(model="deepseek-v4-pro", extra={"extra_body": {"custom": 1}})
         kwargs = _build_chat_request(cfg, [], None)
-        assert kwargs["extra_body"] == {"chat_template_kwargs": {"thinking": {"type": "enabled"}}}
+        assert kwargs["extra_body"] == {"custom": 1}
 
 
 class TestUsageMetering:
@@ -234,7 +237,7 @@ class TestUsageMetering:
         assert len(got) == 1
         rec = got[0]
         assert rec.provider == "deepseek"
-        assert rec.model == "deepseek-v4-pro"
+        assert rec.model == "deepseek-chat"
         assert rec.request_type == "chat_stream"
         assert rec.prompt_tokens == 10
         assert rec.completion_tokens == 5

@@ -55,7 +55,7 @@ tests/                     # 单元测试（验收映射，见 docs/验收映射
 所有可调参数收敛到 `luna_agent/config.yaml`，禁止代码硬编码：
 
 ```yaml
-llm:          # provider / base_url / model / api_key_env / temperature / max_tokens / context_tokens / thinking（思考模式，默认关）
+llm:          # provider / base_url / model / api_key_env / temperature / max_tokens / context_tokens（deepseek: chat=快·默认 / v4=思考模型）
 agent:        # max_turns / persona_path / skills_dir / max_debug_rounds / max_history_chars（0=按模型上下文推导）
 permissions:  # 命令白名单黑名单 / 审批开关与超时 / 审批令牌 ttl / 可编辑文件类型 / 受保护目录
 snapshot:     # 快照开关 / 目录 / 最大保留数

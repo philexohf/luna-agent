@@ -351,11 +351,13 @@ class TeachingAgent:
         self.tracer = TraceWriter(mem_base, user_id=self.user_id)
         self.profile = LearnerProfile(mem_base, user_id=self.user_id)
         self.system_prompt = self._build_system_prompt()
-        self.messages = []  # 性格切换即新基调，重置对话历史
-        self._compaction_summary = ""
-        self._compaction_boundary = 0
-        self._pruned_tools = set()
-        self._tool_call_history.clear()
+        # 放弃的对话不该复活：清旧导师 autosave，避免重启后 _latest_autosave 串场
+        if self.autosave_enabled:
+            try:
+                self._session_mgr.clear_autosave(old_style)
+            except OSError:
+                pass
+        self._reset_context_state()  # 对话上下文状态单一来源（含状态机）
         self.tracer.append(TraceEvent(
             ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
             event_type="style_change", surface="chat",
@@ -579,12 +581,14 @@ class TeachingAgent:
     # ---------- 流式生成（共享核心） ----------
 
     def _stream_turn(
-        self, on_text: Callable[[str], None], allow_tools: bool = True
+        self, on_text: Callable[[str], None], allow_tools: bool = True,
+        on_reason: Callable[[str], None] | None = None,
     ) -> tuple[dict[int, dict[str, Any]], str]:
         """发起一次 LLM 调用，流式收集文本与 tool_calls。
 
         allow_tools=False 时以纯文本模式调用（不传 tools），
         用于强制收尾阶段，防止模型无限调用工具。
+        on_reason：v4 思考模型流式输出 reasoning_content 时回调（前端"思考中…"指示）。
         """
         # 发送视图 = system prompt + 压缩视图（摘要 + 原文尾部）；修复放在视图副本上，
         # canonical 历史不因发送前的修复被改写
@@ -602,6 +606,8 @@ class TeachingAgent:
             if delta.content:
                 text_parts.append(delta.content)
                 on_text(delta.content)
+            elif getattr(delta, "reasoning_content", None) and on_reason is not None:
+                on_reason(delta.reasoning_content)
             if getattr(delta, "tool_calls", None):
                 for tc in delta.tool_calls:
                     slot = tc.index
@@ -995,13 +1001,22 @@ class TeachingAgent:
         except Exception:  # noqa: BLE001 - 画像合成失败不阻断主流程
             self.logger.debug("L3 画像合成跳过（LLM 不可用或失败）")
 
-    def reset(self) -> None:
+    def _reset_context_state(self) -> None:
+        """对话上下文状态的统一清理（"卸载即回卷"，对齐 dsh 的 effect unwind）。
+
+        切导师（set_style）与手动重置（reset）共用此清单——清理逻辑单一来源，
+        新增运行时状态必须在此登记，否则生命周期不对称会再漏。
+        注意：autosave 清理不在此处（reset 清当前 style，set_style 清旧 style，语义不同）。
+        """
         self.messages = []
         self._compaction_summary = ""
         self._compaction_boundary = 0
         self._pruned_tools = set()
         self._tool_call_history.clear()
         self.state_machine.reset()
+
+    def reset(self) -> None:
+        self._reset_context_state()
         # 手动重置后清除自动保存，避免下次启动把已放弃的对话又恢复回来
         if self.autosave_enabled:
             try:
@@ -1065,8 +1080,8 @@ class TeachingAgent:
             self.memory.set_namespace(saved_style)
             # 同步 tracer / profile 到新 style 的记忆目录（与 set_style 对齐）
             mem_base = os.path.join(self.agent_root, "memory", saved_style)
-            self.tracer = TraceWriter(mem_base)
-            self.profile = LearnerProfile(mem_base)
+            self.tracer = TraceWriter(mem_base, user_id=self.user_id)
+            self.profile = LearnerProfile(mem_base, user_id=self.user_id)
         self.system_prompt = self._build_system_prompt()
         self.state_machine = TaskStateMachine(self._phase_to_state())
         # 历史锚定修复：恢复的历史里可能含 agent 旧的能力陈述（如「我删不了文件」），
@@ -1129,6 +1144,7 @@ class TeachingAgent:
         on_todo: Callable[[list[dict]], None] | None = None,
         on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> str:
         """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。
 
@@ -1158,6 +1174,7 @@ class TeachingAgent:
             result = self._chat_loop(
                 on_text, debug_rounds=debug_rounds, turn_start=0,
                 on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event,
+                on_reasoning=on_reasoning,
             )
         finally:
             # 无论正常结束还是取消/异常，都落盘当前进度——重启后能接着聊
@@ -1178,6 +1195,7 @@ class TeachingAgent:
         on_todo: Callable[[list[dict]], None] | None = None,
         on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> str:
         """工具调用循环：多轮 LLM ↔ 工具执行，最多 max_turns 轮。返回最终文本。"""
         on_tool_cb = on_tool or (lambda _: None)
@@ -1185,7 +1203,7 @@ class TeachingAgent:
             if cancel_event is not None and cancel_event.is_set():
                 self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
                 return ""
-            tool_calls, text = self._stream_turn(on_text)
+            tool_calls, text = self._stream_turn(on_text, on_reason=on_reasoning)
             self._append_assistant(text, tool_calls)
             if text and text.strip():
                 self.tracer.append(TraceEvent(
@@ -1211,12 +1229,12 @@ class TeachingAgent:
                     }
                 )
                 self.logger.warning("轮次将尽，强制收尾（第 %d/%d 轮）", turn_idx + 1, self.max_turns)
-                final_tool_calls, final_text = self._stream_turn(on_text)
+                final_tool_calls, final_text = self._stream_turn(on_text, on_reason=on_reasoning)
                 self._append_assistant(final_text, final_tool_calls)
                 # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
                 if final_tool_calls:
                     self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
-                    final_tool_calls, final_text = self._stream_turn(on_text, allow_tools=False)
+                    final_tool_calls, final_text = self._stream_turn(on_text, allow_tools=False, on_reason=on_reasoning)
                     self._append_assistant(final_text, final_tool_calls)
                     if not final_tool_calls:
                         return final_text or text
@@ -1306,7 +1324,7 @@ class TeachingAgent:
                             ),
                         }
                     )
-                    final_tool_calls, final_text = self._stream_turn(on_text)
+                    final_tool_calls, final_text = self._stream_turn(on_text, on_reason=on_reasoning)
                     self._append_assistant(final_text, final_tool_calls)
                     if final_tool_calls:
                         self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
@@ -1361,7 +1379,9 @@ class TeachingAgent:
         return True
 
     def stream(self, user_message: str, cancel_event=None, timeout: float | None = None, thread_setup=None):
-        """生成器版流式响应，供 Web SSE 使用。产出 ('text'|'tool'|'todo'|'ask'|'error', payload)。
+        """生成器版流式响应，供 Web SSE 使用。
+        产出 ('text'|'reason'|'tool'|'tool_start'|'todo'|'ask'|'error', payload)。
+        reason：v4 思考模型输出 reasoning_content 时的信号（不携带正文，仅作"思考中"指示）。
 
         在独立线程中跑 chat()（其回调把事件塞入队列），本生成器按顺序产出。
         cancel_event: threading.Event，置位后停止取事件并终止后台线程（页面刷新时用）。
@@ -1385,6 +1405,7 @@ class TeachingAgent:
                     on_tool_start=lambda tcid, name, args: events.put(("tool_start", {"id": tcid, "name": name, "args": args})),
                     on_todo=lambda t: events.put(("todo", t)),
                     cancel_event=cancel_event,
+                    on_reasoning=lambda _: events.put(("reason", "")),
                 )
             except Exception as e:  # noqa: BLE001
                 events.put(("error", str(e)))

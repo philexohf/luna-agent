@@ -1,11 +1,10 @@
 llm:
   provider: deepseek   # 支持: deepseek / kimi / qwen / glm / minimax / openai（全部 OpenAI 兼容）
   base_url: null       # 覆盖 provider 预设端点（如 minimax 国内站 https://api.minimaxi.com/v1）
-  model: null          # 覆盖 provider 预设模型（如 glm-4-flash / abab6.5s-chat）
+  model: null          # 覆盖 provider 预设模型（null=deepseek 默认 deepseek-chat：快·无思考模式）
   api_key_env: DEEPSEEK_API_KEY   # 覆盖 provider 预设 env（kimi→MOONSHOT_API_KEY 等）
   temperature: 0.4
-  max_tokens: 8192       # 单次输出上限（v4-pro 思考模式需要大预算，2048 曾截断 tool_calls 造成死循环）
-  thinking: false        # 思考模式（deepseek v4）：默认关（工具调用快且省 token）；true=开启深度推理
+  max_tokens: 8192       # 单次输出上限（v4 思考模式需要大预算，2048 曾截断 tool_calls 造成死循环）
   context_tokens: null # 覆盖模型上下文窗口（token）；null=按 provider 预设（deepseek 1M / kimi 8K / 其余 128K）
 agent:
   max_turns: 100          # 单轮对话内最大工具调用轮数（批量重构任务调高）

@@ -396,7 +396,6 @@ def _build_agent(
         temperature=cfg.get("llm").temperature,
         max_tokens=cfg.get("llm").max_tokens,
         context_tokens=cfg.get("llm").context_tokens,
-        thinking=cfg.get("llm").thinking,
     )
     return TeachingAgent(
         llm=LLMClient(llm_cfg),
@@ -588,7 +587,7 @@ def set_project(req: ProjectRequest) -> dict:
     old = get_agent()
     try:
         new_agent = _build_agent(
-            project_root=old.project_root,
+            project_root=str(p),  # 用新路径重建（曾误传 old.project_root → 切换永远不生效）
             phase=old.phase,
             style=old.style,
             api_key=None,  # _build_agent 按 provider 从 api_key.json 重新解析（Key 绑定 provider）
@@ -806,6 +805,8 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                 continue
             if kind == "text":
                 yield sse_pack("text", {"content": payload})
+            elif kind == "reason":
+                yield sse_pack("reason", {})  # 思考中信号（不携带推理正文）
             elif kind == "tool_start":
                 yield sse_pack("tool_start", payload)
             elif kind == "tool":

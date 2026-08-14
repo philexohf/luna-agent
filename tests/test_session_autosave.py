@@ -432,3 +432,77 @@ class TestAgentAutosave:
         fresh_agent = TeachingAgent(**base_kwargs, fresh=False)
         tools = [m for m in fresh_agent.messages if m.get("role") == "tool"]
         assert tools == []  # 无配对的孤儿 tool 被清理
+
+
+class TestStyleResetSymmetry:
+    """set_style 与 reset 的清理对称性（_reset_context_state 单一来源，2026-08-14 修复）。"""
+
+    @pytest.fixture(autouse=True)
+    def _isolate(self, tmp_path, monkeypatch):
+        import luna_agent.core.agent as agent_mod
+        from luna_agent.core.persona import PersonaManifest
+
+        fake_root = str(tmp_path / "agent_root")
+        monkeypatch.setattr(agent_mod, "agent_root", lambda: fake_root)
+        monkeypatch.setattr(agent_mod, "list_personas", lambda _dir: (
+            {s: PersonaManifest(s, s, "角色", "标签", (), "自述", "fake")
+             for s in ("luna", "artemis", "ishtar", "aurora", "ostara")},
+            [],
+        ))
+
+    def _mk_agent(self, tmp_path, monkeypatch, **kwargs):
+        from luna_agent.core.agent import TeachingAgent
+
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+        return TeachingAgent(
+            project_root=str(tmp_path / "proj"),
+            config_path=str(tmp_path / "nonexistent.yaml"),
+            **kwargs,
+        )
+
+    def test_set_style_resets_state_machine(self, tmp_path, monkeypatch):
+        """缺陷 A：审批挂起（PENDING_CONFIRM）时切导师 → 状态机归 IDLE。"""
+        from luna_agent.core.state import AgentState
+
+        agent = self._mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent.state_machine.transit(AgentState.EXECUTING, reason="test")
+        agent.state_machine.transit(AgentState.PENDING_CONFIRM, reason="审批挂起")
+        assert agent.state_machine.state == AgentState.PENDING_CONFIRM
+        agent.set_style("artemis")
+        assert agent.state_machine.state == AgentState.IDLE
+
+    def test_set_style_cleans_all_context_state(self, tmp_path, monkeypatch):
+        """重构等价性：set_style 与 reset 共用 _reset_context_state 的完整清单。"""
+        agent = self._mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent.messages = [{"role": "user", "content": "旧对话"}]
+        agent._compaction_summary = "旧摘要"
+        agent._compaction_boundary = 3
+        agent._pruned_tools = {id("x")}
+        agent._tool_call_history = [{"name": "read", "args": "{}"}]
+        agent.set_style("artemis")
+        assert agent.messages == []
+        assert agent._compaction_summary == ""
+        assert agent._compaction_boundary == 0
+        assert agent._pruned_tools == set()
+        assert agent._tool_call_history == []
+
+    def test_set_style_clears_old_style_autosave(self, tmp_path, monkeypatch):
+        """缺陷 B：切导师清旧 autosave，重启不串场（_latest_autosave 找不到旧导师）。"""
+        agent = self._mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent.messages = [{"role": "user", "content": "luna 的旧对话"}]
+        agent._autosave()
+        assert agent._session_mgr.load_autosave("luna") is not None
+        agent.set_style("artemis")
+        assert agent._session_mgr.load_autosave("luna") is None  # 旧导师 autosave 已清
+        assert agent._latest_autosave() is None  # 重启不会复活旧对话
+
+    def test_autorestore_preserves_user_id(self, tmp_path, monkeypatch):
+        """缺陷 C：恢复路径重建 tracer/profile 必须带上 user_id。"""
+        agent = self._mk_agent(tmp_path, monkeypatch, fresh=True, user_id="u1")
+        agent._session_mgr.save_autosave(
+            [{"role": "user", "content": "aurora 的历史"}], style="aurora", phase="plan", title="t",
+        )
+        agent._autorestore()
+        assert agent.style == "aurora"
+        assert agent.tracer.user_id == "u1"
+        assert agent.profile.user_id == "u1"
