@@ -622,12 +622,15 @@ class TeachingAgent:
     def _stream_turn(
         self, on_text: Callable[[str], None], allow_tools: bool = True,
         on_reason: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[dict[int, dict[str, Any]], str]:
         """发起一次 LLM 调用，流式收集文本与 tool_calls。
 
         allow_tools=False 时以纯文本模式调用（不传 tools），
         用于强制收尾阶段，防止模型无限调用工具。
         on_reason：v4 思考模型流式输出 reasoning_content 时回调（前端"思考中…"指示）。
+        cancel_event：置位即中断流式迭代——⏹ 停止在单个长响应内也生效
+        （此前只在轮次边界检查，v4 思考模式下单响应可达分钟级，停止看似失灵）。
         """
         # 发送视图 = system prompt + 压缩视图（摘要 + 原文尾部）；修复放在视图副本上，
         # canonical 历史不因发送前的修复被改写
@@ -639,6 +642,9 @@ class TeachingAgent:
         tool_calls: dict[int, dict[str, Any]] = {}
         text_parts: list[str] = []
         for chunk in response:
+            if cancel_event is not None and cancel_event.is_set():
+                self.logger.info("对话已取消（流式响应中断）")
+                break
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
@@ -675,18 +681,22 @@ class TeachingAgent:
     def _stream_turn_recover(
         self, on_text: Callable[[str], None], allow_tools: bool = True,
         on_reason: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[dict[int, dict[str, Any]], str]:
         """_stream_turn + 上下文超限恢复闭环（对齐 dsh 的 request-error → 重试轮）。
 
         provider 报超限时：prune 旧工具输出 + 强制压缩历史；仅在清理/摘要确有推进时
         重试一次（否则原错误权威上抛——重复重试不会得到不同结果）。
         请求失败发生在 _stream_turn 内部，canonical 消息尚未 append，重试前无需修复。
+        已取消（cancel_event 置位）时不重试。
         """
         try:
-            return self._stream_turn(on_text, allow_tools=allow_tools, on_reason=on_reason)
+            return self._stream_turn(on_text, allow_tools=allow_tools, on_reason=on_reason, cancel_event=cancel_event)
         except Exception as exc:  # noqa: BLE001 - 恢复闭环：超限类重试，其余上抛
             if not self._is_context_overflow_error(exc):
                 raise
+            if cancel_event is not None and cancel_event.is_set():
+                raise  # 已取消：不再为恢复消耗请求
             self.logger.warning("上下文超限错误（%s），尝试 prune+压缩后重试一次", type(exc).__name__)
             before_boundary = self._compaction_boundary
             summary_before = self._compaction_summary
@@ -700,7 +710,7 @@ class TeachingAgent:
             if not advanced:
                 self.logger.warning("恢复未推进（无可清理内容），原错误上抛")
                 raise
-            return self._stream_turn(on_text, allow_tools=allow_tools, on_reason=on_reason)
+            return self._stream_turn(on_text, allow_tools=allow_tools, on_reason=on_reason, cancel_event=cancel_event)
 
     def _inject_correction(self, text: str) -> None:
         """注入 system 纠正/引导消息（统一入口：doom-loop 纠正 / 强制收尾 / 调试重试）。"""
@@ -1325,11 +1335,14 @@ class TeachingAgent:
         on_todo: Callable[[list[dict]], None] | None,
         on_tool_start: Callable[[str, str, str], None] | None,
         turn_idx: int,
+        cancel_event: threading.Event | None = None,
     ) -> "_StepResult":
         """一个 step = 纠正 claim + 一次 LLM 请求 + assistant 落历史 + 工具执行（若有）。
 
         对齐 dsh 的 step 语义（1 次请求 + 其工具）；收尾 / reflect / 回滚 / 调试重试
         等策略留在 _chat_loop——循环只做编排，不混机制。
+        流式中断（cancel_event 置位）：partial 文本不落历史，返回空结果，
+        由 _chat_loop 的轮次边界检查收尾。
         """
         # veto 前置纠正：上一步被 doom-loop 拦截时，本次请求前先注入 system 纠正
         if self._pending_correction:
@@ -1347,7 +1360,10 @@ class TeachingAgent:
                 self.logger.warning("pre-step hook 异常（%s）", hook_name)
         if corrections:
             self._inject_correction("\n".join(corrections))  # 多条纠正合并为一条，防 system 消息累积
-        tool_calls, text = self._stream_turn_recover(on_text, on_reason=on_reasoning)
+        tool_calls, text = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+        if cancel_event is not None and cancel_event.is_set():
+            # 流式中断：partial 不落历史（已推送 UI 的部分即最终展示）
+            return _StepResult(text="", tool_calls={}, run_failure=None)
         self._append_assistant(text, tool_calls)
         if text and text.strip():
             self.tracer.append(TraceEvent(
@@ -1377,7 +1393,7 @@ class TeachingAgent:
             return fn_name
         return f"hook-{len(target)}"
 
-    def add_step_hook(self, when: str, fn: Callable[..., Any], name: str | None = None) -> None:
+    def add_step_hook(self, when: str, fn: Callable[..., Any], name: str | None = None) -> Callable[[], bool]:
         """注册主循环 hook（P2 扩展点 + 热插拔）。
 
         when='pre'：每次请求前调用 fn(turn_idx)，返回文本则注入 system 纠正；
@@ -1385,15 +1401,21 @@ class TeachingAgent:
         （纯文本步不触发——策略（reflect/回滚）只需要工具步）。
         name 为可选身份标识——同名重复注册即替换，remove_step_hook(name) 按名卸载。
         内置名（reflect/rollback/audit）受保护：覆盖会与 config.yaml 双通道漂移，直接拒绝。
+        返回 disposer（调用即卸载，幂等）——对齐 dsh「register 返回 disposer」惯例，
+        是未来作用域自动回卷（组合 disposer）的单元；作用域管理器留待首个真实消费者。
         """
         if name in _PROTECTED_HOOK_NAMES:
             raise ValueError(f"内置 hook 名称受保护（{name}）——框架拥有，不可热插拔覆盖")
         if when == "pre":
-            self._step_hooks_pre[self._hook_key(fn, name, self._step_hooks_pre)] = fn
+            target = self._step_hooks_pre
         elif when == "post":
-            self._step_hooks_post[self._hook_key(fn, name, self._step_hooks_post)] = fn
+            target = self._step_hooks_post
         else:
             raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
+        key = self._hook_key(fn, name, target)
+        target[key] = fn
+        # disposer 只在「键上仍是本 fn」时卸载——同名被替换后旧 disposer 退化为 no-op，防误删新 hook
+        return lambda: (target.pop(key, None) is not None) if target.get(key) is fn else False
 
     def remove_step_hook(self, when: str, name: str) -> bool:
         """运行时卸载 step hook（热插拔）。返回是否存在并已移除。内置名受保护。"""
@@ -1405,20 +1427,25 @@ class TeachingAgent:
             return self._step_hooks_post.pop(name, None) is not None
         raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
 
-    def add_tool_hook(self, when: str, fn: Callable[..., Any], name: str | None = None) -> None:
+    def add_tool_hook(self, when: str, fn: Callable[..., Any], name: str | None = None) -> Callable[[], bool]:
         """注册工具级 hook（热插拔）：pre 返回非空文本 = veto 阻止执行；post 观察/记录。
 
         pre 签名 fn(tool_name, arguments) -> str | None；post 签名 fn(tool_name, arguments, result)。
         内置名（reflect/rollback/audit）受保护：覆盖会与 config.yaml 双通道漂移，直接拒绝。
+        返回 disposer（调用即卸载，幂等）——与 add_step_hook 同惯例。
         """
         if name in _PROTECTED_HOOK_NAMES:
             raise ValueError(f"内置 hook 名称受保护（{name}）——框架拥有，不可热插拔覆盖")
         if when == "pre":
-            self._tool_hooks_pre[self._hook_key(fn, name, self._tool_hooks_pre)] = fn
+            target = self._tool_hooks_pre
         elif when == "post":
-            self._tool_hooks_post[self._hook_key(fn, name, self._tool_hooks_post)] = fn
+            target = self._tool_hooks_post
         else:
             raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
+        key = self._hook_key(fn, name, target)
+        target[key] = fn
+        # disposer 只在「键上仍是本 fn」时卸载——同名被替换后旧 disposer 退化为 no-op，防误删新 hook
+        return lambda: (target.pop(key, None) is not None) if target.get(key) is fn else False
 
     def remove_tool_hook(self, when: str, name: str) -> bool:
         """运行时卸载工具级 hook（热插拔）。返回是否存在并已移除。内置名受保护。"""
@@ -1521,7 +1548,7 @@ class TeachingAgent:
             if cancel_event is not None and cancel_event.is_set():
                 self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
                 return ""
-            step = self._step(on_text, on_reasoning, on_tool_cb, on_todo, on_tool_start, turn_idx)
+            step = self._step(on_text, on_reasoning, on_tool_cb, on_todo, on_tool_start, turn_idx, cancel_event=cancel_event)
             if not step.tool_calls:
                 return step.text
             # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
@@ -1533,12 +1560,12 @@ class TeachingAgent:
                     "以及建议的下一步。"
                 )
                 self.logger.warning("轮次将尽，强制收尾（第 %d/%d 轮）", turn_idx + 1, self.max_turns)
-                final_tool_calls, final_text = self._stream_turn_recover(on_text, on_reason=on_reasoning)
+                final_tool_calls, final_text = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
                 self._append_assistant(final_text, final_tool_calls)
                 # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
                 if final_tool_calls:
                     self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
-                    final_tool_calls, final_text = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning)
+                    final_tool_calls, final_text = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning, cancel_event=cancel_event)
                     self._append_assistant(final_text, final_tool_calls)
                     if not final_tool_calls:
                         return final_text or step.text
@@ -1566,7 +1593,7 @@ class TeachingAgent:
                         "现在必须停止重试。总结：1) 已尝试的方案 2) 失败原因 "
                         "3) 建议下一步（可留给学习者手动执行）。"
                     )
-                    final_tool_calls, final_text = self._stream_turn_recover(on_text, on_reason=on_reasoning)
+                    final_tool_calls, final_text = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
                     self._append_assistant(final_text, final_tool_calls)
                     if final_tool_calls:
                         self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)

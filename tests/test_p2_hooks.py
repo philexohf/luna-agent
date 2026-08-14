@@ -250,6 +250,53 @@ class TestHotPlugHardening:
         assert "纠正B" in merged[0]["content"]  # 两条合并在同一条消息里
 
 
+class TestDisposer:
+    """add_* 返回 disposer（对齐 dsh「register 返回 disposer」）：作用域自动回卷的组合单元。"""
+
+    def test_step_disposer_removes_and_is_idempotent(self, tmp_path, monkeypatch):
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+        d = agent.add_step_hook("pre", lambda _t: None, name="x")
+        assert "x" in agent._step_hooks_pre
+        assert d() is True
+        assert "x" not in agent._step_hooks_pre
+        assert d() is False  # 幂等：二次调用返回 False
+
+    def test_disposer_works_for_auto_numbered_anonymous(self, tmp_path, monkeypatch):
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+        d = agent.add_step_hook("pre", lambda _t: None)  # 匿名 → hook-0
+        assert list(agent._step_hooks_pre) == ["hook-0"]
+        assert d() is True
+        assert agent._step_hooks_pre == {}
+
+    def test_stale_disposer_noop_after_replace(self, tmp_path, monkeypatch):
+        """同名替换后旧 disposer 退化为 no-op——不误删新 hook。"""
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+
+        def f1(_t):
+            return None
+
+        def f2(_t):
+            return None
+
+        d1 = agent.add_step_hook("pre", f1, name="x")
+        agent.add_step_hook("pre", f2, name="x")  # 替换
+        assert d1() is False  # 旧 disposer 失效
+        assert agent._step_hooks_pre["x"] is f2  # 新 hook 未被误删
+
+    def test_disposer_chain_as_scope_seed(self, tmp_path, monkeypatch):
+        """组合多个 disposer = 未来作用域自动回卷的最小实现（当前无管理器，组合即够）。"""
+        agent = _mk_read_agent(tmp_path, monkeypatch)
+        disposers = [
+            agent.add_step_hook("pre", lambda _t: None, name="a"),
+            agent.add_tool_hook("post", lambda n, a, r: None, name="b"),
+        ]
+        assert len(agent._step_hooks_pre) == 1 and len(agent._tool_hooks_post) == 2  # b + audit 内置
+        for d in disposers:
+            d()
+        assert "a" not in agent._step_hooks_pre
+        assert "b" not in agent._tool_hooks_post
+
+
 class TestDefaultHooks:
     def test_reflect_hook_appends_self_check(self, tmp_path, monkeypatch):
         """默认 post hook：reflect_frequency=always + execute 阶段 → 自检消息注入。"""

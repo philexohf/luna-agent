@@ -94,6 +94,32 @@ class TestChatLockSerialization:
         assert not any(str(m.get("content", "")) == "排队但被取消" for m in agent.messages)
 
 
+class TestMidStreamCancel:
+    """⏹ 停止在单个长响应内生效（v4 思考模式下单响应可达分钟级，此前只在轮次边界检查）。"""
+
+    def test_cancel_mid_stream_stops_without_partial_append(self, tmp_path, monkeypatch):
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        ev = threading.Event()
+
+        class CancelLLM:
+            last_usage = None
+
+            def chat_stream(self, messages, tools=None):
+                def gen():
+                    yield _chunk(_delta(content="部分回答", reasoning_content=None, tool_calls=None))
+                    ev.set()  # 模拟客户端断开 → server cancel_event 置位
+                    yield _chunk(_delta(content="更多内容", reasoning_content=None, tool_calls=None))
+
+                return gen()
+
+        agent.llm = CancelLLM()
+        result = agent.chat("hi", cancel_event=ev)
+        assert result == ""  # 中断后返回空
+        # partial 文本不落历史（UI 已展示的部分即最终展示）
+        assert not any("部分回答" in str(m.get("content", "")) for m in agent.messages)
+        assert not any("更多内容" in str(m.get("content", "")) for m in agent.messages)
+
+
 class TestModelVisibleLogged:
     """P1-2：发送视图是 (canonical, 状态) 的纯函数；恢复后模型可见内容完整。"""
 
