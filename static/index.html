@@ -1451,9 +1451,13 @@
   document.getElementById("askSubmit").onclick = submitAsk;
   document.getElementById("askSkip").onclick = () => hideAsk(true);
 
-  async function sendMessage() {
+  // ── 输入排队（P1）：busy 时 Enter 入队（上限 3 条）；⏹ 停止当前并清空队列 ──
+  const QUEUE_MAX = 3;
+  let _msgQueue = [];
+
+  function sendMessage() {
     if (busy) {
-      // 停止按钮：中止 SSE 流，服务端检测到断开后取消 agent 运行
+      // 停止按钮：中止当前 SSE + 清空排队消息，服务端检测到断开后取消 agent 运行
       if (_abortCtrl) {
         _abortCtrl.abort();
         _abortCtrl = null;
@@ -1464,14 +1468,39 @@
         hideConfirm();
       }
       hideAsk(true);
-      addSystemBubble("⏹ 已停止当前任务");
+      const queued = _msgQueue.length;
+      _msgQueue = [];
+      addSystemBubble(queued ? `⏹ 已停止当前任务，并清空 ${queued} 条排队消息` : "⏹ 已停止当前任务");
       return;
     }
+    enqueue();
+  }
+
+  function enqueue() {
     const text = input.value.trim();
     if (!text) return;
     input.value = "";
-    setBusy(true);
+    if (_msgQueue.length >= QUEUE_MAX) {
+      addSystemBubble(`⚠️ 排队已满（最多 ${QUEUE_MAX} 条），请等当前任务完成`);
+      return;
+    }
+    _msgQueue.push(text);
     addMsg(text, "user");
+    if (busy) {
+      addSystemBubble(`⏳ 已排队（第 ${_msgQueue.length}/${QUEUE_MAX} 条），当前任务完成后自动处理`);
+    }
+    drainQueue();
+  }
+
+  function drainQueue() {
+    if (busy) return;
+    const text = _msgQueue.shift();
+    if (text === undefined) return;
+    runMessage(text);
+  }
+
+  async function runMessage(text) {
+    setBusy(true);
     const anchor = addMsg("", "bot");
     _abortCtrl = new AbortController();
 
@@ -1490,6 +1519,7 @@
       _abortCtrl = null;
       setBusy(false);
       input.focus();
+      drainQueue();
       return;
     }
 
@@ -1588,6 +1618,7 @@
     setBusy(false);
     refreshUsage();  // 每轮结束刷新上下文/token 计量条
     input.focus();
+    drainQueue();  // 排队中的下一条消息
   }
 
   // ── 会话面板 ───────────────────────────
@@ -1803,7 +1834,10 @@
   }
 
   send.onclick = sendMessage;
-  input.addEventListener("keydown", e => { if (e.key === "Enter" && !busy) sendMessage(); });
+  input.addEventListener("keydown", e => {
+    // busy 时 Enter = 入队（P1）；空闲时 Enter = 发送
+    if (e.key === "Enter") { busy ? enqueue() : sendMessage(); }
+  });
   input.focus();
 </script>
 </body>

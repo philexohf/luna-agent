@@ -22,6 +22,7 @@ import os
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from .config import load_config
@@ -45,6 +46,15 @@ from .session import create_session_manager
 # 规划阶段只暴露只读工具（Tool.readonly）；写工具（run/edit/write/memory_save）仅执行阶段可用
 
 # 导师 id → 记忆库命名空间：人格档案按 prompts/personas/ 发现，记忆命名空间与其一一对应
+
+
+@dataclass
+class _StepResult:
+    """单个 step（1 次 LLM 请求 + 其工具执行）的结果。"""
+
+    text: str
+    tool_calls: dict[int, dict[str, Any]]
+    run_failure: str | None
 
 
 class TeachingAgent:
@@ -84,6 +94,9 @@ class TeachingAgent:
         # veto 前置纠正：doom-loop 拦截后，下一次 LLM 请求前注入的 system 纠正指令
         # （对齐 dsh 的 pre-step 拦截思想：纠正前置到请求前，而非只留在工具结果里）
         self._pending_correction: str | None = None
+        # 输入排队（P1，对齐 dsh inbox）：chat() 全程持锁——并发/排队请求串行化，
+        # 消息顺序 = 到达顺序；取消的排队消息在拿锁后直接跳过
+        self._chat_lock = threading.Lock()
         # 上下文压缩上限：0/未配置时按模型上下文窗口自动推导（1 token ≈ 1.2 字符，
         # 再留 20% 余量给输出与 system prompt）。1M 上下文的模型不应在 1.6 万字符就压缩。
         configured_chars = int(cfg.get("agent").get("max_history_chars", 0) or 0)
@@ -765,6 +778,38 @@ class TeachingAgent:
     # self.messages 是完整落盘历史；_compaction_boundary 之前的消息被折叠进
     # _compaction_summary，发送给模型的 outbound view = 摘要块 + boundary 后的原文尾部。
 
+    def _build_outbound_view(
+        self,
+        messages: list[dict[str, Any]],
+        boundary: int,
+        summary: str,
+        pruned: set[int],
+    ) -> list[dict[str, Any]]:
+        """发送视图的纯实现（Model-visible ⟺ logged 不变量：视图 = 纯函数(canonical, 状态)）。
+
+        head = 压缩摘要块（若已压缩）；tail = 边界后原文，prune 过的工具结果替换占位标记。
+        纯函数保证：同一 (messages, boundary, summary, pruned) 必产出相同视图——
+        任何代码路径都不得绕过此函数直接拼发送消息。
+        """
+        head: list[dict[str, Any]] = []
+        if summary:
+            head.append({
+                "role": "system",
+                "content": (
+                    "[上下文摘要 — 早期对话已压缩]\n\n"
+                    + summary
+                    + "\n\n[摘要结束 — 以下为最近的实时对话]"
+                ),
+            })
+        tail = messages[boundary:]
+        if pruned:
+            tail = [
+                m if m.get("role") != "tool" or id(m) not in pruned
+                else {**m, "content": "[旧工具结果已清理]"}
+                for m in tail
+            ]
+        return head + tail
+
     def _outbound_messages(self) -> list[dict[str, Any]]:
         """发送视图：压缩摘要块（若已压缩）+ 边界后的原文尾部。
 
@@ -772,24 +817,9 @@ class TeachingAgent:
         裁剪只影响发给模型的部分（对齐 OpenWorker/OpenCode compaction 设计）。
         prune 过的旧工具结果在视图里替换为占位标记（canonical 仍保留原文）。
         """
-        head: list[dict[str, Any]] = []
-        if self._compaction_summary:
-            head.append({
-                "role": "system",
-                "content": (
-                    "[上下文摘要 — 早期对话已压缩]\n\n"
-                    + self._compaction_summary
-                    + "\n\n[摘要结束 — 以下为最近的实时对话]"
-                ),
-            })
-        tail = self.messages[self._compaction_boundary:]
-        if self._pruned_tools:
-            tail = [
-                m if m.get("role") != "tool" or id(m) not in self._pruned_tools
-                else {**m, "content": "[旧工具结果已清理]"}
-                for m in tail
-            ]
-        return head + tail
+        return self._build_outbound_view(
+            self.messages, self._compaction_boundary, self._compaction_summary, self._pruned_tools,
+        )
 
     def _prune_tool_outputs(self, protect_turns: int = 2) -> int:
         """压缩前免费释放：清空最近 protect_turns 轮之外的旧工具结果。
@@ -1207,6 +1237,8 @@ class TeachingAgent:
     ) -> str:
         """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。
 
+        输入排队（P1）：全程持 _chat_lock——并发/排队请求串行化，消息顺序 = 到达顺序；
+        排队期间被取消的消息（cancel_event 已置位）拿锁后直接跳过，不污染历史。
         调试闭环：run 工具失败时，把失败信息与"换方案重试"指令回注上下文，
         最多重试 max_debug_rounds 轮（防死循环）。
         状态机：收到任务进入 PLANNING/EXECUTING，工具调用时保持执行态，
@@ -1214,6 +1246,28 @@ class TeachingAgent:
         cancel_event：客户端断开/取消时置位，在轮次边界提前终止
         （终止当前 LLM 调用之前已 append 的消息由 _repair_messages 兜底修复）。
         """
+        with self._chat_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                self.logger.info("对话已取消（排队消息在开始前被取消），跳过")
+                return ""
+            return self._chat_locked(
+                user_message,
+                on_stream=on_stream, on_tool=on_tool, on_todo=on_todo,
+                on_tool_start=on_tool_start, cancel_event=cancel_event,
+                on_reasoning=on_reasoning,
+            )
+
+    def _chat_locked(
+        self,
+        user_message: str,
+        on_stream: Callable[[str], None] | None = None,
+        on_tool: Callable[[str, str, str], None] | None = None,
+        on_todo: Callable[[list[dict]], None] | None = None,
+        on_tool_start: Callable[[str, str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
+    ) -> str:
+        """chat 的锁内实现（调用方请走 chat()，锁与取消语义在那里）。"""
         on_text = on_stream or (lambda _: None)
         on_tool_cb = on_tool or (lambda *_: None)
         self.messages.append({"role": "user", "content": user_message})
@@ -1245,6 +1299,40 @@ class TeachingAgent:
         self._maybe_synthesize_profile()
         return result
 
+    def _step(
+        self,
+        on_text: Callable[[str], None],
+        on_reasoning: Callable[[str], None] | None,
+        on_tool: Callable[[str, str, str], None],
+        on_todo: Callable[[list[dict]], None] | None,
+        on_tool_start: Callable[[str, str, str], None] | None,
+        turn_idx: int,
+    ) -> "_StepResult":
+        """一个 step = 纠正 claim + 一次 LLM 请求 + assistant 落历史 + 工具执行（若有）。
+
+        对齐 dsh 的 step 语义（1 次请求 + 其工具）；收尾 / reflect / 回滚 / 调试重试
+        等策略留在 _chat_loop——循环只做编排，不混机制。
+        """
+        # veto 前置纠正：上一步被 doom-loop 拦截时，本次请求前先注入 system 纠正
+        if self._pending_correction:
+            self._inject_correction(self._pending_correction)
+            self._pending_correction = None
+        tool_calls, text = self._stream_turn_recover(on_text, on_reason=on_reasoning)
+        self._append_assistant(text, tool_calls)
+        if text and text.strip():
+            self.tracer.append(TraceEvent(
+                ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                event_type="assistant_msg", surface="chat",
+                summary=text[:200].replace("\n", " "),
+                detail={"length": len(text), "turn": turn_idx + 1},
+            ))
+        run_failure: str | None = None
+        if tool_calls:
+            _, run_failure = self._append_tool_results(
+                tool_calls, on_tool=on_tool, on_todo=on_todo, on_tool_start=on_tool_start,
+            )
+        return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure)
+
     def _chat_loop(
         self,
         on_text: Callable[[str], None],
@@ -1256,30 +1344,21 @@ class TeachingAgent:
         cancel_event: threading.Event | None = None,
         on_reasoning: Callable[[str], None] | None = None,
     ) -> str:
-        """工具调用循环：多轮 LLM ↔ 工具执行，最多 max_turns 轮。返回最终文本。"""
+        """工具调用循环（编排层）：多轮 step，最多 max_turns 轮。返回最终文本。
+
+        只做策略：终止判定 / 轮次将尽强制收尾 / reflect / 自动回滚 / 调试重试；
+        机制（请求+工具）在 _step。
+        """
         on_tool_cb = on_tool or (lambda _: None)
         for turn_idx in range(turn_start, self.max_turns):
             if cancel_event is not None and cancel_event.is_set():
                 self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
                 return ""
-            # veto 前置纠正：上一步被 doom-loop 拦截时，本次请求前先注入 system 纠正
-            if self._pending_correction:
-                self._inject_correction(self._pending_correction)
-                self._pending_correction = None
-            tool_calls, text = self._stream_turn_recover(on_text, on_reason=on_reasoning)
-            self._append_assistant(text, tool_calls)
-            if text and text.strip():
-                self.tracer.append(TraceEvent(
-                    ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                    event_type="assistant_msg", surface="chat",
-                    summary=text[:200].replace("\n", " "),
-                    detail={"length": len(text), "turn": turn_idx + 1},
-                ))
-            if not tool_calls:
-                return text
+            step = self._step(on_text, on_reasoning, on_tool_cb, on_todo, on_tool_start, turn_idx)
+            if not step.tool_calls:
+                return step.text
             # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
             if turn_idx >= self.max_turns - 2:
-                self._append_tool_results(tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
                 self._inject_correction(
                     f"工具轮次即将耗尽（已用 {turn_idx + 1}/{self.max_turns} 轮）。"
                     "这是最后的机会，请基于目前掌握的信息，直接输出完整的最终回答，"
@@ -1295,12 +1374,12 @@ class TeachingAgent:
                     final_tool_calls, final_text = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning)
                     self._append_assistant(final_text, final_tool_calls)
                     if not final_tool_calls:
-                        return final_text or text
+                        return final_text or step.text
                     self.logger.warning("收尾轮仍请求工具，强制以文本兜底")
-                    return final_text or text or "（已达到最大工具轮数，未得到文本响应）"
+                    return final_text or step.text or "（已达到最大工具轮数，未得到文本响应）"
                 self._append_assistant(final_text, final_tool_calls)
-                return final_text or text
-            _, run_failure = self._append_tool_results(tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
+                return final_text or step.text
+            run_failure = step.run_failure
 
             # ── Reflect 自检（v3）：execute 阶段每步后内部复盘 ──
             if self.reflect_enabled and self.phase == "execute":
@@ -1310,12 +1389,12 @@ class TeachingAgent:
                 _should_reflect = self.reflect_frequency == "always" or (
                     self.reflect_frequency == "milestone"
                     and any(tc["name"] in _stateful_tools
-                            for tc in tool_calls.values() if tc.get("name"))
+                            for tc in step.tool_calls.values() if tc.get("name"))
                 )
                 if _should_reflect:
                     # 收集本轮工具执行摘要，供自检上下文参考
                     _tool_lines: list[str] = []
-                    for tc in tool_calls.values():
+                    for tc in step.tool_calls.values():
                         if not tc.get("name"):
                             continue
                         try:
@@ -1342,7 +1421,7 @@ class TeachingAgent:
             # ── 快照自动回滚（v3）：edit/write 后 run 失败时恢复文件 ──
             if run_failure:
                 _rolled_back: list[str] = []
-                for tc in tool_calls.values():
+                for tc in step.tool_calls.values():
                     if tc.get("name") not in ("edit", "write") or not tc.get("arguments"):
                         continue
                     try:
