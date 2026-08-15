@@ -98,6 +98,9 @@ class TeachingAgent:
         cfg = self.config
         self.max_turns = int(cfg.get("agent").get("max_turns", 6))
         self.max_debug_rounds = int(cfg.get("agent").get("max_debug_rounds", 3))
+        # 调试重试开关（2026-08-15）：关闭后 run 失败不再注入纠正重试——策略控制走配置，
+        # 不热插拔（一行为一控制通道，ADR #18）
+        self.debug_retry_enabled = bool(cfg.get("agent").get("debug_retry", True))
         self.doom_loop_threshold = int(cfg.get("agent").get("doom_loop_threshold", 3))
         # doom-loop 检测（对齐 OpenCode）：最近工具调用历史，连续 threshold 次同工具同参数 → veto
         self._tool_call_history: deque[tuple[str, str]] = deque(maxlen=10)
@@ -1598,8 +1601,8 @@ class TeachingAgent:
     ) -> str:
         """工具调用循环（编排层）：多轮 step，最多 max_turns 轮。返回最终文本。
 
-        只做策略：终止判定 / 轮次将尽强制收尾 / reflect / 自动回滚 / 调试重试；
-        机制（请求+工具）在 _step。
+        只做编排：取消检查 / 终止判定 / post hooks 派发 / 策略分支调用；
+        机制（请求+工具）在 _step，策略细节（收尾/调试）在 _finalize_* 方法。
         """
         on_tool_cb = on_tool or (lambda _: None)
         for turn_idx in range(turn_start, self.max_turns):
@@ -1611,26 +1614,9 @@ class TeachingAgent:
                 return step.text
             # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
             if turn_idx >= self.max_turns - 2:
-                self._inject_correction(
-                    f"工具轮次即将耗尽（已用 {turn_idx + 1}/{self.max_turns} 轮）。"
-                    "这是最后的机会，请基于目前掌握的信息，直接输出完整的最终回答，"
-                    "不要再调用任何工具。给出结论、依据（引用已读到的代码/文档位置）、"
-                    "以及建议的下一步。"
+                return self._finalize_turn_exhausted(
+                    step, turn_idx, on_text, on_tool_cb, on_todo, on_tool_start, on_reasoning, cancel_event,
                 )
-                self.logger.warning("轮次将尽，强制收尾（第 %d/%d 轮）", turn_idx + 1, self.max_turns)
-                final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
-                self._append_assistant(final_text, final_tool_calls)
-                # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
-                if final_tool_calls:
-                    self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event)
-                    final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning, cancel_event=cancel_event)
-                    self._append_assistant(final_text, final_tool_calls)
-                    if not final_tool_calls:
-                        return final_text or step.text
-                    self.logger.warning("收尾轮仍请求工具，强制以文本兜底")
-                    return final_text or step.text or "（已达到最大工具轮数，未得到文本响应）"
-                self._append_assistant(final_text, final_tool_calls)
-                return final_text or step.text
             run_failure = step.run_failure
 
             # post-step hooks（P2 扩展点）：reflect 自检 / 自动回滚等策略挂在此处。
@@ -1641,22 +1627,14 @@ class TeachingAgent:
                 except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
                     self.logger.warning("post-step hook 异常（%s）", hook_name)
 
-            if run_failure:
+            if run_failure and self.debug_retry_enabled:
                 debug_rounds += 1
                 if debug_rounds >= self.max_debug_rounds:
                     # 达到上限：停止重试，注入结束指令让模型总结现状
                     self.logger.warning("调试已达上限 %d 轮，停止重试", self.max_debug_rounds)
-                    self._inject_correction(
-                        f"调试已重试 {debug_rounds} 次仍失败。"
-                        "现在必须停止重试。总结：1) 已尝试的方案 2) 失败原因 "
-                        "3) 建议下一步（可留给学习者手动执行）。"
+                    return self._finalize_debug_limit(
+                        debug_rounds, on_text, on_tool_cb, on_todo, on_tool_start, on_reasoning, cancel_event,
                     )
-                    final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
-                    self._append_assistant(final_text, final_tool_calls)
-                    if final_tool_calls:
-                        self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event)
-                        return "（调试已达上限，已请模型总结现状）"
-                    return final_text
                 # 换方案重试
                 self._inject_correction(
                     f"上一步运行失败（第 {debug_rounds} 次）。失败信息：{run_failure[:500]}\n"
@@ -1668,6 +1646,62 @@ class TeachingAgent:
         msg = "（已达到最大工具轮数，未得到文本响应）"
         on_text(msg)
         return msg
+
+    def _finalize_turn_exhausted(
+        self, step: _StepResult, turn_idx: int,
+        on_text: Callable[[str], None],
+        on_tool_cb: Callable[[str, str, str, str], None],
+        on_todo: Callable[[list[dict]], None] | None,
+        on_tool_start: Callable[[str, str, str], None] | None,
+        on_reasoning: Callable[[str], None] | None,
+        cancel_event: threading.Event | None,
+    ) -> str:
+        """策略：轮次将尽强制收尾（含额外一轮 LLM 流——故留在循环层方法而非 hook）。"""
+        self._inject_correction(
+            f"工具轮次即将耗尽（已用 {turn_idx + 1}/{self.max_turns} 轮）。"
+            "这是最后的机会，请基于目前掌握的信息，直接输出完整的最终回答，"
+            "不要再调用任何工具。给出结论、依据（引用已读到的代码/文档位置）、"
+            "以及建议的下一步。"
+        )
+        self.logger.warning("轮次将尽，强制收尾（第 %d/%d 轮）", turn_idx + 1, self.max_turns)
+        final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+        self._append_assistant(final_text, final_tool_calls)
+        # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
+        if final_tool_calls:
+            self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event)
+            if cancel_event is not None and cancel_event.is_set():
+                # 已取消：不浪费纯文本收尾请求（P3 短路）
+                return final_text or step.text
+            final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning, cancel_event=cancel_event)
+            self._append_assistant(final_text, final_tool_calls)
+            if not final_tool_calls:
+                return final_text or step.text
+            self.logger.warning("收尾轮仍请求工具，强制以文本兜底")
+            return final_text or step.text or "（已达到最大工具轮数，未得到文本响应）"
+        # final_tool_calls 为空：文本已在上方 append 落历史（曾重复 append 同一条，2026-08-15 修复）
+        return final_text or step.text
+
+    def _finalize_debug_limit(
+        self, debug_rounds: int,
+        on_text: Callable[[str], None],
+        on_tool_cb: Callable[[str, str, str, str], None],
+        on_todo: Callable[[list[dict]], None] | None,
+        on_tool_start: Callable[[str, str, str], None] | None,
+        on_reasoning: Callable[[str], None] | None,
+        cancel_event: threading.Event | None,
+    ) -> str:
+        """策略：调试重试达上限（含总结轮 LLM 流——故留在循环层方法而非 hook）。"""
+        self._inject_correction(
+            f"调试已重试 {debug_rounds} 次仍失败。"
+            "现在必须停止重试。总结：1) 已尝试的方案 2) 失败原因 "
+            "3) 建议下一步（可留给学习者手动执行）。"
+        )
+        final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+        self._append_assistant(final_text, final_tool_calls)
+        if final_tool_calls:
+            self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event)
+            return "（调试已达上限，已请模型总结现状）"
+        return final_text
 
     def save_session(self, title: str = "") -> str:
         """保存当前对话为会话，返回 session_id。"""

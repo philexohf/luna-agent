@@ -16,8 +16,8 @@ def _delta(**kw):
     return SimpleNamespace(**kw)
 
 
-def _chunk(delta):
-    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+def _chunk(delta, finish_reason=None):
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)])
 
 
 def _tool_call_chunk(name, args_json, idx=0):
@@ -216,3 +216,42 @@ class TestToolTerminalStatus:
         last_messages = llm.sent[3]
         corrections = [m for m in last_messages if m.get("role") == "system" and "已被拦截" in str(m.get("content", ""))]
         assert len(corrections) == 1
+
+
+class TestDebugRetryToggle:
+    """debug_retry 配置开关：关闭时 run 失败不再注入纠正重试（策略控制走配置，ADR #18）。"""
+
+    def _mk_run_agent(self, tmp_path, monkeypatch):
+        from luna_agent.core.tools import Tool
+
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        run_tool = Tool(name="run", description="d",
+                        parameters={"command": {"type": "string"}},
+                        handler=lambda a: "[run-failed] 测试失败")
+        agent.tool_map = {"run": run_tool}
+        agent._all_tools = [run_tool]
+        return agent
+
+    @staticmethod
+    def _run_fail_then_text_script():
+        tc = SimpleNamespace(index=0, id="c1", function=SimpleNamespace(name="run", arguments='{"command": "x"}'))
+        return [
+            [_chunk(_delta(content=None, reasoning_content=None, tool_calls=[tc]), finish_reason="tool_calls")],
+            [_text_chunk("ok")],
+        ]
+
+    def test_debug_retry_disabled_no_correction_injected(self, tmp_path, monkeypatch):
+        agent = self._mk_run_agent(tmp_path, monkeypatch)
+        agent.debug_retry_enabled = False
+        llm = ScriptedLLM(self._run_fail_then_text_script())
+        agent.llm = llm
+        result = agent.chat("跑一下")
+        assert result == "ok"  # 失败后不再重试/总结，直接下一轮正常结束
+        assert not any("修复方案重试" in str(m.get("content", "")) for m in agent.messages)
+
+    def test_debug_retry_enabled_still_injects(self, tmp_path, monkeypatch):
+        agent = self._mk_run_agent(tmp_path, monkeypatch)
+        llm = ScriptedLLM(self._run_fail_then_text_script())
+        agent.llm = llm
+        agent.chat("跑一下")
+        assert any("修复方案重试" in str(m.get("content", "")) for m in agent.messages)  # 默认开启：行为不变

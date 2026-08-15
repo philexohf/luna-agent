@@ -9,6 +9,7 @@ llm:
 agent:
   max_turns: 100          # 单轮对话内最大工具调用轮数（批量重构任务调高）
   max_debug_rounds: 3
+  debug_retry: true       # 调试重试开关：run 失败自动注入纠正重试；false=关闭（策略控制走配置）
   max_history_chars: 0    # 对话历史压缩上限；0=按模型上下文窗口自动推导（token × 1.2 × 0.8）
   doom_loop_threshold: 3  # 连续 N 次同工具同参数 → veto 跳过执行（防烧 token 死循环）；0=关闭
   persona_path: null

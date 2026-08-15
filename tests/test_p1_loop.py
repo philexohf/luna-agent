@@ -228,6 +228,67 @@ class TestFinishReasonTermination:
         assert result == ""
 
 
+class TestFinalizeTurnExhausted:
+    """收尾策略回归：无工具时文本恰好落一次历史；cancel 后不浪费纯文本请求。"""
+
+    def _mk_step(self):
+        from luna_agent.core.agent import _StepResult
+
+        return _StepResult(text="上一步文本", tool_calls={}, run_failure=None, finish_reason="tool_calls")
+
+    def test_pure_text_finalize_appends_once(self, tmp_path, monkeypatch):
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent.max_turns = 100
+        llm = TestFinishReasonTermination.ScriptedLLM([[_finish_text_chunk("最终回答", "stop")]])
+        agent.llm = llm
+        result = agent._finalize_turn_exhausted(
+            self._mk_step(), 0, lambda _: None, lambda *_: None, None, None, lambda _: None, None,
+        )
+        assert result == "最终回答"
+        hits = [m for m in agent.messages if m.get("role") == "assistant" and str(m.get("content", "")) == "最终回答"]
+        assert len(hits) == 1  # 曾重复 append 同一条（1678 行旧 bug）
+
+    def test_cancel_after_tools_skips_second_request(self, tmp_path, monkeypatch):
+        """收尾轮执行完工具后已取消 → 不再发起纯文本第二次请求。"""
+        import threading
+
+        from luna_agent.core.agent import _StepResult
+        from luna_agent.core.tools import Tool
+
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        ev = threading.Event()
+
+        def handler(a):
+            ev.set()  # 工具执行过程中用户停止
+            return "内容"
+
+        tool = Tool(name="read", description="d", parameters={"path": {"type": "string"}},
+                    handler=handler, readonly=True)
+        agent.tool_map = {"read": tool}
+        agent._all_tools = [tool]
+
+        class ScriptedWithCancel:
+            last_usage = None
+
+            def __init__(self):
+                self.calls = 0
+
+            def chat_stream(self, messages, tools=None):
+                self.calls += 1
+                tc = SimpleNamespace(index=0, id="c1", function=SimpleNamespace(name="read", arguments='{"path": "a.py"}'))
+                delta = _delta(content="", reasoning_content=None, tool_calls=[tc])
+                return iter([_chunk(delta, finish_reason="tool_calls")])
+
+        llm = ScriptedWithCancel()
+        agent.llm = llm
+        step = _StepResult(text="", tool_calls={}, run_failure=None, finish_reason="tool_calls")
+        result = agent._finalize_turn_exhausted(
+            step, 0, lambda _: None, lambda *_: None, None, None, lambda _: None, ev,
+        )
+        assert llm.calls == 1  # 工具执行后已取消：短路，未发起第二次 LLM 请求
+        assert result == ""
+
+
 class TestModelVisibleLogged:
     """P1-2：发送视图是 (canonical, 状态) 的纯函数；恢复后模型可见内容完整。"""
 
