@@ -17,12 +17,16 @@ def _delta(**kw):
     return SimpleNamespace(**kw)
 
 
-def _chunk(delta):
-    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+def _chunk(delta, finish_reason=None):
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)])
 
 
 def _text_chunk(text):
     return _chunk(_delta(content=text, reasoning_content=None, tool_calls=None))
+
+
+def _finish_text_chunk(text, reason):
+    return _chunk(_delta(content=text, reasoning_content=None, tool_calls=None), finish_reason=reason)
 
 
 class BlockingLLM:
@@ -118,6 +122,110 @@ class TestMidStreamCancel:
         # partial 文本不落历史（UI 已展示的部分即最终展示）
         assert not any("部分回答" in str(m.get("content", "")) for m in agent.messages)
         assert not any("更多内容" in str(m.get("content", "")) for m in agent.messages)
+
+
+class TestFinishReasonTermination:
+    """finish_reason 终止语义（对齐 OpenCode）——治「stop 却带截断 tool_calls」的边界循环。"""
+
+    class ScriptedLLM:
+        last_usage = None
+
+        def __init__(self, script):
+            self.script = script
+            self.calls = 0
+
+        def chat_stream(self, messages, tools=None):
+            i = self.calls
+            self.calls += 1
+            return iter(self.script[i])
+
+    def _tc_delta(self, idx=0, cid="call_1", name="read", args='{"path": "a.py"}'):
+        tc = SimpleNamespace(
+            index=idx, id=cid,
+            function=SimpleNamespace(name=name, arguments=args),
+        )
+        return _delta(content=None, reasoning_content=None, tool_calls=[tc])
+
+    def test_stop_with_incomplete_tool_calls_terminates(self, tmp_path, monkeypatch):
+        """provider 返回 stop 却带 id/name 缺失的截断工具 → 丢弃并终止，不执行、不死循环。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent._all_tools = []
+        agent.tool_map = {}
+        incomplete = SimpleNamespace(
+            index=0, id=None, function=SimpleNamespace(name=None, arguments='{"path": "a.py"}'),
+        )
+        delta = _delta(content=None, reasoning_content=None, tool_calls=[incomplete])
+        llm = self.ScriptedLLM([[_chunk(delta, finish_reason="stop")]])
+        agent.llm = llm
+        result = agent.chat("读一下")
+        assert llm.calls == 1  # 只发了一次请求：终止而非进入下一轮
+        assert result == ""
+        # 不完整工具不落历史
+        assert not any(m.get("role") == "assistant" and m.get("tool_calls") for m in agent.messages)
+
+    def test_tool_calls_finish_continues_loop(self, tmp_path, monkeypatch):
+        """finish=tool_calls + 完整工具 → 照常执行并继续循环到文本终止。"""
+        from luna_agent.core.tools import Tool
+
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        tool = Tool(name="read", description="d", parameters={"path": {"type": "string"}},
+                    handler=lambda a: "内容", readonly=True)
+        agent.tool_map = {"read": tool}
+        agent._all_tools = [tool]
+        llm = self.ScriptedLLM([
+            [_chunk(self._tc_delta(), finish_reason="tool_calls")],
+            [_finish_text_chunk("讲完了", "stop")],
+        ])
+        agent.llm = llm
+        assert agent.chat("读") == "讲完了"
+        assert llm.calls == 2
+        assert any(m.get("role") == "tool" for m in agent.messages)  # 工具执行结果已落历史
+
+    def test_length_finish_returns_text_without_tools(self, tmp_path, monkeypatch):
+        """finish=length（输出被上限截断）：无工具时按文本终止（截断有日志警告）。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        llm = self.ScriptedLLM([[_finish_text_chunk("答案的一部分", "length")]])
+        agent.llm = llm
+        assert agent.chat("问") == "答案的一部分"
+        assert llm.calls == 1
+
+    def test_finish_reason_captured_in_step_result(self, tmp_path, monkeypatch):
+        """_stream_turn 三元组返回 finish_reason（供上层判定与可观测）。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        llm = self.ScriptedLLM([[_finish_text_chunk("ok", "stop")]])
+        agent.llm = llm
+        _, _, finish = agent._stream_turn(lambda _: None)
+        assert finish == "stop"
+
+    def _incomplete_tc_chunk(self, finish_reason):
+        incomplete = SimpleNamespace(
+            index=0, id=None, function=SimpleNamespace(name=None, arguments='{"path": "a.py"}'),
+        )
+        delta = _delta(content=None, reasoning_content=None, tool_calls=[incomplete])
+        return _chunk(delta, finish_reason=finish_reason)
+
+    def test_tool_calls_finish_with_incomplete_tools_terminates(self, tmp_path, monkeypatch):
+        """P2 补治：finish=tool_calls + 残缺工具 → 统一过滤后按文本终止，不空转下一轮。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent._all_tools = []
+        agent.tool_map = {}
+        llm = self.ScriptedLLM([[self._incomplete_tc_chunk("tool_calls")]])
+        agent.llm = llm
+        result = agent.chat("读一下")
+        assert llm.calls == 1  # 不白转下一轮
+        assert result == ""
+        assert not any(m.get("role") == "assistant" and m.get("tool_calls") for m in agent.messages)
+
+    def test_length_finish_with_incomplete_tools_terminates(self, tmp_path, monkeypatch):
+        """P2 补治：finish=length + 残缺工具 → 同样过滤终止，不空转。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent._all_tools = []
+        agent.tool_map = {}
+        llm = self.ScriptedLLM([[self._incomplete_tc_chunk("length")]])
+        agent.llm = llm
+        result = agent.chat("读一下")
+        assert llm.calls == 1
+        assert result == ""
 
 
 class TestModelVisibleLogged:

@@ -91,6 +91,10 @@ def save_upload(uploads_dir: str, name: str, data: bytes, config: dict) -> tuple
 
 
 def upload_text_path(uploads_dir: str, file_id: str) -> Path | None:
+    # 入口统一校验：file_id 必须是 12 位 hex——否则 Path 拼接会路径穿越
+    # （"../..\\Windows\\xxx" 能读出 uploads 目录外的任意 .txt，2026-08-15 评审修复）。
+    if not _ID_RE.match(file_id):
+        return None
     p = Path(uploads_dir) / f"{file_id}.txt"
     return p if p.is_file() else None
 

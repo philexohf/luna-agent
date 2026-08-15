@@ -55,6 +55,7 @@ class _StepResult:
     text: str
     tool_calls: dict[int, dict[str, Any]]
     run_failure: str | None
+    finish_reason: str = ""
 
 
 # 内置 hook 保留键：框架拥有（reflect/rollback 由 config 开关控制，audit 是合规路径），
@@ -624,14 +625,17 @@ class TeachingAgent:
         self, on_text: Callable[[str], None], allow_tools: bool = True,
         on_reason: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
-    ) -> tuple[dict[int, dict[str, Any]], str]:
-        """发起一次 LLM 调用，流式收集文本与 tool_calls。
+    ) -> tuple[dict[int, dict[str, Any]], str, str]:
+        """发起一次 LLM 调用，流式收集文本、tool_calls 与 finish_reason。
 
         allow_tools=False 时以纯文本模式调用（不传 tools），
         用于强制收尾阶段，防止模型无限调用工具。
         on_reason：v4 思考模型流式输出 reasoning_content 时回调（前端"思考中…"指示）。
         cancel_event：置位即中断流式迭代——⏹ 停止在单个长响应内也生效
         （此前只在轮次边界检查，v4 思考模式下单响应可达分钟级，停止看似失灵）。
+        返回的 finish_reason（最后一个带 choices 的 chunk）供循环做终止判定——
+        provider 存在「stop 却带不完整 tool_calls」的边界（截断产物），
+        只认 tool_calls 有无会陷入空 assistant/400 循环（对齐 OpenCode 的兼容处理）。
         """
         # 发送视图 = system prompt + 压缩视图（摘要 + 原文尾部）；修复放在视图副本上，
         # canonical 历史不因发送前的修复被改写
@@ -642,13 +646,17 @@ class TeachingAgent:
         response = self.llm.chat_stream(messages, tools=tools)
         tool_calls: dict[int, dict[str, Any]] = {}
         text_parts: list[str] = []
+        finish_reason = ""
         for chunk in response:
             if cancel_event is not None and cancel_event.is_set():
                 self.logger.info("对话已取消（流式响应中断）")
                 break
             if not chunk.choices:
                 continue
-            delta = chunk.choices[0].delta
+            choice = chunk.choices[0]
+            if getattr(choice, "finish_reason", None):
+                finish_reason = str(choice.finish_reason)
+            delta = choice.delta
             if delta.content:
                 text_parts.append(delta.content)
                 on_text(delta.content)
@@ -665,7 +673,9 @@ class TeachingAgent:
                         entry["name"] = tc.function.name
                     if tc.function and tc.function.arguments:
                         entry["arguments"] += tc.function.arguments
-        return tool_calls, "".join(text_parts)
+        if finish_reason == "length":
+            self.logger.warning("LLM 输出被 max_tokens 截断（finish_reason=length）")
+        return tool_calls, "".join(text_parts), finish_reason
 
     def _is_context_overflow_error(self, exc: Exception) -> bool:
         """判定 provider 错误是否为上下文超限类（可恢复：prune+压缩后重试）。"""
@@ -683,7 +693,7 @@ class TeachingAgent:
         self, on_text: Callable[[str], None], allow_tools: bool = True,
         on_reason: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
-    ) -> tuple[dict[int, dict[str, Any]], str]:
+    ) -> tuple[dict[int, dict[str, Any]], str, str]:
         """_stream_turn + 上下文超限恢复闭环（对齐 dsh 的 request-error → 重试轮）。
 
         provider 报超限时：prune 旧工具输出 + 强制压缩历史；仅在清理/摘要确有推进时
@@ -1365,10 +1375,21 @@ class TeachingAgent:
                 self.logger.warning("pre-step hook 异常（%s）", hook_name)
         if corrections:
             self._inject_correction("\n".join(corrections))  # 多条纠正合并为一条，防 system 消息累积
-        tool_calls, text = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+        tool_calls, text, finish_reason = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             # 流式中断：partial 不落历史（已推送 UI 的部分即最终展示）
             return _StepResult(text="", tool_calls={}, run_failure=None)
+        # finish_reason 边界（对齐 OpenCode）：provider 可能在任何 finish 下携带
+        # id/name 缺失的截断工具（stop/length/tool_calls 都可能）——统一丢弃不完整
+        # 工具：stop 下即终止；其他 finish 下工具集清空后同样按文本终止，
+        # 不再为残废工具空转下一轮（曾只在 stop 分支过滤，治一半，2026-08-15 补治）。
+        incomplete = [k for k, v in tool_calls.items() if not (v["id"] and v["name"])]
+        if incomplete:
+            self.logger.warning(
+                "丢弃 %d 个不完整 tool_calls（finish_reason=%s）",
+                len(incomplete), finish_reason or "无",
+            )
+            tool_calls = {k: v for k, v in tool_calls.items() if v["id"] and v["name"]}
         self._append_assistant(text, tool_calls)
         if text and text.strip():
             self.tracer.append(TraceEvent(
@@ -1382,7 +1403,7 @@ class TeachingAgent:
             _, run_failure = self._append_tool_results(
                 tool_calls, on_tool=on_tool, on_todo=on_todo, on_tool_start=on_tool_start,
             )
-        return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure)
+        return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure, finish_reason=finish_reason)
 
     @staticmethod
     def _hook_key(fn: Callable[..., Any], name: str | None, target: dict) -> str:
@@ -1565,12 +1586,12 @@ class TeachingAgent:
                     "以及建议的下一步。"
                 )
                 self.logger.warning("轮次将尽，强制收尾（第 %d/%d 轮）", turn_idx + 1, self.max_turns)
-                final_tool_calls, final_text = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+                final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
                 self._append_assistant(final_text, final_tool_calls)
                 # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
                 if final_tool_calls:
                     self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
-                    final_tool_calls, final_text = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning, cancel_event=cancel_event)
+                    final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning, cancel_event=cancel_event)
                     self._append_assistant(final_text, final_tool_calls)
                     if not final_tool_calls:
                         return final_text or step.text
@@ -1598,7 +1619,7 @@ class TeachingAgent:
                         "现在必须停止重试。总结：1) 已尝试的方案 2) 失败原因 "
                         "3) 建议下一步（可留给学习者手动执行）。"
                     )
-                    final_tool_calls, final_text = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+                    final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
                     self._append_assistant(final_text, final_tool_calls)
                     if final_tool_calls:
                         self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)

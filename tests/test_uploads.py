@@ -107,6 +107,34 @@ class TestReadUpload:
         assert "不存在或已删除" in read_upload_handler(str(tmp_path), {"file_id": "deadbeef0000"})
 
 
+class TestPathTraversalGuard:
+    """P1 评审修复：file_id 路径穿越拦截（读链路入口统一 _ID_RE 校验）。"""
+
+    def test_read_rejects_parent_traversal(self, tmp_path):
+        out = read_upload_handler(str(tmp_path), {"file_id": "../config"})
+        assert "不存在或已删除" in out
+
+    def test_read_rejects_windows_backslash_traversal(self, tmp_path):
+        out = read_upload_handler(str(tmp_path), {"file_id": "..\\..\\Windows\\win"})
+        assert "不存在或已删除" in out
+
+    def test_attachment_block_rejects_traversal(self, tmp_path):
+        block = build_attachment_block(str(tmp_path), "..\\..\\secret", 2000)
+        assert "已删除" in block  # 非法 id → 缺失分支，不泄露内容
+
+    def test_long_hex_id_rejected(self, tmp_path):
+        # 13 位 hex 不匹配 ^[0-9a-f]{12}$ → 拒绝
+        out = read_upload_handler(str(tmp_path), {"file_id": "a" * 13})
+        assert "不存在或已删除" in out
+
+    def test_traversal_file_actually_exists_but_still_rejected(self, tmp_path):
+        # 攻击者甚至在外面放一个同名 .txt，也不能被读到
+        outside = tmp_path / "secret.txt"
+        outside.write_text("机密内容", encoding="utf-8")
+        out = read_upload_handler(str(tmp_path / "uploads"), {"file_id": "../secret"})
+        assert "机密内容" not in out
+
+
 class TestManageUploads:
     def test_list_and_delete(self, tmp_path):
         _, fid, _ = save_upload(str(tmp_path), "a.txt", "内容A".encode("utf-8"), CFG)

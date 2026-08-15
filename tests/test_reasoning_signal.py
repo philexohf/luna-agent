@@ -57,11 +57,12 @@ def test_reasoning_forwarded_not_mixed_into_text(agent):
     ])
     reasons: list[str] = []
     texts: list[str] = []
-    tool_calls, text = agent._stream_turn(texts.append, on_reason=reasons.append)
+    tool_calls, text, finish = agent._stream_turn(texts.append, on_reason=reasons.append)
     assert reasons == ["让我想想"]
     assert "".join(texts) == "答案是 42"
     assert text == "答案是 42"
     assert tool_calls == {}
+    assert finish == ""  # 测试 chunk 无 finish_reason 字段 → 空串（向后兼容）
 
 
 def test_no_reasoning_no_callback_fires(agent):
@@ -71,6 +72,6 @@ def test_no_reasoning_no_callback_fires(agent):
     ])
     reasons: list[str] = []
     texts: list[str] = []
-    _, text = agent._stream_turn(texts.append, on_reason=reasons.append)
+    _, text, _ = agent._stream_turn(texts.append, on_reason=reasons.append)
     assert reasons == []
     assert text == "直接回答"
