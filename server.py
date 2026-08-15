@@ -324,6 +324,39 @@ def reset_user_password(username: str, req: UserPasswordRequest) -> dict:
     return {"ok": True, "username": result}
 
 
+@app.delete("/api/users/{username}")
+def delete_user(username: str, purge: int = 0) -> dict:
+    """删除学员（仅管理员）。purge=1 时连同学情档案彻底清除（v2.14）。
+
+    账号与档案分离：仅删账号时档案保留，同名重注册即恢复学情；
+    无论 purge 与否都释放 agent 池条目（账号已不可登录）。
+    档案根 = 包根（LearnerStore 落盘 agent_root，与学员切换过的 project_root 无关——
+    曾误用 project_root 导致切换过项目的学员档案静默残留，2026-08-16 修复）。
+    """
+    if _user_store is None:
+        return JSONResponse({"ok": False, "error": "用户存储未初始化"}, status_code=500)
+    if not _user_store.is_admin(_request_user.get()):
+        return JSONResponse({"ok": False, "error": "仅管理员可删除学员"}, status_code=403)
+    ok, result = _user_store.delete_user(username)
+    if not ok:
+        return JSONResponse({"ok": False, "error": result}, status_code=400)
+    purged = None
+    purge_error = ""
+    if purge:
+        from luna_agent.core.learner_store import purge_user_profile
+        # 档案永远在包根（agent_root），不随教学项目切换移动
+        root = str(Path(__file__).resolve().parent)
+        try:
+            purged = purge_user_profile(root, username)
+        except OSError as e:  # rmtree 竞态等：账号已删，档案清除失败需如实告知
+            purge_error = f"档案清除失败: {e}"
+    _agents.pop(username, None)
+    resp = {"ok": True, "username": result, "purged_files": purged or {"removed": 0}}
+    if purge_error:
+        resp["warning"] = purge_error
+    return resp
+
+
 @app.get("/api/settings")
 def settings() -> dict:
     """设置页汇总：模型生效配置 / provider 目录 / API Key 状态 / 认证状态。外观设置走前端 localStorage。"""
@@ -473,6 +506,7 @@ def init_agent(args: argparse.Namespace) -> None:
 
     _config_path = args.config or str(Path(__file__).resolve().parent / "config.yaml")
     _base_overrides = {}
+    _project_root = args.project_root
     cfg = load_config(_config_path, overrides=None)
     _approve_timeout = float(cfg.get("permissions").get("approve_timeout", 120.0))
     if args.provider:
@@ -485,7 +519,8 @@ def init_agent(args: argparse.Namespace) -> None:
         _base_overrides.setdefault("llm", {})["api_key_env"] = args.api_key_env
 
     # 多学员用户存储（2026-08-16，ADR #19）：auth_users.json——首个注册用户 = 管理员
-    _user_store = UserStore(str(Path(__file__).resolve().parent / "auth_users.json"))
+    # 跟随 project_root（否则 --project-root 隔离实例会共享全局账号表，测试/部署串台）
+    _user_store = UserStore(str(Path(_project_root or Path(__file__).resolve().parent) / "auth_users.json"))
 
     # 认证初始化（v2.9）：密码来源 env 优先，其次 auth_secret.json 的 PBKDF2 hash
     auth_cfg = cfg.get("auth").to_dict()
@@ -510,7 +545,6 @@ def init_agent(args: argparse.Namespace) -> None:
     _rate_limiter = RateLimiter(int(sec_cfg.get("rate_limit_per_minute", 60)))
     _csp = str(sec_cfg.get("csp", ""))
 
-    _project_root = args.project_root
     # agent 池懒建：get_agent() 按请求用户创建（default 兜底）
 
 

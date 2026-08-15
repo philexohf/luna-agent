@@ -152,3 +152,34 @@ def migrate_legacy_memory(agent_root: str) -> dict[str, int]:
         if not os.listdir(legacy):
             os.rmdir(legacy)
     return {"moved": moved}
+
+
+def purge_user_profile(agent_root: str, user_id: str) -> dict[str, int]:
+    """删除某学员的全部学情档案（v2.14「账号+档案」删除选项）。
+
+    覆盖两层：memory/learner/{user}/（用户层）+ memory/<style>/learner/{user}/（导师层）。
+    安全：user_id 先过 safe_name（防路径穿越）；拒绝 "default"（未登录档案兜底，禁删）；
+    返回 {"removed": n} 删除的文件数，供日志。
+    范围边界（2026-08-16 钉死）：不含会话历史——文件后端 sessions/ 无 user 维度，
+    session 层隔离落地前会话文件不在此清除范围（同名重建后旧对话仍可见，属已知限制）。
+    """
+    user = safe_name(user_id)
+    if user in ("default", "misc") or not user:
+        return {"removed": 0, "error": "default 档案不允许清除"}
+    memory_root = os.path.join(os.path.abspath(agent_root), "memory")
+    removed = 0
+    # 用户层
+    targets = [os.path.join(memory_root, "learner", user)]
+    # 导师层：memory/<style>/learner/<user>/
+    if os.path.isdir(memory_root):
+        for style in os.listdir(memory_root):
+            if style == "learner":
+                continue
+            style_dir = os.path.join(memory_root, style)
+            if os.path.isdir(style_dir):
+                targets.append(os.path.join(style_dir, "learner", user))
+    for t in targets:
+        if os.path.isdir(t):
+            removed += sum(len(files) for _, _, files in os.walk(t))
+            shutil.rmtree(t)
+    return {"removed": removed}

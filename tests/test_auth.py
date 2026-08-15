@@ -161,6 +161,46 @@ class TestRateLimiter:
         assert len(r._hits) > 1  # 清理没有把一切清空
 
 
+class TestUserStoreDelete:
+    """v2.14：删除学员账号（档案分离语义由 server 层 purge 控制）。"""
+
+    def _store(self, tmp_path):
+        return UserStore(str(tmp_path / "auth_users.json"))
+
+    def test_delete_learner(self, tmp_path):
+        s = self._store(tmp_path)
+        ok, u = s.create_user("admin", "admin123456")
+        assert ok and u == "admin" and s.is_admin("admin")
+        ok, u = s.create_user("student1", "pass123456")
+        assert ok
+        ok, u = s.delete_user("student1")
+        assert ok and u == "student1"
+        assert s.verify("student1", "pass123456") is False
+        assert [x["username"] for x in s.list_users()] == ["admin"]
+
+    def test_delete_admin_rejected(self, tmp_path):
+        s = self._store(tmp_path)
+        s.create_user("admin", "admin123456")
+        ok, err = s.delete_user("admin")
+        assert ok is False and "管理员" in err
+        assert s.verify("admin", "admin123456") is True
+
+    def test_delete_missing(self, tmp_path):
+        s = self._store(tmp_path)
+        ok, err = s.delete_user("ghost")
+        assert ok is False and "不存在" in err
+
+    def test_recreate_restores_login(self, tmp_path):
+        """同名重建 = 账号恢复（档案层数据不动，学情自然延续）。"""
+        s = self._store(tmp_path)
+        s.create_user("admin", "admin123456")
+        s.create_user("student1", "pass123456")
+        s.delete_user("student1")
+        ok, u = s.create_user("student1", "newpass123")
+        assert ok and u == "student1"
+        assert s.verify("student1", "newpass123") is True
+
+
 class TestResolveAuthMode:
     def test_auto_with_password(self):
         assert resolve_auth_mode("auto", "pw") == "enabled"

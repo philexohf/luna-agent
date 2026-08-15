@@ -146,6 +146,9 @@
   .ul-row .ul-meta { color:var(--dim); }
   .ul-row .ul-del { background:none; border:1px solid var(--border); color:var(--dim); border-radius:5px; cursor:pointer; font-size:11px; padding:2px 7px; }
   .ul-row .ul-del:hover { color:#e74c3c; border-color:#e74c3c; }
+  .ul-row .ul-btn { background:none; border:1px solid var(--border); color:var(--dim); border-radius:5px; cursor:pointer; font-size:11px; padding:2px 7px; }
+  .ul-row .ul-btn:hover { color:var(--text); border-color:var(--accent); }
+  .ul-row .ul-btn.danger:hover { color:#e74c3c; border-color:#e74c3c; }
   #toolToggle { width:32px; height:32px; border-radius:50%; background:var(--panel); color:var(--dim); border:1px solid var(--border); cursor:pointer; font-size:16px; display:flex; align-items:center; justify-content:center; padding:0; transition:border-color .2s,box-shadow .2s,color .2s; flex:none; }
   #toolToggle:hover { border-color:var(--accent); color:#fff; }
   #toolToggle.on { color:var(--accent); border-color:var(--accent); box-shadow:0 0 8px rgba(91,140,255,.35); }
@@ -643,11 +646,53 @@
       if (r.status === 403) { document.getElementById("userAdmin").hidden = true; return; }
       const d = await r.json();
       document.getElementById("userAdmin").hidden = false;
-      const rows = d.users.map(u =>
-        `<div class="ul-row"><span class="ul-name">${escHtml(u.username)}${u.role === "admin" ? "（管理员）" : ""}</span><span class="ul-meta">${escHtml(u.created || "").slice(0, 10)}</span></div>`
-      ).join("");
-      document.getElementById("userList").innerHTML = rows || "暂无学员";
+      const rows = d.users.map(u => {
+        const isAdmin = u.role === "admin";
+        const actions = isAdmin ? "" :
+          `<button class="ul-btn" data-act="pw" data-u="${escHtml(u.username)}">重置密码</button>` +
+          `<button class="ul-btn danger" data-act="del" data-u="${escHtml(u.username)}">删除</button>`;
+        return `<div class="ul-row"><span class="ul-name">${escHtml(u.username)}${isAdmin ? "（管理员）" : ""}</span><span class="ul-meta">${escHtml(u.created || "").slice(0, 10)}</span>${actions}</div>`;
+      }).join("");
+      const list = document.getElementById("userList");
+      list.innerHTML = rows || "暂无学员";
+      list.querySelectorAll(".ul-btn").forEach(b => {
+        b.onclick = () => b.dataset.act === "pw"
+          ? resetUserPassword(b.dataset.u)
+          : deleteUserFlow(b.dataset.u);
+      });
     } catch (e) { /* 无权限或未启用 */ }
+  }
+  async function resetUserPassword(username) {
+    const pw = prompt(`为学员 ${username} 设置新密码（至少 6 位）:`);
+    if (!pw) return;
+    if (pw.length < 6) { addSystemBubble("⚠️ 密码至少 6 位"); return; }
+    const r = await fetch(`/api/users/${encodeURIComponent(username)}/password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ new_password: pw }),
+    });
+    const d = await r.json();
+    if (d.ok) addSystemBubble(`✅ 学员 ${d.username} 密码已重置`);
+    else addSystemBubble("⚠️ 重置失败: " + (d.error || "未知错误"));
+  }
+  async function deleteUserFlow(username) {
+    const keep = confirm(
+      `删除学员 ${username}？\n\n` +
+      `点「确定」= 仅删账号（档案保留，同名重建即恢复学情）\n` +
+      `点「取消」= 不删除`);
+    if (!keep) return;
+    const purge = confirm(`是否连同学情档案（画像/错题本/学习路径）彻底清除？\n\n确定 = 账号+档案都删（不可恢复）\n取消 = 仅删账号（档案保留）`);
+    const r = await fetch(`/api/users/${encodeURIComponent(username)}${purge ? "?purge=1" : ""}`, {
+      method: "DELETE",
+    });
+    const d = await r.json();
+    if (d.ok) {
+      addSystemBubble(`✅ 学员 ${d.username} 已删除` +
+        (d.purged_files && d.purged_files.removed ? `，清除档案 ${d.purged_files.removed} 个文件` : "（档案保留，同名重建即恢复学情）"));
+      loadUserAdmin();
+    } else {
+      addSystemBubble("⚠️ 删除失败: " + (d.error || "未知错误"));
+    }
   }
   document.getElementById("adminSetupBtn").onclick = async () => {
     const username = document.getElementById("adminSetupUser").value.trim();

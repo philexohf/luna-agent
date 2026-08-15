@@ -9,7 +9,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.learner_store import LearnerStore, migrate_legacy_memory  # noqa: E402
+from luna_agent.core.learner_store import (  # noqa: E402
+    LearnerStore,
+    migrate_legacy_memory,
+    purge_user_profile,
+)
 
 
 class TestLearnerStore:
@@ -70,3 +74,44 @@ class TestMigration:
         second = migrate_legacy_memory(str(root))["moved"]
         assert first > 0
         assert second == 0  # 已迁移：不再重复搬移
+
+
+class TestPurgeUserProfile:
+    """v2.14「账号+档案」删除：用户层 + 导师层一起清除。"""
+
+    def _seed(self, root: Path, user: str):
+        s = LearnerStore(str(root), user_id=user)
+        s.append_wrong("语文-多音字", "题目……")
+        s.save_json("learning-path.json", {"nodes": {"a": "mastered"}})
+        mentor_dir = root / "memory" / "yaoji" / "learner" / user
+        mentor_dir.mkdir(parents=True)
+        (mentor_dir / "L2记忆.md").write_text("导师层", encoding="utf-8")
+
+    def test_purge_removes_both_layers(self, tmp_path):
+        root = tmp_path / "root"
+        self._seed(root, "alice")
+        self._seed(root, "bob")
+        result = purge_user_profile(str(root), "alice")
+        assert result["removed"] >= 3
+        assert not (root / "memory" / "learner" / "alice").exists()
+        assert not (root / "memory" / "yaoji" / "learner" / "alice").exists()
+        # bob 不受影响
+        assert (root / "memory" / "learner" / "bob").is_dir()
+
+    def test_purge_default_rejected(self, tmp_path):
+        root = tmp_path / "root"
+        self._seed(root, "default")
+        result = purge_user_profile(str(root), "default")
+        assert result["removed"] == 0
+        assert (root / "memory" / "learner" / "default").is_dir()
+
+    def test_purge_path_traversal_blocked(self, tmp_path):
+        root = tmp_path / "root"
+        self._seed(root, "alice")
+        result = purge_user_profile(str(root), "../../etc")
+        assert result["removed"] == 0
+        assert (root / "memory" / "learner" / "alice").is_dir()
+
+    def test_purge_missing_user_ok(self, tmp_path):
+        result = purge_user_profile(str(tmp_path / "root"), "ghost")
+        assert result["removed"] == 0

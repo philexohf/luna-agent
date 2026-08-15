@@ -215,6 +215,22 @@ class UserStore:
             self._save(data)
             return True, username
 
+    def delete_user(self, username: str) -> tuple[bool, str]:
+        """删除账号（仅 auth_users.json 条目，不动学情档案；purge 由调用方另行处理）。
+
+        拒绝删除管理员：管理员账号是系统锚点，删了会失去全部管理入口。
+        """
+        username = (username or "").strip()
+        with self._lock:
+            data = self._load()
+            if username == data.get("admin"):
+                return False, "不能删除管理员账号"
+            if username not in data["users"]:
+                return False, f"用户 {username} 不存在"
+            del data["users"][username]
+            self._save(data)
+            return True, username
+
 
 class RateLimiter:
     """内存滑动窗口限流：每 key 每 60 秒最多 per_minute 次。"""

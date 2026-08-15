@@ -153,3 +153,54 @@ def test_get_agent_pool_full_returns_503(monkeypatch):
     assert exc.value.status_code == 503
     assert len(built) == 20
     server_mod._agents.clear()
+
+
+# ── 删除学员端点（v2.14 多学员管理闭环）──────────────────────────────
+
+def test_delete_user_requires_admin(monkeypatch):
+    """仅管理员可删除学员；学员调用 → 403。"""
+    monkeypatch.setattr(server_mod, "_user_store", Mock(is_admin=lambda u: False))
+    monkeypatch.setattr(server_mod, "_request_user", Mock(get=lambda: "student"))
+    resp = server_mod.delete_user("victim")
+    assert resp.status_code == 403
+
+
+def test_delete_user_purge_uses_package_root(monkeypatch, tmp_path):
+    """P1 修复：purge 的根必须是包根（agent_root），不是学员切换过的 project_root。"""
+    from pathlib import Path
+
+    captured = {}
+
+    def fake_purge(root, user_id):
+        captured["root"] = root
+        captured["user_id"] = user_id
+        return {"removed": 3}
+
+    monkeypatch.setattr(server_mod, "_user_store",
+                        Mock(is_admin=lambda u: True, delete_user=lambda u: (True, u)))
+    monkeypatch.setattr(server_mod, "_request_user", Mock(get=lambda: "admin"))
+    # 学员曾切换项目：池中实例的 project_root 指向教学项目（旧代码会误用它）
+    server_mod._agents["victim"] = Mock(project_root=str(tmp_path / "other_project"))
+    monkeypatch.setattr("luna_agent.core.learner_store.purge_user_profile", fake_purge)
+    resp = server_mod.delete_user("victim", purge=1)
+    assert resp["ok"] is True
+    assert captured["user_id"] == "victim"
+    assert captured["root"] == str(Path(server_mod.__file__).resolve().parent)  # 包根
+    assert "victim" not in server_mod._agents  # 池条目已释放
+    server_mod._agents.clear()
+
+
+def test_delete_user_purge_failure_reported(monkeypatch):
+    """P3-2：账号已删但档案清除异常 → 如实告知（warning），不静默。"""
+    import luna_agent.core.learner_store as ls
+
+    def fake_purge_boom(root, user_id):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(server_mod, "_user_store",
+                        Mock(is_admin=lambda u: True, delete_user=lambda u: (True, u)))
+    monkeypatch.setattr(server_mod, "_request_user", Mock(get=lambda: "admin"))
+    monkeypatch.setattr(ls, "purge_user_profile", fake_purge_boom)
+    resp = server_mod.delete_user("victim", purge=1)
+    assert resp["ok"] is True  # 账号已删
+    assert "档案清除失败" in resp.get("warning", "")
