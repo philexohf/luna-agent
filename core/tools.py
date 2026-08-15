@@ -246,7 +246,16 @@ def make_tools(
                                     return "\n".join(results)
                 except OSError:
                     continue
-        return "\n".join(results) if results else f"无匹配: {pattern}"
+        out = "\n".join(results) if results else f"无匹配: {pattern}"
+        # 搜索盲区告知纪律（2026-08-15）：性能盲区必须告知，防「把没搜到当不存在」的误判
+        # （TRAE 事故教训）。只标注用户可能关心的 data/ 与运行时数据扩展名；
+        # .git/.venv/__pycache__ 等纯工程噪声仍静默。search_root 下存在 data 目录才提示。
+        if os.path.isdir(os.path.join(search_root, "data")):
+            out += (
+                "\n（注：已跳过 data/ 目录与运行时数据文件（.db/.log/.jsonl 等，性能保护）。"
+                "需要搜索其中内容请用 grep 的 path 参数指定 data/ 等子目录，或 read 显式读取）"
+            )
+        return out
 
     def list_dir(args: dict[str, Any]) -> str:
         sub = args.get("path", ".")
@@ -761,10 +770,13 @@ def make_tools(
         ),
         Tool(
             name="grep",
-            description="在项目内搜索正则表达式，返回 文件名:行号:内容。用于定位实现。",
+            description="在项目内搜索正则表达式，返回 文件名:行号:内容。用于定位实现。"
+            "默认跳过 data/ 目录与运行时数据文件（.db/.log/.jsonl 等，性能保护）——"
+            "需要在 data/ 里搜索时，必须用 path 参数指定子目录（如 path='data'），"
+            "否则结果会附跳过提示、可能搜不到内容。",
             parameters={
                 "pattern": {"type": "string", "description": "正则表达式"},
-                "path": {"type": "string", "description": "搜索子目录（可选，默认整个项目）", "optional": True},
+                "path": {"type": "string", "description": "搜索子目录（可选，默认整个项目；搜 data/ 等默认跳过目录时用本参数指定）", "optional": True},
             },
             handler=grep,
             readonly=True,

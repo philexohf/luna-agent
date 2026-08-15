@@ -47,3 +47,30 @@ class TestReadRejectsBinary:
         (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
         out = tools["read"].handler({"path": "a.txt"})
         assert "hello" in out
+
+
+class TestGrepSkipNotice:
+    """搜索盲区告知（2026-08-15）：性能盲区必须告知，防「把没搜到当不存在」的误判。"""
+
+    def test_notice_when_data_dir_exists(self, tmp_path, tools):
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "dataset.txt").write_text("needle 在数据里\n", encoding="utf-8")
+        out = tools["grep"].handler({"pattern": "needle"})
+        assert "已跳过 data/" in out  # 盲区告知
+        assert "dataset.txt" not in out  # 默认确实没搜
+
+    def test_no_notice_without_data_dir(self, tmp_path, tools):
+        out = tools["grep"].handler({"pattern": "nothing"})
+        assert "已跳过 data/" not in out
+
+    def test_path_param_searches_data(self, tmp_path, tools):
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "dataset.txt").write_text("needle 在数据里\n", encoding="utf-8")
+        out = tools["grep"].handler({"pattern": "needle", "path": "data"})
+        assert "dataset.txt" in out  # 指定子路径绕过跳过
+        assert "已跳过 data/" not in out  # search_root=data 下无 data 子目录，不提示
+
+    def test_runtime_ext_files_in_notice(self, tmp_path, tools):
+        (tmp_path / "data").mkdir()
+        out = tools["grep"].handler({"pattern": "x"})
+        assert ".db" in out or ".jsonl" in out  # 提示包含运行时数据扩展名
