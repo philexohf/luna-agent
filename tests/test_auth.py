@@ -12,6 +12,7 @@ from luna_agent.core.auth import (  # noqa: E402
     AuthModeError,
     RateLimiter,
     TokenSigner,
+    UserStore,
     check_password,
     hash_password,
     resolve_auth_mode,
@@ -71,6 +72,51 @@ class TestTokenSigner:
     def test_different_password_invalidates(self):
         token = TokenSigner("old-password").issue(3600)
         assert TokenSigner("new-password").verify(token) is False
+
+    def test_token_carries_user_id(self):
+        """多学员（ADR #19）：token 携带 uid，验签返回用户名。"""
+        s = TokenSigner("secret-password")
+        token = s.issue(3600, user_id="alice")
+        assert s.verify(token) is True
+        assert s.verify_user(token) == "alice"
+        assert TokenSigner("other").verify_user(token) is None
+
+
+class TestUserStore:
+    def test_first_user_is_admin(self, tmp_path):
+        store = UserStore(str(tmp_path / "auth_users.json"))
+        ok, username = store.create_user("老师", "secret123")
+        assert ok and username == "老师"
+        assert store.has_admin() and store.is_admin("老师")
+        assert store.verify("老师", "secret123") is True
+        assert store.verify("老师", "wrong") is False
+
+    def test_second_user_is_learner(self, tmp_path):
+        store = UserStore(str(tmp_path / "auth_users.json"))
+        store.create_user("老师", "secret123")
+        ok, username = store.create_user("学生甲", "learn456")
+        assert ok
+        assert not store.is_admin("学生甲")
+        assert [u["username"] for u in store.list_users()] == ["学生甲", "老师"]
+
+    def test_duplicate_username_rejected(self, tmp_path):
+        store = UserStore(str(tmp_path / "auth_users.json"))
+        store.create_user("老师", "secret123")
+        ok, err = store.create_user("老师", "another789")
+        assert not ok and "已存在" in err
+
+    def test_short_password_rejected(self, tmp_path):
+        store = UserStore(str(tmp_path / "auth_users.json"))
+        ok, err = store.create_user("老师", "123")
+        assert not ok and "至少 6 位" in err
+
+    def test_set_password(self, tmp_path):
+        store = UserStore(str(tmp_path / "auth_users.json"))
+        store.create_user("老师", "secret123")
+        ok, _ = store.set_password("老师", "newpass456")
+        assert ok
+        assert store.verify("老师", "newpass456") is True
+        assert store.verify("老师", "secret123") is False
 
 
 class TestCheckPassword:

@@ -15,9 +15,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
+import os
+import re
 import secrets
 import threading
 import time
+
+_USERNAME_RE = re.compile(r"^[\w\u4e00-\u9fff-]{2,32}$")
 
 
 def check_password(provided: str, expected: str) -> bool:
@@ -72,7 +77,7 @@ _TOKEN_KEY_ITERATIONS = 100_000
 
 
 class TokenSigner:
-    """HMAC 签名 token：payload（exp 时间戳）+ 签名，密钥由密码 PBKDF2 派生。"""
+    """HMAC 签名 token：payload（exp + uid）+ 签名，密钥由密码 PBKDF2 派生。"""
 
     def __init__(self, secret: str):
         self._key = hashlib.pbkdf2_hmac(
@@ -82,31 +87,133 @@ class TokenSigner:
             _TOKEN_KEY_ITERATIONS,
         )
 
-    def issue(self, ttl_seconds: int) -> str:
+    def issue(self, ttl_seconds: int, user_id: str = "default") -> str:
         exp = int(time.time()) + int(ttl_seconds)
-        payload = f"exp={exp}".encode("utf-8")
+        payload = f"exp={exp};uid={user_id}".encode("utf-8")
         sig = hmac.new(self._key, payload, hashlib.sha256).hexdigest()
         return base64.urlsafe_b64encode(payload).decode("ascii") + "." + sig
 
-    def verify(self, token: str) -> bool:
+    def _parse(self, token: str) -> tuple[int, str] | None:
+        """验签并解析 (exp, uid)；非法/过期返回 None。"""
         if not token or "." not in token:
-            return False
+            return None
         try:
             payload_b64, sig = token.rsplit(".", 1)
             payload = base64.urlsafe_b64decode(payload_b64.encode("ascii"))
         except (ValueError, UnicodeDecodeError):
-            return False
+            return None
         expected = hmac.new(self._key, payload, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, sig):
-            return False
+            return None
         text = payload.decode("utf-8", errors="replace")
-        if not text.startswith("exp="):
-            return False
+        parts = dict(
+            kv.split("=", 1) for kv in text.split(";") if "=" in kv
+        )
+        if "exp" not in parts:
+            return None
         try:
-            exp = int(text[4:])
+            exp = int(parts["exp"])
         except ValueError:
+            return None
+        if exp <= time.time():
+            return None
+        return exp, parts.get("uid", "default")
+
+    def verify(self, token: str) -> bool:
+        return self._parse(token) is not None
+
+    def verify_user(self, token: str) -> str | None:
+        """验签并返回 user_id（非法/过期返回 None）。"""
+        parsed = self._parse(token)
+        return parsed[1] if parsed else None
+
+
+class UserStore:
+    """多用户存储：auth_users.json（{admin, users: {username: {hash, created, role}}}）。
+
+    首个注册用户 = 管理员（决策 2026-08-16）；后续注册需管理员权限。
+    多学员档案按 username 作为 user_id（ADR #19 双层存储）。
+    """
+
+    def __init__(self, path: str):
+        self.path = path
+        self._lock = threading.Lock()
+
+    def _load(self) -> dict:
+        if not os.path.isfile(self.path):
+            return {"admin": "", "users": {}}
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("users"), dict):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+        return {"admin": "", "users": {}}
+
+    def load_raw(self) -> dict:
+        """公开读取（server 层派生 signer 用）；返回原始结构。"""
+        return self._load()
+
+    def _save(self, data: dict) -> None:
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+    def has_admin(self) -> bool:
+        return bool(self._load().get("admin"))
+
+    def admin_username(self) -> str:
+        return self._load().get("admin", "")
+
+    def is_admin(self, username: str) -> bool:
+        return self._load().get("admin") == username
+
+    def list_users(self) -> list[dict]:
+        data = self._load()
+        return [
+            {"username": u, "role": "admin" if u == data.get("admin") else "learner",
+             "created": info.get("created", "")}
+            for u, info in sorted(data.get("users", {}).items())
+        ]
+
+    def create_user(self, username: str, password: str) -> tuple[bool, str]:
+        """创建用户。首个用户 = 管理员；后续创建由调用方保证管理员权限。"""
+        username = (username or "").strip()
+        if not _USERNAME_RE.match(username):
+            return False, "用户名需 2-32 位（字母/数字/下划线/中文）"
+        if len(password or "") < 6:
+            return False, "密码至少 6 位"
+        with self._lock:
+            data = self._load()
+            if username in data["users"]:
+                return False, f"用户 {username} 已存在"
+            data["users"][username] = {
+                "hash": hash_password(password),
+                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "role": "admin" if not data["admin"] else "learner",
+            }
+            if not data["admin"]:
+                data["admin"] = username  # 首个注册用户 = 管理员
+            self._save(data)
+            return True, username
+
+    def verify(self, username: str, password: str) -> bool:
+        data = self._load()
+        info = data.get("users", {}).get((username or "").strip())
+        if not info:
             return False
-        return exp > time.time()
+        return verify_password_hash(password or "", info.get("hash", ""))
+
+    def set_password(self, username: str, new_password: str) -> tuple[bool, str]:
+        if len(new_password or "") < 6:
+            return False, "密码至少 6 位"
+        with self._lock:
+            data = self._load()
+            if username not in data["users"]:
+                return False, f"用户 {username} 不存在"
+            data["users"][username]["hash"] = hash_password(new_password)
+            self._save(data)
+            return True, username
 
 
 class RateLimiter:

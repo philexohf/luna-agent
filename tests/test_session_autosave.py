@@ -370,7 +370,7 @@ class TestAgentAutosave:
         assert len(fresh_agent.messages) == 2  # 1 条历史 + 1 条恢复提示
 
     def test_restore_switches_style_and_tracer_profile(self, tmp_path, monkeypatch):
-        """autosave 中 style 与构造时不同：跨 style 恢复 + tracer/profile 跟随新 style。"""
+        """autosave 中 style 与构造时不同：跨 style 恢复；tracer/profile 留在用户层（ADR #19）。"""
         from luna_agent.core.agent import TeachingAgent
 
         monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
@@ -383,15 +383,15 @@ class TestAgentAutosave:
         agent.messages = [{"role": "user", "content": "欧若拉，给我规划一下"}]
         agent._autosave()
 
-        # 第二个 agent：默认 luna 构造，恢复时应跨 style 找到 aurora 会话并同步 tracer/profile
+        # 第二个 agent：默认 luna 构造，恢复时应跨 style 找到 aurora 会话
         fresh_agent = TeachingAgent(**base_kwargs, fresh=False)
         assert fresh_agent.style == "aurora"
         assert fresh_agent.memory.namespace == "aurora"
         assert len(fresh_agent.messages) == 2  # 1 条历史 + 1 条恢复提示
-        # tracer/profile 应指向 aurora 的记忆目录（旧 bug：仍指向 luna）
-        mem_base_aurora = os.path.join(str(tmp_path / "agent_root"), "memory", "aurora", "learner")
-        assert fresh_agent.tracer.base == mem_base_aurora
-        assert fresh_agent.profile.base == mem_base_aurora
+        # tracer/profile 是用户层学情（ADR #19）：跨导师共享，指向 memory/learner/default
+        user_learner_dir = os.path.join(str(tmp_path / "agent_root"), "memory", "learner", "default")
+        assert fresh_agent.tracer.base == user_learner_dir
+        assert fresh_agent.profile.base == user_learner_dir
 
     def test_restore_injects_capability_hint(self, tmp_path, monkeypatch):
         """恢复后注入「能力以当前系统提示为准」指令，破除历史自我锚定。"""

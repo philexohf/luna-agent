@@ -32,6 +32,7 @@ from .llm import LLMClient
 from .logging_setup import setup_logger
 from .memory import MemoryStore
 from .memory_v2 import LearnerProfile, TraceEvent, TraceWriter
+from .learner_store import LearnerStore, migrate_legacy_memory
 from .persona import ManifestError, PersonaManifest, format_persona_block, list_personas, parse_persona
 from .rag import KnowledgeBase
 from .safety import SafetyPolicy
@@ -194,9 +195,13 @@ class TeachingAgent:
             namespace=self.style,
             user_id=self.user_id,
         )
-        mem_base = os.path.join(self.agent_root, "memory", self.style)
-        self.tracer = TraceWriter(mem_base, user_id=self.user_id)
-        self.profile = LearnerProfile(mem_base, user_id=self.user_id)
+        # 双层存储（ADR #19）：用户层学情（画像/错题/学习路径/追踪）跨导师共享；
+        # 导师层个性化记忆由 MemoryStore 按 style×user 隔离。
+        migrate_legacy_memory(self.agent_root)
+        self.learner = LearnerStore(self.agent_root, user_id=self.user_id)
+        user_learner_dir = os.path.join(self.agent_root, "memory", "learner", self.user_id)
+        self.tracer = TraceWriter(user_learner_dir, user_id=self.user_id)
+        self.profile = LearnerProfile(user_learner_dir, user_id=self.user_id)
         self.logger = setup_logger(
             self.agent_root,
             log_dir=log_cfg.get("dir", "logs"),
@@ -250,6 +255,7 @@ class TeachingAgent:
             approve_token_ttl=float(perm.get("approve_token_ttl", 0)),
             english_grades=cfg.get("english").get("grades").to_dict(),
             uploads_dir=os.path.join(self.agent_root, str(cfg.get("upload").get("dir", "data/uploads"))),
+            learner_store=self.learner,
         )
         self.tool_map: dict[str, Tool] = {t.name: t for t in self._all_tools}
         # 运行时开关：工具调用默认开启（CLI/库默认），RAG 默认由构造参数决定（web 传入 False 则关闭）
@@ -385,10 +391,8 @@ class TeachingAgent:
             return
         old_style = self.style
         self.style = style
-        self.memory.set_namespace(style)
-        mem_base = os.path.join(self.agent_root, "memory", style)
-        self.tracer = TraceWriter(mem_base, user_id=self.user_id)
-        self.profile = LearnerProfile(mem_base, user_id=self.user_id)
+        self.memory.set_namespace(style)  # 导师层 L2 记忆切命名空间
+        # tracer/profile 是用户层学情（ADR #19）——切导师不重建，画像/追踪跨导师连续
         self.system_prompt = self._build_system_prompt()
         # 放弃的对话不该复活：清旧导师 autosave，避免重启后 _latest_autosave 串场
         if self.autosave_enabled:
@@ -1244,10 +1248,7 @@ class TeachingAgent:
             # 切换记忆命名空间与 persona（不重置历史——set_style 会重置，这里直接对齐命名空间）
             self.style = saved_style
             self.memory.set_namespace(saved_style)
-            # 同步 tracer / profile 到新 style 的记忆目录（与 set_style 对齐）
-            mem_base = os.path.join(self.agent_root, "memory", saved_style)
-            self.tracer = TraceWriter(mem_base, user_id=self.user_id)
-            self.profile = LearnerProfile(mem_base, user_id=self.user_id)
+            # tracer/profile 是用户层学情（ADR #19），跨导师不重建
         self.system_prompt = self._build_system_prompt()
         self.state_machine = TaskStateMachine(self._phase_to_state())
         # 历史锚定修复：恢复的历史里可能含 agent 旧的能力陈述（如「我删不了文件」），

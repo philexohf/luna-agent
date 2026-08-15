@@ -266,6 +266,8 @@
   /* ── 登录遮罩（v2.9）─────────────────────────── */
   #loginOverlay { position:fixed; inset:0; background:rgba(6,8,14,.88); z-index:200; display:none; align-items:center; justify-content:center; }
   #loginOverlay.show { display:flex; }
+  #loginCard .reg-btn { background:none; border:1px solid var(--border); color:var(--dim); border-radius:8px; padding:8px 0; margin-top:6px; width:100%; cursor:pointer; font-size:12px; }
+  #loginCard .reg-btn:hover { color:var(--text); border-color:var(--accent); }
   #loginCard { background:#151a26; border:1px solid var(--border); border-radius:14px; padding:28px 32px; width:320px; box-shadow:0 8px 40px rgba(0,0,0,.6); text-align:center; }
   #loginCard h2 { font-size:16px; color:var(--text); margin:0 0 4px; }
   #loginCard p { font-size:12px; color:var(--dim); margin:0 0 16px; }
@@ -450,13 +452,25 @@
   </div>
 
   <div class="st-sec">
-    <div class="st-title">访问密码</div>
+    <div class="st-title">账号与学员（v2.14 多学员）</div>
     <div class="st-note" id="authStatus">读取中…</div>
-    <input id="setOldPw" type="password" placeholder="旧密码（未启用认证时可留空）">
-    <input id="setNewPw" type="password" placeholder="新密码（至少 6 位）">
-    <button class="st-btn" id="setPwSave">设置密码</button>
-    <div class="st-err" id="setPwErr"></div>
-    <div class="st-ok" id="setPwOk"></div>
+    <div id="adminSetup" hidden>
+      <div class="st-note">首次使用：创建管理员账号（用户名+密码），创建后自动启用登录。</div>
+      <label>管理员用户名</label>
+      <input id="adminSetupUser" type="text" placeholder="2-32 位（字母/数字/下划线/中文）">
+      <label>管理员密码</label>
+      <input id="adminSetupPw" type="password" placeholder="至少 6 位">
+      <button class="st-btn" id="adminSetupBtn">创建管理员账号</button>
+      <div class="st-err" id="adminSetupErr"></div>
+    </div>
+    <div id="userAdmin" hidden>
+      <label>学员用户名</label>
+      <input id="newUserName" type="text" placeholder="2-32 位（字母/数字/下划线/中文）">
+      <label>学员密码</label>
+      <input id="newUserPw" type="password" placeholder="至少 6 位">
+      <button class="st-btn" id="newUserBtn">创建学员</button>
+      <div class="st-note" id="userList"></div>
+    </div>
   </div>
 
   <div class="st-sec">
@@ -499,9 +513,11 @@
 <div id="loginOverlay">
   <div id="loginCard">
     <h2>🌙 露娜智能体</h2>
-    <p>请输入访问密码</p>
-    <input id="loginPass" type="password" placeholder="访问密码" autocomplete="current-password">
+    <p id="loginHint">请输入用户名与密码</p>
+    <input id="loginUser" type="text" placeholder="用户名" autocomplete="username">
+    <input id="loginPass" type="password" placeholder="密码" autocomplete="current-password">
     <button id="loginBtn">进入</button>
+    <button id="registerBtn" class="reg-btn">首次使用？创建管理员账号</button>
     <div id="loginErr"></div>
   </div>
 </div>
@@ -545,14 +561,13 @@
   };
   function showLogin() { document.getElementById("loginOverlay").classList.add("show"); document.getElementById("loginPass").focus(); }
   function hideLogin() { document.getElementById("loginOverlay").classList.remove("show"); }
-  document.getElementById("loginBtn").onclick = async () => {
-    const pw = document.getElementById("loginPass").value;
+  async function doLogin(username, password) {
     const err = document.getElementById("loginErr");
     try {
       const r = await _origFetch("/api/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: pw }),
+        body: JSON.stringify({ username, password }),
       });
       const d = await r.json();
       if (d.ok) {
@@ -560,11 +575,37 @@
         if (_authToken) localStorage.setItem("luna_token", _authToken);
         else localStorage.removeItem("luna_token");
         document.getElementById("loginPass").value = "";
+        document.getElementById("loginUser").value = "";
         err.textContent = "";
         hideLogin();
         boot();
       } else {
-        err.textContent = d.error || "密码错误";
+        err.textContent = d.error || "用户名或密码错误";
+      }
+    } catch (e) {
+      err.textContent = "无法连接服务";
+    }
+  }
+  document.getElementById("loginBtn").onclick = () => {
+    doLogin(document.getElementById("loginUser").value.trim(), document.getElementById("loginPass").value);
+  };
+  document.getElementById("registerBtn").onclick = async () => {
+    // 首次使用：创建管理员账号（用户名+密码），成功后自动登录
+    const username = document.getElementById("loginUser").value.trim();
+    const password = document.getElementById("loginPass").value;
+    const err = document.getElementById("loginErr");
+    if (!username || !password) { err.textContent = "请先填写用户名和密码"; return; }
+    try {
+      const r = await _origFetch("/api/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const d = await r.json();
+      if (d.ok) {
+        await doLogin(username, password);
+      } else {
+        err.textContent = d.error || "注册失败";
       }
     } catch (e) {
       err.textContent = "无法连接服务";
@@ -573,6 +614,73 @@
   document.getElementById("loginPass").addEventListener("keydown", (e) => {
     if (e.key === "Enter") document.getElementById("loginBtn").click();
   });
+  document.getElementById("loginUser").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") document.getElementById("loginPass").focus();
+  });
+
+  // ── 账号管理（v2.14 多学员）：未启用认证 → 创建管理员；管理员 → 学员管理 ──
+  let _hasAdminFlag = false;
+  function renderAuthPanels(authInfo) {
+    const adminSetup = document.getElementById("adminSetup");
+    const userAdmin = document.getElementById("userAdmin");
+    _hasAdminFlag = !!authInfo.has_admin;
+    adminSetup.hidden = authInfo.has_admin;         // 无管理员 → 显示创建表单
+    userAdmin.hidden = !authInfo.is_admin;           // 仅管理员 → 学员管理
+  }
+  async function loadUserAdmin() {
+    try {
+      const r = await fetch("/api/users");
+      if (r.status === 403) { document.getElementById("userAdmin").hidden = true; return; }
+      const d = await r.json();
+      document.getElementById("userAdmin").hidden = false;
+      const rows = d.users.map(u =>
+        `<div class="ul-row"><span class="ul-name">${escHtml(u.username)}${u.role === "admin" ? "（管理员）" : ""}</span><span class="ul-meta">${escHtml(u.created || "").slice(0, 10)}</span></div>`
+      ).join("");
+      document.getElementById("userList").innerHTML = rows || "暂无学员";
+    } catch (e) { /* 无权限或未启用 */ }
+  }
+  document.getElementById("adminSetupBtn").onclick = async () => {
+    const username = document.getElementById("adminSetupUser").value.trim();
+    const password = document.getElementById("adminSetupPw").value;
+    const err = document.getElementById("adminSetupErr");
+    err.textContent = "";
+    if (!username || !password) { err.textContent = "请填写用户名和密码"; return; }
+    try {
+      const r = await _origFetch("/api/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const d = await r.json();
+      if (!d.ok) { err.textContent = d.error || "创建失败"; return; }
+      // 创建成功后自动登录（管理员）
+      document.getElementById("loginUser").value = username;
+      document.getElementById("loginPass").value = password;
+      await doLogin(username, password);
+      loadSettings();
+    } catch (e) {
+      err.textContent = "无法连接服务";
+    }
+  };
+  document.getElementById("newUserBtn").onclick = async () => {
+    const username = document.getElementById("newUserName").value.trim();
+    const password = document.getElementById("newUserPw").value;
+    if (!username || !password) { addSystemBubble("⚠️ 请填写学员用户名和密码"); return; }
+    const r = await fetch("/api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      document.getElementById("newUserName").value = "";
+      document.getElementById("newUserPw").value = "";
+      addSystemBubble(`✅ 学员 ${d.username} 已创建`);
+      loadUserAdmin();
+    } else {
+      addSystemBubble("⚠️ 创建失败: " + (d.error || "未知错误"));
+    }
+  };
 
   // ── 设置面板（v2.10）：模型 / API / 密码 / 外观 ─────────────────────────
   const settingsPanel = document.getElementById("settingsPanel");
@@ -639,10 +747,15 @@
       document.getElementById("setBaseUrl").placeholder = "预设: " + d.llm.base_url;
       document.getElementById("setContextTokens").value = "";
       document.getElementById("setContextTokens").placeholder = "预设: " + d.llm.context_tokens;
-      document.getElementById("authStatus").textContent = d.auth.enabled
-        ? "认证已启用"
-        : "认证未启用——设置密码后自动启用";
+      const au = d.auth || {};
+      const parts = [];
+      if (au.enabled) parts.push("认证已启用");
+      else parts.push("认证未启用——注册管理员后自动启用");
+      if (au.username) parts.push("当前用户: " + au.username + (au.is_admin ? "（管理员）" : ""));
+      document.getElementById("authStatus").textContent = parts.join(" · ");
       document.getElementById("setApiKeyOk").textContent = d.has_api_key ? "已配置 API Key" : "";
+      renderAuthPanels(au);
+      if (au.is_admin) loadUserAdmin();
     }).catch(() => {});
   }
 
@@ -691,28 +804,6 @@
         document.getElementById("setApiKey").value = "";
         ok.textContent = "API Key 已保存（绑定 provider: " + (d.provider || "当前") + "）";
         boot();  // 刷新 provider 目录的密钥标记
-      }).catch(() => { err.textContent = "无法连接服务"; });
-  };
-
-  document.getElementById("setPwSave").onclick = () => {
-    const err = document.getElementById("setPwErr");
-    const ok = document.getElementById("setPwOk");
-    err.textContent = "";
-    ok.textContent = "";
-    const body = {
-      old_password: document.getElementById("setOldPw").value,
-      new_password: document.getElementById("setNewPw").value,
-    };
-    fetch("/api/password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-      .then(r => r.json()).then(d => {
-        if (!d.ok) { err.textContent = d.error || "设置失败"; return; }
-        document.getElementById("setOldPw").value = "";
-        document.getElementById("setNewPw").value = "";
-        ok.textContent = "密码已设置，认证已启用——请用新密码重新登录";
-        _authToken = "";
-        localStorage.removeItem("luna_token");
-        loadSettings();
-        boot();
       }).catch(() => { err.textContent = "无法连接服务"; });
   };
 

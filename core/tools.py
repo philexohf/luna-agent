@@ -158,6 +158,7 @@ def make_tools(
     approve_token_ttl: float = 0,
     english_grades: dict | None = None,
     uploads_dir: str | None = None,
+    learner_store=None,
 ) -> list[Tool]:
     root = os.path.abspath(project_root)
     policy = policy or SafetyPolicy()
@@ -386,11 +387,18 @@ def make_tools(
         return "\n\n".join(parts)
 
     def memory_save(args: dict[str, Any]) -> str:
-        """沉淀一条经验到记忆库：topic 为话题关键词，content 为要记录的内容。"""
-        if not memory_store:
-            return "记忆功能未启用"
+        """沉淀一条经验到记忆库：topic 为话题关键词，content 为要记录的内容。
+
+        quiz-wrong-* 话题走用户层错题本（ADR #19 跨导师共享）——模型侧 API 不变，
+        只是落盘位置从导师层 L2 改到用户层 wrong/。
+        """
         topic = args["topic"]
         content = args["content"]
+        if topic.startswith("quiz-wrong-") and learner_store:
+            path = learner_store.append_wrong(topic[len("quiz-wrong-"):], content)
+            return f"已沉淀错题: {os.path.relpath(path, root)}"
+        if not memory_store:
+            return "记忆功能未启用"
         if args.get("overwrite"):
             path = memory_store.save(topic, content, append=False)
         else:
@@ -429,8 +437,8 @@ def make_tools(
             "status": "active",
             "started_at": _time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
-        if memory_store:
-            session_path = os.path.join(memory_store.base, "quiz-session.json")
+        if learner_store:
+            session_path = learner_store.quiz_session_path
             try:
                 with open(session_path, "w", encoding="utf-8") as f:
                     _json.dump(session, f, ensure_ascii=False, indent=2)
@@ -457,8 +465,8 @@ def make_tools(
 
         answer = args["answer"]
         session_info = ""
-        if memory_store:
-            session_path = os.path.join(memory_store.base, "quiz-session.json")
+        if learner_store:
+            session_path = learner_store.quiz_session_path
             if os.path.isfile(session_path):
                 try:
                     with open(session_path, encoding="utf-8") as f:
@@ -487,23 +495,16 @@ def make_tools(
         )
 
     def quiz_review(args: dict[str, Any]) -> str:
-        """艾宾浩斯间隔重复：从记忆库找出到期的错题，推送给学生复测。"""
+        """艾宾浩斯间隔重复：从用户层错题本找出到期的错题，推送给学生复测（ADR #19 跨导师共享）。"""
         import json as _json
         import os as _os
         import time as _time
         import re as _re
 
-        if not memory_store:
-            return "记忆库未启用，无法进行错题复习。"
+        if learner_store is None:
+            return "学员档案未启用，无法进行错题复习。"
 
-        state_path = _os.path.join(memory_store.base, "quiz-review-state.json")
-        state: dict[str, dict] = {}
-        if _os.path.isfile(state_path):
-            try:
-                with open(state_path, encoding="utf-8") as f:
-                    state = _json.load(f)
-            except (_json.JSONDecodeError, OSError):
-                state = {}
+        state: dict[str, dict] = learner_store.load_json("quiz-review-state.json") or {}
 
         now = _time.time()
         action = args.get("action", "check")
@@ -521,16 +522,12 @@ def make_tools(
             else:
                 # 批量完成所有到期专题
                 reviewed_count = 0
-                wrong_topics = [t for t in memory_store.topics() if t.startswith("quiz-wrong-")]
+                wrong_topics = learner_store.wrong_topics()
                 for t in wrong_topics:
-                    path = memory_store._topic_path(t)
-                    content = memory_store._read(path) if _os.path.isfile(path) else ""
+                    content = learner_store.read_wrong(t)
                     if not content.strip():
                         continue
-                    try:
-                        last_ts = _os.path.getmtime(path)
-                    except OSError:
-                        last_ts = 0
+                    last_ts = learner_store.wrong_mtime(t)
                     info = state.get(t, {"review_count": 0, "last_review": ""})
                     review_count = int(info.get("review_count", 0))
                     INTERVALS = [86400, 259200, 604800, 2592000]
@@ -540,8 +537,7 @@ def make_tools(
                         info["last_review"] = _time.strftime("%Y-%m-%dT%H:%M:%S")
                         state[t] = info
                         reviewed_count += 1
-            with open(state_path, "w", encoding="utf-8") as f:
-                _json.dump(state, f, ensure_ascii=False, indent=2)
+            learner_store.save_json("quiz-review-state.json", state)
             return (
                 f"✅ 错题复习状态已更新（{reviewed_count} 个专题）。"
                 f"下次复习间隔: 第{info.get('review_count',1)}轮"
@@ -550,15 +546,14 @@ def make_tools(
 
         # ── check: 查找到期错题 ──
         INTERVALS = [86400, 259200, 604800, 2592000]
-        wrong_topics = [t for t in memory_store.topics() if t.startswith("quiz-wrong-")]
+        wrong_topics = learner_store.wrong_topics()
         if not wrong_topics:
-            return "📭 暂无已沉淀的错题。先做几次测验，答错的题目会自动沉淀到记忆库。"
+            return "📭 暂无已沉淀的错题。先做几次测验，答错的题目会自动沉淀到错题本。"
 
         due: list[dict] = []
         all_count = 0
         for topic_name in wrong_topics:
-            path = memory_store._topic_path(topic_name)
-            content = memory_store._read(path) if _os.path.isfile(path) else ""
+            content = learner_store.read_wrong(topic_name)
             if not content.strip():
                 continue
             blocks = _re.split(r"\n## \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n", content)
@@ -569,10 +564,8 @@ def make_tools(
             review_count = int(info.get("review_count", 0))
             last_review = info.get("last_review", "")
             if not last_review:
-                try:
-                    last_review = _time.strftime("%Y-%m-%dT%H:%M:%S", _time.localtime(_os.path.getmtime(path)))
-                except OSError:
-                    last_review = _time.strftime("%Y-%m-%dT%H:%M:%S")
+                last_ts = learner_store.wrong_mtime(topic_name)
+                last_review = _time.strftime("%Y-%m-%dT%H:%M:%S", _time.localtime(last_ts)) if last_ts else _time.strftime("%Y-%m-%dT%H:%M:%S")
                 info["last_review"] = last_review
                 state.setdefault(topic_name, info)
 
@@ -596,6 +589,7 @@ def make_tools(
                     "hours_ago": round(due_seconds / 3600, 1),
                 })
             all_count += block_count
+        learner_store.save_json("quiz-review-state.json", state)
 
         if not due:
             return (
@@ -645,28 +639,21 @@ def make_tools(
                 tree.setdefault(chapter, []).append(section)
         if not tree:
             return "无法从知识库提取章节结构。请先在 RAG/ 目录放入教学文档。"
-        # 读取持久化状态
+        # 读取持久化状态（用户层学情，ADR #19：跨导师共享学习进度）
         statuses: dict[str, str] = {}
-        if memory_store:
-            state_path = os.path.join(memory_store.base, "learning-path.json")
-            if os.path.isfile(state_path):
-                try:
-                    with open(state_path, encoding="utf-8") as f:
-                        data = _json.load(f)
-                    statuses = data.get("nodes", {})
-                except (OSError, json.JSONDecodeError):
-                    pass
+        if learner_store:
+            data = learner_store.load_json("learning-path.json")
+            if data:
+                statuses = data.get("nodes", {})
         if action == "update":
             if not topic:
                 return "update 操作需要 topic 参数指定知识点名称。"
             statuses[topic] = args.get("status", "mastered")
-            if memory_store:
-                state_path = os.path.join(memory_store.base, "learning-path.json")
-                try:
-                    with open(state_path, "w", encoding="utf-8") as f:
-                        _json.dump({"nodes": statuses, "updated_at": _time.strftime("%Y-%m-%dT%H:%M:%S")}, f, ensure_ascii=False, indent=2)
-                except OSError:
-                    pass
+            if learner_store:
+                learner_store.save_json(
+                    "learning-path.json",
+                    {"nodes": statuses, "updated_at": _time.strftime("%Y-%m-%dT%H:%M:%S")},
+                )
             return f"✅ 已更新学习路径: {topic} → {statuses[topic]}"
         if action == "view" or action == "plan":
             icon_map = {"mastered": "✅", "learning": "🟡", "not_started": "⏳"}

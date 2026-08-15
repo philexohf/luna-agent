@@ -90,3 +90,66 @@ def test_usage_today_delegates(monkeypatch):
     resp = server_mod.usage_summary(days=7, today=True)
     assert resp["total_tokens"] == 42
     fake.usage_today.assert_called_once()
+
+
+# ── agent 池并发（2026-08-16，ADR #19）────────────────────────────────
+
+def _pool_test_setup(monkeypatch):
+    """清空池并 mock _build_agent，返回 (结果收集列表, 调用计数)。"""
+    from threading import Lock
+
+    server_mod._agents.clear()
+    built: list = []
+    lock = Lock()
+
+    def fake_build(project_root, phase, style, api_key, **kw):
+        with lock:
+            built.append(kw.get("user_id"))
+        return Mock()
+
+    monkeypatch.setattr(server_mod, "_build_agent", fake_build)
+    return built
+
+
+def test_get_agent_concurrent_single_instance(monkeypatch):
+    """P1 修复：同用户并发懒建只产生一个实例（无锁版会分裂出多个、后写覆盖）。"""
+    import threading
+
+    built = _pool_test_setup(monkeypatch)
+    # ContextVar 不支持 setattr 且不跨线程传播——整体替换为固定 uid 的假对象
+    monkeypatch.setattr(server_mod, "_request_user", Mock(get=lambda: "alice"))
+    barrier = threading.Barrier(8)
+    results: list = []
+
+    def worker():
+        barrier.wait()  # 8 线程同拍起跑，最大化竞态窗口
+        results.append(server_mod.get_agent())
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(server_mod._agents) == 1  # 池内仅 1 个实例
+    assert all(r is results[0] for r in results)  # 所有请求拿到同一对象
+    assert len(built) == 1  # _build_agent 只调一次
+    assert "alice" in server_mod._agents
+    server_mod._agents.clear()  # 模块级池：清理，防污染后续测试
+
+
+def test_get_agent_pool_full_returns_503(monkeypatch):
+    """池满（20）时返回 HTTP 503，而非 500 裸错误。"""
+    from fastapi import HTTPException
+
+    built = _pool_test_setup(monkeypatch)
+    monkeypatch.setattr(server_mod, "_AGENT_POOL_MAX", 20)
+    for i in range(20):
+        monkeypatch.setattr(server_mod, "_request_user", Mock(get=lambda i=i: f"user{i}"))
+        server_mod.get_agent()
+    monkeypatch.setattr(server_mod, "_request_user", Mock(get=lambda: "user21"))
+    with pytest.raises(HTTPException) as exc:
+        server_mod.get_agent()
+    assert exc.value.status_code == 503
+    assert len(built) == 20
+    server_mod._agents.clear()

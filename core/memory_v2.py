@@ -32,10 +32,14 @@ class TraceEvent:
 
 
 class TraceWriter:
-    """L1 事件追踪器：追加式 jsonl，按 surface + 日期分文件。数据落在 base_dir/learner/ 下。"""
+    """L1 事件追踪器：追加式 jsonl，按 surface + 日期分文件。
+
+    2026-08-16 双层存储（ADR #19）：base_dir 即最终存储目录
+    （调用方传入 memory/learner/{user_id}——用户层共享学情），不再自行追加 "learner"。
+    """
 
     def __init__(self, base_dir: str, user_id: str = "default"):
-        self.base = os.path.join(base_dir, "learner")
+        self.base = os.path.abspath(base_dir)
         self.user_id = user_id
         os.makedirs(self.base, exist_ok=True)
 
@@ -122,10 +126,14 @@ class TraceWriter:
 
 
 class LearnerProfile:
-    """L3 学习者画像管理：读写 learner-profile.md，注入 system prompt。数据落在 base_dir/learner/ 下。"""
+    """L3 学习者画像管理：读写 learner-profile.md，注入 system prompt。
+
+    2026-08-16 双层存储（ADR #19）：base_dir 即最终存储目录
+    （调用方传入 memory/learner/{user_id}——画像跨导师共享）。
+    """
 
     def __init__(self, base_dir: str, user_id: str = "default"):
-        self.base = os.path.join(base_dir, "learner")
+        self.base = os.path.abspath(base_dir)
         self.user_id = user_id
         self.path = os.path.join(self.base, "learner-profile.md")
         os.makedirs(self.base, exist_ok=True)

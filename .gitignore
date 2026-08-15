@@ -1,6 +1,7 @@
 # Secrets
 api_key.json
 auth_secret.json
+auth_users.json
 
 # Runtime memory — learner data only (mentor persona profiles/stories are committed)
 memory/*/learner/

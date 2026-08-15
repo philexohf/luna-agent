@@ -34,9 +34,9 @@ class MemoryStore(MemoryBackend):
         self._set_base()
 
     def _set_base(self) -> None:
-        """按当前 namespace 计算存储目录。
+        """按当前 namespace + user_id 计算存储目录（双层存储，ADR #19）。
 
-        学习者相关记忆落在 memory/<namespace>/learner/ 下（gitignore），
+        导师层：memory/<namespace>/learner/<user_id>/（导师×学员个性化 L2 记忆，gitignore）；
         导师人格档案（*-profile.md / *-story.md）在 memory/<namespace>/ 级，随仓库提交。
         空 namespace 直接拒绝——避免调用方漏设 namespace 时记忆静默串到公共区
         memory/learner/（该目录还不匹配 .gitignore 的 memory/*/learner/ 模式）。
@@ -44,7 +44,8 @@ class MemoryStore(MemoryBackend):
         if not self.namespace:
             raise ValueError("MemoryStore 缺少 namespace（导师 id）——记忆库必须按导师隔离，不允许落到公共目录")
         parent = os.path.join(self.root, self.memory_dir, self.namespace)
-        self.base = os.path.join(parent, "learner")
+        user_dir = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", str(self.user_id)).strip("-").lower() or "default"
+        self.base = os.path.join(parent, "learner", user_dir)
         os.makedirs(self.base, exist_ok=True)
         self._content_cache = {}  # 目录切换后清空缓存
 

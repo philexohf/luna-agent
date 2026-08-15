@@ -9,6 +9,7 @@
 
 import argparse
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -30,6 +31,7 @@ from luna_agent.core.auth import (
     AuthModeError,
     RateLimiter,
     TokenSigner,
+    UserStore,
     check_password,
     hash_password,
     resolve_auth_mode,
@@ -47,9 +49,16 @@ from luna_agent.core.uploads import (
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="GleamLM 露娜智能体")
-_agent: TeachingAgent | None = None
 _config_path: str | None = None
 _base_overrides: dict = {}
+# 多学员（2026-08-16，ADR #19）：agent 池按 user_id 分实例；请求用户经 contextvar 传递
+# _agents_lock 防并发懒建竞态（同用户两请求同时 get_agent → 双实例分裂，2026-08-16 修复）
+_agents: dict[str, TeachingAgent] = {}
+_agents_lock = threading.Lock()
+_AGENT_POOL_MAX = 20
+_request_user: contextvars.ContextVar[str] = contextvars.ContextVar("luna_user_id", default="default")
+_user_store: UserStore | None = None
+_project_root: str | None = None
 
 # ── 认证（v2.9）：密码登录 + HMAC token；三态 auto/true/false ──────────
 _auth_mode = "disabled"  # enabled / disabled
@@ -113,7 +122,22 @@ class SaveSessionRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
+    username: str = ""
     password: str
+
+
+class RegisterRequest(BaseModel):
+    username: str
+    password: str
+
+
+class UserCreateRequest(BaseModel):
+    username: str
+    password: str
+
+
+class UserPasswordRequest(BaseModel):
+    new_password: str
 
 
 class PasswordRequest(BaseModel):
@@ -129,9 +153,31 @@ class ModelRequest(BaseModel):
 
 
 def get_agent() -> TeachingAgent:
-    if _agent is None:
-        raise RuntimeError("agent 未初始化")
-    return _agent
+    """按当前请求用户（登录 token → user_id）从 agent 池取实例；缺省 default。
+
+    agent 池（2026-08-16，ADR #19 多学员）：每 user_id 一个完整 TeachingAgent
+    （档案/会话/记忆互不干扰）；未登录或认证关闭时 user_id="default"。
+    懒建走锁 + 双重检查——同用户并发首请求只建一个实例（否则消息落在两个实例上，
+    档案/会话分裂）。
+    """
+    uid = _request_user.get()
+    agent = _agents.get(uid)
+    if agent is None:
+        with _agents_lock:
+            agent = _agents.get(uid)  # 双重检查：锁内可能有别的请求已建好
+            if agent is None:
+                if len(_agents) >= _AGENT_POOL_MAX:
+                    raise HTTPException(status_code=503, detail=f"学员数已达上限（{_AGENT_POOL_MAX}）")
+                agent = _build_agent(
+                    project_root=_project_root,
+                    phase="plan",
+                    style=None,
+                    api_key=None,
+                    fresh=False,
+                    user_id=uid,
+                )
+                _agents[uid] = agent
+    return agent
 
 
 # ── 文件上传（v2.13）：附件注入对话，read_upload 读全文 ──────────────────
@@ -165,7 +211,7 @@ def _compose_attachment_message(attachments: list[str], message: str) -> tuple[b
 
 # ── 安全中间件（v2.9）：速率限制 → token 认证 → CSP 头 ─────────────────
 
-_AUTH_WHITELIST = {"/", "/api/login"}
+_AUTH_WHITELIST = {"/", "/api/login", "/api/register"}
 
 
 @app.middleware("http")
@@ -178,12 +224,16 @@ async def security_middleware(request: Request, call_next):
         if not _rate_limiter.allow(key):
             return JSONResponse({"ok": False, "error": "请求过于频繁，请稍后再试"}, status_code=429)
 
-    # 2. 认证（白名单与静态资源外全部要求 Bearer token）
+    # 2. 认证（白名单与静态资源外全部要求 Bearer token）；token 中 uid 注入请求上下文
     if _auth_mode == "enabled" and path not in _AUTH_WHITELIST and not path.startswith("/static"):
         header = request.headers.get("authorization", "")
         token = header[7:] if header.startswith("Bearer ") else ""
-        if not (_auth_signer and _auth_signer.verify(token)):
+        uid = _auth_signer.verify_user(token) if _auth_signer else None
+        if uid is None:
             return JSONResponse({"ok": False, "error": "未认证或登录已过期"}, status_code=401)
+        _request_user.set(uid)
+    else:
+        _request_user.set("default")
 
     response = await call_next(request)
 
@@ -195,12 +245,83 @@ async def security_middleware(request: Request, call_next):
 
 @app.post("/api/login")
 def login(req: LoginRequest) -> dict:
-    """密码登录 → 签发 HMAC token（TTL 见 auth.token_ttl）。认证关闭时直接放行。"""
+    """用户名+密码登录 → 签发 HMAC token（带 uid）。认证关闭时直接放行。
+
+    兼容旧单密码流程：username 为空且旧密码匹配 → uid="default"。
+    """
     if _auth_mode != "enabled":
         return {"ok": True, "token": None, "auth": "disabled"}
-    if _verify_password(req.password):
-        return {"ok": True, "token": _auth_signer.issue(_auth_token_ttl), "auth": "enabled"}
-    return JSONResponse({"ok": False, "error": "密码错误"}, status_code=401)
+    uid = None
+    if _user_store and req.username.strip() and _user_store.verify(req.username.strip(), req.password):
+        uid = req.username.strip()
+    elif not req.username.strip() and _verify_password(req.password):
+        uid = "default"  # 旧单密码流程兼容
+    if uid is None:
+        return JSONResponse({"ok": False, "error": "用户名或密码错误"}, status_code=401)
+    return {"ok": True, "token": _auth_signer.issue(_auth_token_ttl, user_id=uid), "auth": "enabled", "username": uid}
+
+
+@app.post("/api/register")
+def register(req: RegisterRequest) -> dict:
+    """注册：首个用户 = 管理员（启用认证）；后续注册需管理员 token。"""
+    global _auth_mode, _auth_signer
+    if _user_store is None:
+        return JSONResponse({"ok": False, "error": "用户存储未初始化"}, status_code=500)
+    if _user_store.has_admin():
+        # 已有管理员：仅管理员可创建新学员
+        uid = _request_user.get()
+        if not _user_store.is_admin(uid):
+            return JSONResponse({"ok": False, "error": "仅管理员可创建学员"}, status_code=403)
+    ok, result = _user_store.create_user(req.username, req.password)
+    if not ok:
+        return JSONResponse({"ok": False, "error": result}, status_code=400)
+    if _auth_mode != "enabled" or _auth_signer is None:
+        # 首个用户注册即启用认证；signer 以管理员密码 hash 派生
+        admin = _user_store.admin_username()
+        data = _user_store.load_raw()
+        _auth_signer = TokenSigner(data["users"][admin]["hash"])
+        _auth_mode = "enabled"
+    return {"ok": True, "username": result, "is_admin": _user_store.is_admin(result)}
+
+
+@app.get("/api/users")
+def list_users() -> dict:
+    """学员列表（管理员）。"""
+    if _user_store is None:
+        return {"users": [], "admin": "", "is_admin": False}
+    uid = _request_user.get()
+    if not _user_store.is_admin(uid):
+        return JSONResponse({"ok": False, "error": "仅管理员可查看学员列表"}, status_code=403)
+    return {"users": _user_store.list_users(), "admin": _user_store.admin_username(), "is_admin": True}
+
+
+@app.post("/api/users")
+def create_user(req: UserCreateRequest) -> dict:
+    """管理员创建学员。"""
+    if _user_store is None or not _user_store.is_admin(_request_user.get()):
+        return JSONResponse({"ok": False, "error": "仅管理员可创建学员"}, status_code=403)
+    ok, result = _user_store.create_user(req.username, req.password)
+    if not ok:
+        return JSONResponse({"ok": False, "error": result}, status_code=400)
+    return {"ok": True, "username": result}
+
+
+@app.post("/api/users/{username}/password")
+def reset_user_password(username: str, req: UserPasswordRequest) -> dict:
+    """重置密码（管理员，或用户本人）。"""
+    if _user_store is None:
+        return JSONResponse({"ok": False, "error": "用户存储未初始化"}, status_code=500)
+    uid = _request_user.get()
+    if not (_user_store.is_admin(uid) or uid == username):
+        return JSONResponse({"ok": False, "error": "无权操作"}, status_code=403)
+    ok, result = _user_store.set_password(username, req.new_password)
+    if not ok:
+        return JSONResponse({"ok": False, "error": result}, status_code=400)
+    if username == _user_store.admin_username():
+        global _auth_signer
+        data = _user_store.load_raw()
+        _auth_signer = TokenSigner(data["users"][username]["hash"])
+    return {"ok": True, "username": result}
 
 
 @app.get("/api/settings")
@@ -236,6 +357,9 @@ def settings() -> dict:
         "auth": {
             "enabled": _auth_mode == "enabled",
             "has_password": bool(_auth_password or _stored_password_hash),
+            "has_admin": bool(_user_store and _user_store.has_admin()),
+            "username": _request_user.get(),
+            "is_admin": bool(_user_store and _user_store.is_admin(_request_user.get())),
         },
     }
 
@@ -248,7 +372,6 @@ def set_model(req: ModelRequest) -> dict:
     整体替换而非合并——否则旧 provider 的 model 覆盖会泄漏到新 provider
     （如 deepseek + 上次残留的 glm-4-flash，设置看似没生效）。
     """
-    global _agent
     old = get_agent()
     overrides: dict = {}
     if req.provider:
@@ -272,10 +395,12 @@ def set_model(req: ModelRequest) -> dict:
             phase=old.phase,
             style=old.style,
             api_key=None,  # _build_agent 按 provider 从 api_key.json 重新解析（Key 绑定 provider）
+            user_id=_request_user.get(),
         )
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"模型切换失败: {e}"}
-    _agent = new_agent
+    with _agents_lock:
+        _agents[_request_user.get()] = new_agent
     route = new_agent.llm.config.resolve_route()
     return {
         "ok": True,
@@ -342,7 +467,7 @@ def save_api_key(api_key: str, provider: str) -> None:
 
 
 def init_agent(args: argparse.Namespace) -> None:
-    global _agent, _config_path, _base_overrides, _approve_timeout
+    global _config_path, _base_overrides, _approve_timeout, _user_store, _project_root
     global _auth_mode, _auth_password, _stored_password_hash, _auth_signer, _auth_token_ttl, _rate_limiter, _csp
     from luna_agent.core.config import load_config
 
@@ -359,31 +484,34 @@ def init_agent(args: argparse.Namespace) -> None:
     if args.api_key_env:
         _base_overrides.setdefault("llm", {})["api_key_env"] = args.api_key_env
 
+    # 多学员用户存储（2026-08-16，ADR #19）：auth_users.json——首个注册用户 = 管理员
+    _user_store = UserStore(str(Path(__file__).resolve().parent / "auth_users.json"))
+
     # 认证初始化（v2.9）：密码来源 env 优先，其次 auth_secret.json 的 PBKDF2 hash
     auth_cfg = cfg.get("auth").to_dict()
     sec_cfg = cfg.get("security").to_dict()
     _auth_password = os.environ.get("LUNA_AGENT_PASSWORD", "")
     _stored_password_hash = "" if _auth_password else _load_stored_password_hash()
     has_cred = bool(_auth_password or _stored_password_hash)
+    users_admin = _user_store.has_admin()
     try:
-        _auth_mode = resolve_auth_mode(auth_cfg.get("enabled", "auto"), "x" if has_cred else "")
+        _auth_mode = resolve_auth_mode(auth_cfg.get("enabled", "auto"), "x" if (has_cred or users_admin) else "")
     except AuthModeError as e:
         raise RuntimeError(f"认证配置错误: {e}") from e
     if _auth_mode == "enabled":
-        _auth_signer = TokenSigner(_auth_password or _stored_password_hash)
+        if users_admin:
+            data = _user_store._load()
+            _auth_signer = TokenSigner(data["users"][_user_store.admin_username()]["hash"])
+        else:
+            _auth_signer = TokenSigner(_auth_password or _stored_password_hash)
         _auth_token_ttl = int(auth_cfg.get("token_ttl", 86400))
     else:
-        logger.warning("认证未启用（未设置 LUNA_AGENT_PASSWORD / auth_secret.json，auth.enabled=auto）——本地模式，勿暴露公网")
+        logger.warning("认证未启用（未设置 LUNA_AGENT_PASSWORD / auth_secret.json / auth_users.json，auth.enabled=auto）——本地模式，勿暴露公网")
     _rate_limiter = RateLimiter(int(sec_cfg.get("rate_limit_per_minute", 60)))
     _csp = str(sec_cfg.get("csp", ""))
 
-    _agent = _build_agent(
-        project_root=args.project_root,
-        phase=args.phase or "plan",
-        style=None,
-        api_key=None,
-        fresh=args.fresh,
-    )
+    _project_root = args.project_root
+    # agent 池懒建：get_agent() 按请求用户创建（default 兜底）
 
 
 def _load_stored_password_hash() -> str:
@@ -411,8 +539,9 @@ def _build_agent(
     style: str | None,
     api_key: str | None,
     fresh: bool = False,
+    user_id: str = "default",
 ) -> TeachingAgent:
-    """构建/重建 TeachingAgent。project_root/style/api_key 可覆盖旧值。
+    """构建/重建 TeachingAgent。project_root/style/api_key/user_id 可覆盖旧值。
 
     Web 入口默认开启工具调用（read/grep/memory_search 等检索能力），
     仅默认关闭 RAG（避免页面加载即触发 embedding 模型加载），均由用户在界面手动开关。
@@ -446,6 +575,7 @@ def _build_agent(
         fresh=fresh,
         confirm_callback=_web_confirm,
         ask_callback=_web_ask,
+        user_id=user_id,
     )
 
 
@@ -675,10 +805,11 @@ def set_project(req: ProjectRequest) -> dict:
             phase=old.phase,
             style=old.style,
             api_key=None,  # _build_agent 按 provider 从 api_key.json 重新解析（Key 绑定 provider）
+            user_id=_request_user.get(),
         )
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"项目加载失败: {e}"}
-    _agent = new_agent
+    _agents[_request_user.get()] = new_agent
     return {
         "ok": True,
         "project_root": new_agent.project_root,
@@ -985,7 +1116,8 @@ def main() -> None:
     args = parse_args()
     init_agent(args)
     print(f"GleamLM 露娜智能体 Web 服务: http://{args.host}:{args.port}")
-    print(f"  模型: {_agent.llm.config.effective_model()}（{args.provider}）")
+    agent = get_agent()
+    print(f"  模型: {agent.llm.config.effective_model()}（{args.provider}）")
     uvicorn.run(app, host=args.host, port=args.port)
 
 
