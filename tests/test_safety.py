@@ -152,6 +152,13 @@ class TestWhitelist:
         ):
             assert policy.classify_command(cmd) == "allow", cmd
 
+    def test_readonly_prefixes_argv_precise(self, policy):
+        """argv 精确前缀（2026-08-15）：字符串前缀误匹配类关闭。"""
+        assert policy.classify_command("wherex") == "ask"      # 不再被 "where" 字符串前缀放行
+        assert policy.classify_command("git logg") == "ask"    # 不再被 "git log" 前缀放行（走 git 族 → ask）
+        assert policy.classify_command("python --versionx") == "ask"
+        assert policy.classify_command("where python") == "allow"  # 合法命令不受影响
+
     def test_allowed_exact_allow(self, policy):
         for cmd in (
             "findstr /s /i \"def make_tools\" core\\tools.py",

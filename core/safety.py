@@ -200,10 +200,12 @@ class SafetyPolicy:
         # 2. git 命令族
         if lowered[0] == "git":
             return _git_classify(lowered)
-        # 3. 只读前缀白名单
-        joined = " ".join(lowered)
-        if any(joined.startswith(p) for p in self.readonly_prefixes):
-            return "allow"
+        # 3. 只读前缀白名单（argv 级精确前缀：token 序列匹配，非字符串前缀——
+        # 字符串前缀会误放行 "wherex" 命中 "where" 之类，2026-08-15 升级）
+        for p in self.readonly_prefixes:
+            pattern = _frag_to_pattern(p)
+            if len(lowered) >= len(pattern) and tuple(lowered[:len(pattern)]) == pattern:
+                return "allow"
         # 4. 精确白名单
         first = lowered[0]
         joined2 = " ".join(lowered[:2]) if len(lowered) >= 2 else ""
