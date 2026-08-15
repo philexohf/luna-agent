@@ -2,6 +2,8 @@
 api_key.json
 auth_secret.json
 auth_users.json
+# 自定义导师导入（v2.14：运行时数据，不随仓库）
+imported_personas/
 
 # Runtime memory — learner data only (mentor persona profiles/stories are committed)
 memory/*/learner/

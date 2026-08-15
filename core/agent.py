@@ -309,7 +309,10 @@ class TeachingAgent:
         return base
 
     def _persona_manifest(self, style: str) -> PersonaManifest | None:
-        """解析 prompts/personas/{style}.md → PersonaManifest；文件缺失或非法返回 None（回退旧路径）。"""
+        """当前人格 manifest。优先注册表（含 imported_personas 热刷新条目，v2.14），
+        回退直接读 prompts/personas/{style}.md（旧路径兼容）；缺失/非法返回 None。"""
+        if style in (self._persona_registry or {}):
+            return self._persona_registry[style]
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         path = os.path.join(here, "prompts", "personas", f"{style}.md")
         text = self._read_prompt_file(path)
@@ -487,7 +490,8 @@ class TeachingAgent:
     def _load_skills(self, style: str) -> str:
         """按当前导师的绑定技能清单，把对应技能指令注入 system prompt。
 
-        技能清单来自 YAML 的 mentors.<namespace>.skills；skills_dir 未配置时
+        技能清单来源（v2.14）：manifest.skills（自定义导入导师声明）优先，
+        回退 YAML 的 mentors.<namespace>.skills；skills_dir 未配置时
         落在智能体包根 prompts/skills（自包含）。
         """
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -496,8 +500,12 @@ class TeachingAgent:
         if cfg_dir:
             base = cfg_dir if os.path.isabs(cfg_dir) else os.path.join(here, cfg_dir)
         namespace = style
-        mentors = self.config.get("mentors").to_dict()
-        names = (mentors.get(namespace) or {}).get("skills") or []
+        manifest = self._persona_manifest(style)
+        if manifest is not None and manifest.skills:
+            names = list(manifest.skills)
+        else:
+            mentors = self.config.get("mentors").to_dict()
+            names = (mentors.get(namespace) or {}).get("skills") or []
         parts: list[str] = []
         for skill in names:
             path = os.path.join(base, f"{skill}.md")

@@ -716,7 +716,7 @@ def audit_logs(days: int = 7, limit: int = 200, event_type: str = "") -> dict:
 
 @app.get("/api/personas")
 def list_personas_api() -> dict:
-    """返回导师注册表（v2.3：前端动态渲染，移除硬编码）。"""
+    """返回导师注册表（v2.3：前端动态渲染，移除硬编码；v2.14 带 subject 学科首席标注）。"""
     agent = get_agent()
     personas = []
     for pid, m in (agent._persona_registry or {}).items():
@@ -725,11 +725,111 @@ def list_personas_api() -> dict:
             "name": m.name,
             "role": m.role,
             "tagline": m.tagline,
+            "subject": m.subject,
         })
     if not personas:
         # 回退：无注册表时至少返回当前导师
-        personas.append({"id": agent.style, "name": agent.style.capitalize(), "role": "", "tagline": ""})
+        personas.append({"id": agent.style, "name": agent.style.capitalize(), "role": "", "tagline": "", "subject": ""})
     return {"personas": personas, "current": agent.style}
+
+
+class PersonaImportRequest(BaseModel):
+    """自定义导师导入（v2.14）：JSON 模板或完整 persona md 文本。"""
+    json_template: str = ""   # JSON 模板（结构化字段）
+    markdown: str = ""        # 或直接粘贴 persona md 全文
+
+
+@app.post("/api/personas/import")
+def import_persona(req: PersonaImportRequest) -> dict:
+    """导入自定义导师：校验 → 生成 md → 写入 imported_personas/（当前实例生效，不污染官方）。
+
+    规则：id 不得与官方 6 位冲突；tools 必须全在 KNOWN_TOOL_NAMES；
+    skills 只允许文件名格式（存在性不强制，缺失技能静默跳过）；写入后需刷新注册表。
+    权限：仅管理员（写入全局导入目录 + 热刷新所有用户实例——多账号体系下必须限权，v2.16 加固）。
+    """
+    from luna_agent.core.persona import KNOWN_TOOL_NAMES, parse_persona
+
+    if _user_store is None or not _user_store.is_admin(_request_user.get()):
+        return JSONResponse({"ok": False, "error": "仅管理员可导入导师模板"}, status_code=403)
+
+    here = Path(__file__).resolve().parent
+    imported_dir = here / "imported_personas"
+    agent = get_agent()
+    official_ids = {pid for pid, m in (agent._persona_registry or {}).items()
+                    if "imported_personas" not in (m.source or "")}
+
+    if req.markdown.strip():
+        md_text = req.markdown.strip()
+        try:
+            manifest = parse_persona(md_text, source="<import>")
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"模板解析失败: {e}"}
+    else:
+        try:
+            tpl = json.loads(req.json_template or "{}")
+        except json.JSONDecodeError as e:
+            return {"ok": False, "error": f"JSON 模板解析失败: {e}"}
+        required = ("id", "name", "role", "tagline", "body")
+        missing = [k for k in required if not str(tpl.get(k, "")).strip()]
+        if missing:
+            return {"ok": False, "error": f"JSON 模板缺少字段: {', '.join(missing)}"}
+        pid = str(tpl["id"]).strip()
+        tools = tpl.get("tools") or []
+        skills = tpl.get("skills") or []
+        subject = str(tpl.get("subject") or "").strip()[:64]
+        lines = ["---", f"id: {pid}", f"name: {tpl['name']}", f"role: {tpl['role']}",
+                 f"tagline: {tpl['tagline']}"]
+        if subject:
+            lines.append(f"subject: {subject}")
+        if skills:
+            lines.append("skills: [" + ", ".join(str(s) for s in skills) + "]")
+        if tools:
+            lines.append("tools: [" + ", ".join(str(t) for t in tools) + "]")
+        lines.append("---")
+        md_text = "\n".join(lines) + "\n\n" + str(tpl["body"]).strip() + "\n"
+        try:
+            manifest = parse_persona(md_text, source="<import>")
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"模板生成失败: {e}"}
+
+    if manifest.id in official_ids:
+        return {"ok": False, "error": f"id 与官方导师冲突: {manifest.id}（官方: {', '.join(sorted(official_ids))}）"}
+    imported_dir.mkdir(parents=True, exist_ok=True)
+    target = imported_dir / f"{manifest.id}.md"
+    target.write_text(md_text + "\n", encoding="utf-8")
+    # 热刷新：已存在的 agent 实例同步更新注册表（无需重启）；目录只扫一次
+    from luna_agent.core.persona import list_personas as _list
+    prompts_dir = str(Path(__file__).resolve().parent / "prompts")
+    reg, errs = _list(prompts_dir)
+    for a in _agents.values():
+        a._persona_registry = reg
+        a.valid_styles = set(reg) or {"luna"}
+    return {
+        "ok": True,
+        "id": manifest.id,
+        "name": manifest.name,
+        "subject": manifest.subject,
+        "note": "已写入 imported_personas/（当前实例生效），导师列表已热刷新",
+    }
+
+
+@app.get("/api/personas/export/{pid}")
+def export_persona(pid: str) -> dict:
+    """导出导师模板（官方或已导入的均可）：返回 persona md 全文，供二次修改再导入。"""
+    from luna_agent.core.persona import _ID_RE
+    if not _ID_RE.match(pid):
+        return {"ok": False, "error": f"导师 id 非法: {pid!r}"}
+    agent = get_agent()
+    manifest = (agent._persona_registry or {}).get(pid)
+    if manifest is None:
+        return {"ok": False, "error": f"导师不存在: {pid}"}
+    here = Path(__file__).resolve().parent
+    # 官方在 prompts/personas/，导入的在 imported_personas/
+    for base in (here / "prompts" / "personas", here / "imported_personas"):
+        p = base / f"{pid}.md"
+        if p.is_file():
+            return {"ok": True, "id": pid, "markdown": p.read_text(encoding="utf-8")}
+    return {"ok": False, "error": f"模板文件缺失: {pid}"}
 
 
 @app.post("/api/phase")

@@ -2,9 +2,9 @@
 
 # GleamLM 露娜智能体
 
-> **v2.12** · 20+ 工具（含 english_quiz 英语课标出题）· 6 位导师人格（含瑶姬·国风语文）· 三层记忆 · RAG 知识库 · 上下文压缩（对齐 OpenCode）· 会话自动保存/恢复 + 历史回显 · 命令分类+审批令牌 · 路径作用域拦截 · 认证+速率限制+CSP · 设置页面（模型/API/密码/外观）· 语文字词程序化出题 · 计量/审计 SQLite · 模型切换菜单 + 思考模式三档（chat 快 / v4 深度推理）· 上下文计量器 · 主循环 hook 热插拔 · 输入排队（P1）· 验收映射
+> **v2.14** · 20+ 工具（含 english_quiz 英语课标出题）· 6 位导师人格 + 学科首席工具加载 + 自定义导师模板导入 · 多学员账号（管理员/学员独立档案，双层存储）· 三层记忆 · RAG 知识库 · 上下文压缩（对齐 OpenCode）· 会话自动保存/恢复 + 历史回显 · 命令分类+审批令牌 · 路径作用域拦截 · 认证+速率限制+CSP · 设置页面（模型/API/密码/外观/账号与学员/导师模板）· 语文字词程序化出题 · 计量/审计 SQLite · 模型切换菜单 + 思考模式三档（chat 快 / v4 深度推理）· 上下文计量器 · 主循环 hook 热插拔 · 输入排队（P1）· 验收映射
 
-独立运行的通用 LLM 教学助手（不依赖 opencode）。面向任意代码项目或学科知识，可讲解概念、逐行读代码、诊断训练问题、出题测验（数学/语文字词）、修改代码、沉淀经验。最终目标：教学场景中替代 OpenCode / Trae 等商业 AI 编程助手，安全标准对齐商业产品。
+独立运行的通用 LLM 教学助手（不依赖 opencode）。面向任意代码项目或学科知识，可讲解概念、逐行读代码、诊断训练问题、出题测验（数学/语文字词/英语课标）、修改代码、沉淀经验。支持多学员独立档案（管理员注册学员，学员档案/错题本/学习路径跨导师共享）、自定义导师模板导入（JSON/md 双格式，仅管理员）。最终目标：教学场景中替代 OpenCode / Trae 等商业 AI 编程助手，安全标准对齐商业产品。
 
 > 变更历史见 [CHANGELOG.md](CHANGELOG.md)，架构细节见 `docs/露娜智能体设计文档.md`。
 
@@ -13,14 +13,16 @@
 ```
 luna_agent/
 ├── cli.py                  # CLI 终端对话入口
-├── server.py               # Web 服务（FastAPI + SSE 流式 + 会话 CRUD + 认证中间件 + 设置/计量/审计 API）
+├── server.py               # Web 服务（FastAPI + SSE 流式 + 会话 CRUD + 认证中间件 + 多学员 agent 池 + 设置/计量/审计 API）
 ├── config.yaml             # 单一 YAML 配置（模型/权限/快照/记忆/日志/认证/安全）
+├── auth_users.json         # 多学员账号（运行时生成；首个注册用户=管理员）
+├── imported_personas/      # 自定义导师模板（导入生成，仅管理员；热刷新免重启）
 ├── static/index.html       # 单页前端（无构建工具，SSE 流式 + 语音输入 + 设置面板 + 登录遮罩 + 外观主题）
 ├── data/
 │   └── chinese_words.json  # 语文字词受控题库（多音字/形近字/易错成语，人工核对；知识库不随代码分发，实际使用请放置/替换自有题库）
 ├── prompts/
 │   ├── system.md           # 教学人设总纲（角色/原则/知识边界/人格纪律）
-│   ├── personas/           # 导师人格清单（前端注册表自动发现）
+│   ├── personas/           # 导师人格清单（前端注册表自动发现；manifest 带 subject 学科 + tools 白名单）
 │   ├── styles.md           # 旧人格文件（仅作缺失 personas/ 时的兼容回退）
 │   ├── phases.md           # 规划/执行双阶段指令（plan 只读 / execute 全部工具）
 │   └── skills/             # 教学方法 25+ 个（讲解/逐行/诊断/出题/数学/语文字词/测验间隔重复）
@@ -39,11 +41,12 @@ luna_agent/
     ├── meter.py            # 流量计量（LLM 用量落 SQLite，商业计费打底）
     ├── audit.py            # 审计日志（工具/审批/错误轨迹落 SQLite，自动清理）
     ├── db.py               # SQLite 基础设施（WAL + schema 幂等初始化）
-    ├── persona.py          # 导师注册表（PersonaManifest 校验 + 自动发现）
+    ├── persona.py          # 导师注册表（PersonaManifest 校验 + 官方/导入双目录自动发现）
     ├── state.py            # 显式任务状态机（idle/planning/executing/pending_confirm/rollback）
     ├── rag.py              # RAG 知识库（结构分块 + BM25 + bge 向量 + RRF 融合 + 索引持久化）
     ├── snapshot.py         # 快照回滚（修改前备份 + 检查点 + 一键回滚）
-    ├── memory.py           # 长记忆沉淀（高频报错/新手坑/案例，按导师 learner/ 隔离）
+    ├── learner_store.py    # 用户层学情（memory/learner/{user}/：画像/错题本/学习路径/测验会话，跨导师共享 + 旧数据迁移）
+    ├── memory.py           # 长记忆沉淀（高频报错/新手坑/案例，导师×学员 learner/ 隔离）
     ├── memory_v2.py        # 三层记忆体系（L1 事件追踪 + L2 记忆库 + L3 学习者画像）
     ├── context.py          # 上下文装配（CONTEXT.md + docs/ 索引 + 记忆索引）
     └── logging_setup.py    # 操作日志（按天轮转）

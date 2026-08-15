@@ -481,6 +481,16 @@
   </div>
 
   <div class="st-sec">
+    <div class="st-title">导师模板（v2.14 自定义导师）</div>
+    <div class="st-note">导入自定义导师：粘贴 JSON 模板或 persona md 全文（id 不得与官方 6 位冲突；工具仅限内置清单）。</div>
+    <textarea id="personaImportText" rows="6" style="width:100%; box-sizing:border-box; background:#0f131c; border:1px solid var(--border); border-radius:6px; padding:7px 9px; color:var(--text); font-size:12px; resize:vertical;" placeholder='JSON 示例：{"id":"historian","name":"史官","role":"历史导师","tagline":"通晓古今","subject":"历史","skills":["quiz"],"tools":[],"body":"人格正文..."}'></textarea>
+    <button class="st-btn" id="personaImportBtn">导入导师</button>
+    <div class="st-err" id="personaImportErr"></div>
+    <div class="st-note">官方导师模板导出（修改后可重新导入为自定义导师）：</div>
+    <div id="personaExportList" class="st-note"></div>
+  </div>
+
+  <div class="st-sec">
     <div class="st-title">外观</div>
     <label>背景颜色</label>
     <input id="setBgColor" type="color" value="#0f1117">
@@ -682,7 +692,61 @@
     }
   };
 
-  // ── 设置面板（v2.10）：模型 / API / 密码 / 外观 ─────────────────────────
+  // ── 导师模板（v2.14）：导入自定义导师 + 导出官方模板 ────────────────
+  async function loadPersonaTemplates() {
+    try {
+      const r = await fetch("/api/personas");
+      const d = await r.json();
+      const el = document.getElementById("personaExportList");
+      el.innerHTML = (d.personas || []).map(p =>
+        `<button class="ul-del" data-pid="${escHtml(p.id)}" style="margin:3px 4px 3px 0;">⤓ ${escHtml(p.name)}</button>`
+      ).join("") || "暂无导师";
+      el.querySelectorAll(".ul-del").forEach(b => b.onclick = () => exportPersonaTemplate(b.dataset.pid));
+    } catch (e) { /* 忽略 */ }
+  }
+  async function exportPersonaTemplate(pid) {
+    try {
+      const r = await fetch(`/api/personas/export/${pid}`);
+      const d = await r.json();
+      if (!d.ok) { addSystemBubble("⚠️ 导出失败: " + (d.error || "")); return; }
+      const blob = new Blob([d.markdown], { type: "text/markdown" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = pid + ".md";
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e) { addSystemBubble("⚠️ 导出失败: " + e.message); }
+  }
+  document.getElementById("personaImportBtn").onclick = async () => {
+    const text = document.getElementById("personaImportText").value.trim();
+    const err = document.getElementById("personaImportErr");
+    err.textContent = "";
+    if (!text) { err.textContent = "请粘贴 JSON 模板或 persona md 全文"; return; }
+    const body = text.startsWith("{")
+      ? { json_template: text }
+      : { markdown: text };
+    try {
+      const r = await fetch("/api/personas/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json();
+      if (!d.ok) { err.textContent = d.error || "导入失败"; return; }
+      err.textContent = `✅ 已导入「${d.name}」（${d.subject || "通用"}）`;
+      document.getElementById("personaImportText").value = "";
+      loadPersonaTemplates();
+      // 刷新导师下拉（注册表已热刷新）
+      fetch("/api/personas").then(r => r.json()).then(p => {
+        renderPersonas(p.personas, p.current);
+        applyAvatar();
+      });
+    } catch (e) {
+      err.textContent = "无法连接服务";
+    }
+  };
+
+  // ── 设置面板（v2.10）：模型 / API / 外观 ─────────────────────────
   const settingsPanel = document.getElementById("settingsPanel");
   const settingsOverlay = document.getElementById("settingsOverlay");
   const settingsBtn = document.getElementById("settingsBtn");
@@ -694,6 +758,7 @@
     settingsOverlay.hidden = false;
     loadSettings();
     loadUploadList();
+    loadPersonaTemplates();
   }
   function closeSettings() {
     settingsPanel.classList.remove("open");
@@ -873,7 +938,7 @@
     for (const p of (personas || [])) {
       const opt = document.createElement("option");
       opt.value = p.id;
-      opt.textContent = `${p.name}【${p.role}】`;
+      opt.textContent = p.subject ? `${p.name} · ${p.subject}【${p.role}】` : `${p.name}【${p.role}】`;
       styleSel.appendChild(opt);
       personaAvatars[p.id] = personaAvatarUrl(p.id);
     }

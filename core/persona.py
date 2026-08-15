@@ -57,16 +57,23 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
 class PersonaManifest:
-    """单份导师人格：元数据 + 指令正文。"""
+    """单份导师人格：元数据 + 指令正文。
 
-    __slots__ = ("id", "name", "role", "tagline", "tools", "body", "source")
+    v2.14 扩展：subject（主修学科，前端展示/学科首席映射）、
+    skills（manifest 级技能绑定——自定义导师导入不走 config.yaml 时用；缺省回退 config）。
+    """
 
-    def __init__(self, persona_id, name, role, tagline, tools, body, source):
+    __slots__ = ("id", "name", "role", "tagline", "tools", "skills", "subject", "body", "source")
+
+    def __init__(self, persona_id, name, role, tagline, tools, body, source,
+                 skills=(), subject=""):
         self.id = persona_id
         self.name = name
         self.role = role
         self.tagline = tagline
         self.tools = tuple(tools) if tools else ()
+        self.skills = tuple(skills) if skills else ()
+        self.subject = subject
         self.body = body
         self.source = source
 
@@ -102,11 +109,21 @@ def parse_persona(text: str, fallback_id: str = "", source: str = "<string>") ->
     if unknown:
         raise ManifestError(f"{source}: 未知工具名 {unknown}（可选: {', '.join(KNOWN_TOOL_NAMES)}）")
 
+    skills = meta.get("skills") or []
+    if not isinstance(skills, list):
+        raise ManifestError(f"{source}: skills 必须是列表")
+    bad_skills = [s for s in skills if not _ID_RE.match(str(s))]
+    if bad_skills:
+        raise ManifestError(f"{source}: skills 名非法 {bad_skills}")
+
+    subject = str(meta.get("subject") or "").strip()
+
     body = m.group(2).strip()
     if not body:
         raise ManifestError(f"{source}: 人格指令正文为空")
 
-    return PersonaManifest(persona_id, name, role, tagline, tools, body, source)
+    return PersonaManifest(persona_id, name, role, tagline, tools, body, source,
+                           skills=skills, subject=subject)
 
 
 def load_persona(style: str, prompts_dir: str) -> PersonaManifest | None:
@@ -125,31 +142,43 @@ def load_persona(style: str, prompts_dir: str) -> PersonaManifest | None:
     return manifest
 
 
-def list_personas(prompts_dir: str) -> tuple[dict[str, PersonaManifest], list[str]]:
-    """扫描 prompts/personas/*.md 建立注册表 {id: manifest}。
+def list_personas(prompts_dir: str, imported_dir: str | None = None) -> tuple[dict[str, PersonaManifest], list[str]]:
+    """扫描 prompts/personas/*.md（官方）+ imported_personas/*.md（自定义导入）建注册表。
 
+    imported_dir 可注入（测试隔离）；缺省用智能体包根 imported_personas。
     返回 (registry, errors)：解析失败或 id 不一致的文件进 errors（跳过，不阻断其余导师），
     调用方负责记录日志/决定是否报错。
     """
-    d = os.path.join(prompts_dir, "personas")
     registry: dict[str, PersonaManifest] = {}
     errors: list[str] = []
-    if not os.path.isdir(d):
-        return registry, errors
-    for fname in sorted(os.listdir(d)):
-        if not fname.endswith(".md"):
+    # 官方目录 + 导入目录（v2.14：自定义导师仅当前实例生效，不污染官方目录）
+    if imported_dir is None:
+        imported_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "imported_personas")
+    dirs = [
+        ("prompts", os.path.join(prompts_dir, "personas")),
+        ("imported", imported_dir),
+    ]
+    for kind, d in dirs:
+        if not os.path.isdir(d):
             continue
-        try:
-            manifest = load_persona(fname[:-3], prompts_dir)
-        except ManifestError as e:
-            errors.append(str(e))
-            continue
-        if manifest is None:
-            continue
-        if manifest.id in registry:
-            errors.append(f"{prompts_dir}/personas/: id 重复（{manifest.id}）——{manifest.source} 与既有文件冲突")
-            continue
-        registry[manifest.id] = manifest
+        for fname in sorted(os.listdir(d)):
+            if not fname.endswith(".md"):
+                continue
+            path = os.path.join(d, fname)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+                manifest = parse_persona(text, fallback_id=fname[:-3], source=path)
+            except (ManifestError, OSError) as e:
+                errors.append(str(e))
+                continue
+            if manifest.id != fname[:-3]:
+                errors.append(f"{path}: frontmatter id（{manifest.id}）与文件名（{fname[:-3]}）不一致")
+                continue
+            if manifest.id in registry:
+                errors.append(f"{path}: id 重复（{manifest.id}）——{manifest.source} 与既有文件冲突")
+                continue
+            registry[manifest.id] = manifest
     return registry, errors
 
 
