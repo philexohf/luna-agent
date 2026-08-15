@@ -38,7 +38,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "luna": {
             "role": "理性架构导师",
             "style": "luna",
-            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive", "code-tutor"],
         },
         "artemis": {
             "role": "实干执行导师",

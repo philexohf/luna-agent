@@ -36,6 +36,7 @@ mentors:
     - compare
     - debias
     - archive
+    - code-tutor
   artemis:
     role: 实干执行导师
     style: artemis

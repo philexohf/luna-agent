@@ -48,6 +48,8 @@ KNOWN_TOOL_NAMES = (
     "chinese_verify",
     "english_quiz",
     "read_upload",
+    "code_run",
+    "code_quiz",
     "rag_search",
 )
 

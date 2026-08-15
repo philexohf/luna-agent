@@ -22,9 +22,10 @@ from typing import Any, Callable
 from .path_scope import validate_command_paths
 from .safety import SafetyPolicy, _cmd_tokens, run_command
 from .uploads import read_upload_handler
-# 教学专用工具（数学/语文/英语）在 teaching/ 包——core 不携带具体学科知识。
+# 教学专用工具（数学/语文/英语/编程）在 teaching/ 包——core 不携带具体学科知识。
 # 统一用包前缀导入（与 cli/server/测试一致），不依赖项目根在 sys.path 的隐式前提
 from luna_agent.teaching.chinese import chinese_quiz, chinese_verify
+from luna_agent.teaching.code import code_quiz_handler, code_run_handler
 from luna_agent.teaching.english import english_quiz_handler
 from luna_agent.teaching.math import math_calc, math_problem, math_verify
 
@@ -1017,6 +1018,33 @@ def make_tools(
                 "file_id": {"type": "string", "description": "附件 id（对话中 [附件 xxx] 标记里的 xxx）"},
             },
             handler=lambda args: read_upload_handler(uploads_dir, args),
+            readonly=True,
+        ),
+        Tool(
+            name="code_run",
+            description="程序化执行学生 Python 代码并返回真实输出/错误行号（编程教学的判题基准）。"
+            "讲解任何代码片段前必须先用本工具跑一遍拿真实结果——严禁读代码猜输出"
+            "（LLM 读代码讲错是高频事故）。expected 提供时自动对照判定。",
+            parameters={
+                "code": {"type": "string", "description": "学生代码（Python）"},
+                "language": {"type": "string", "description": "语言（仅 python，可选）", "optional": True},
+                "input": {"type": "string", "description": "stdin 输入（可选）", "optional": True},
+                "expected": {"type": "string", "description": "期望输出（可选，提供则程序化判定）", "optional": True},
+                "timeout": {"type": "integer", "description": "超时秒数（可选，默认 5，1-15）", "optional": True},
+            },
+            handler=code_run_handler,
+            readonly=True,
+        ),
+        Tool(
+            name="code_quiz",
+            description="编程程序化出题（Python 输出题）：模板随机参数生成代码题目，"
+            "标准答案由真实执行生成（零错误，不靠 LLM 心算）。出编程输出题必须用它，严禁自编。"
+            "kind: loop/conditional/list/slice/all。",
+            parameters={
+                "kind": {"type": "string", "description": "题型: loop/conditional/list/slice/all（可选，默认 all）", "optional": True},
+                "count": {"type": "integer", "description": "题目数（可选，默认 1，1-5）", "optional": True},
+            },
+            handler=code_quiz_handler,
             readonly=True,
         ),
     ]
