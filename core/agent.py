@@ -751,9 +751,10 @@ class TeachingAgent:
     def _append_tool_results(
         self,
         tool_calls: dict[int, dict[str, Any]],
-        on_tool: Callable[[str, str, str], None] | None = None,
+        on_tool: Callable[[str, str, str, str], None] | None = None,
         on_todo: Callable[[list[dict]], None] | None = None,
         on_tool_start: Callable[[str, str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[list[tuple[str, str]], str | None]:
         """执行工具并把结果追加进消息历史。
 
@@ -761,7 +762,10 @@ class TeachingAgent:
         返回失败信息供主循环触发调试重试。
 
         v2.5: on_tool_start(tcid, name, args_str) 在工具执行前立即推送，
-        前端可渲染加载态；on_tool(tcid, name, args_str) 完成后替换。
+        前端可渲染加载态；on_tool(tcid, name, args_str, status) 完成后替换
+        （status: success/failed/interrupted，v2.13 工具终态化）。
+        v2.13: cancel_event 置位时，未执行工具补「interrupted by user」结果消息
+        （OpenWorker 模式——杜绝孤儿 tool_calls，durable-resume 不重提示）。
         """
         results: list[tuple[str, str]] = []
         run_failure: str | None = None
@@ -778,17 +782,32 @@ class TeachingAgent:
                 arguments = {}
             args_str = json.dumps(arguments, ensure_ascii=False) if arguments else "{}"
 
+            if cancel_event is not None and cancel_event.is_set():
+                # 停止路径：不执行，补中断结果保持历史结构完整
+                self.messages.append({"role": "tool", "tool_call_id": tcid, "content": "interrupted by user"})
+                if on_tool:
+                    on_tool(tcid, name, args_str, "interrupted")
+                self.events.emit(Event(EventType.TOOL_DONE, {
+                    "id": tcid, "name": name, "args": args_str, "result": "", "status": "interrupted",
+                }))
+                results.append((name, "interrupted by user"))
+                self.logger.info("工具 %s 未执行（已停止，补中断结果）", name)
+                continue
+
             # 流式通知：工具开始执行（前端渲染 loading 骨架）
             if on_tool_start:
                 on_tool_start(tcid, name, args_str)
             self.events.emit(Event(EventType.TOOL_START, {"id": tcid, "name": name, "args": args_str}))
 
             result = self._execute_tool(name, arguments)
+            status = self._tool_status(result)
 
-            # 流式通知：工具执行完成（前端替换为完整条目）
+            # 流式通知：工具执行完成（前端替换为完整条目，带终态）
             if on_tool:
-                on_tool(tcid, name, args_str)
-            self.events.emit(Event(EventType.TOOL_DONE, {"id": tcid, "name": name, "args": args_str, "result": result[:300]}))
+                on_tool(tcid, name, args_str, status)
+            self.events.emit(Event(EventType.TOOL_DONE, {
+                "id": tcid, "name": name, "args": args_str, "result": result[:300], "status": status,
+            }))
 
             self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
             results.append((name, result[:300]))
@@ -798,6 +817,18 @@ class TeachingAgent:
             if name == "run" and self._is_run_failure(result):
                 run_failure = run_failure or result
         return results, run_failure
+
+    @staticmethod
+    def _tool_status(result: str) -> str:
+        """工具结果终态判定（轻量事件终态化）：失败前缀标记 → failed，其余 success。"""
+        failed_markers = (
+            "[run-failed]", "工具执行异常", "参数错误", "参数校验失败",
+            "该命令包含被禁止", "用户拒绝了命令审批", "安全拒绝",
+            "[doom-loop]", "路径越出", "受保护区域", "禁止修改此类型文件",
+        )
+        if any(result.startswith(m) for m in failed_markers):
+            return "failed"
+        return "success"
 
     @staticmethod
     def _is_run_failure(result: str) -> bool:
@@ -1272,7 +1303,7 @@ class TeachingAgent:
         self,
         user_message: str,
         on_stream: Callable[[str], None] | None = None,
-        on_tool: Callable[[str, str, str], None] | None = None,
+        on_tool: Callable[[str, str, str, str], None] | None = None,
         on_todo: Callable[[list[dict]], None] | None = None,
         on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
@@ -1304,7 +1335,7 @@ class TeachingAgent:
         self,
         user_message: str,
         on_stream: Callable[[str], None] | None = None,
-        on_tool: Callable[[str, str, str], None] | None = None,
+        on_tool: Callable[[str, str, str, str], None] | None = None,
         on_todo: Callable[[list[dict]], None] | None = None,
         on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
@@ -1346,7 +1377,7 @@ class TeachingAgent:
         self,
         on_text: Callable[[str], None],
         on_reasoning: Callable[[str], None] | None,
-        on_tool: Callable[[str, str, str], None],
+        on_tool: Callable[[str, str, str, str], None],
         on_todo: Callable[[list[dict]], None] | None,
         on_tool_start: Callable[[str, str, str], None] | None,
         turn_idx: int,
@@ -1402,6 +1433,7 @@ class TeachingAgent:
         if tool_calls:
             _, run_failure = self._append_tool_results(
                 tool_calls, on_tool=on_tool, on_todo=on_todo, on_tool_start=on_tool_start,
+                cancel_event=cancel_event,
             )
         return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure, finish_reason=finish_reason)
 
@@ -1558,7 +1590,7 @@ class TeachingAgent:
         on_text: Callable[[str], None],
         debug_rounds: int,
         turn_start: int,
-        on_tool: Callable[[str, str, str], None] | None = None,
+        on_tool: Callable[[str, str, str, str], None] | None = None,
         on_todo: Callable[[list[dict]], None] | None = None,
         on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
@@ -1590,7 +1622,7 @@ class TeachingAgent:
                 self._append_assistant(final_text, final_tool_calls)
                 # 收尾轮仍请求工具：先执行补全 tool 结果（保持历史完整），再纯文本收尾
                 if final_tool_calls:
-                    self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
+                    self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event)
                     final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning, cancel_event=cancel_event)
                     self._append_assistant(final_text, final_tool_calls)
                     if not final_tool_calls:
@@ -1622,7 +1654,7 @@ class TeachingAgent:
                     final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
                     self._append_assistant(final_text, final_tool_calls)
                     if final_tool_calls:
-                        self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start)
+                        self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event)
                         return "（调试已达上限，已请模型总结现状）"
                     return final_text
                 # 换方案重试
@@ -1696,7 +1728,7 @@ class TeachingAgent:
                 self.chat(
                     user_message,
                     on_stream=lambda t: events.put(("text", t)),
-                    on_tool=lambda tcid, name, args: events.put(("tool", {"id": tcid, "name": name, "args": args})),
+                    on_tool=lambda tcid, name, args, status: events.put(("tool", {"id": tcid, "name": name, "args": args, "status": status})),
                     on_tool_start=lambda tcid, name, args: events.put(("tool_start", {"id": tcid, "name": name, "args": args})),
                     on_todo=lambda t: events.put(("todo", t)),
                     cancel_event=cancel_event,

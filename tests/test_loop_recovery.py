@@ -119,8 +119,76 @@ class TestOverflowRecovery:
         assert llm.calls == 1  # 未推进 → 不重试
 
 
-class TestVetoPreCorrection:
-    def test_veto_sets_pending_correction(self, tmp_path, monkeypatch):
+class TestToolTerminalStatus:
+    """v2.13 轻量工具终态化：TOOL_DONE 带 status + 停止路径补中断结果（OpenWorker 模式）。"""
+
+    def test_success_status_emitted(self, tmp_path, monkeypatch):
+        from luna_agent.core.events import EventType
+
+        agent = _fake_read_agent(tmp_path, monkeypatch, [])
+        done_events = []
+        agent.events.on(EventType.TOOL_DONE.value, done_events.append)
+        agent._execute_tool("read", {"path": "a.py"})
+        # _execute_tool 不发 DONE（发 DONE 的是 _append_tool_results）——经工具结果路径验证
+        tool_calls = {0: {"id": "c1", "name": "read", "arguments": '{"path": "a.py"}'}}
+        agent._append_tool_results(tool_calls)
+        assert len(done_events) == 1
+        assert done_events[0].data["status"] == "success"
+
+    def test_failed_status_emitted(self, tmp_path, monkeypatch):
+        from luna_agent.core.events import EventType
+        from luna_agent.core.tools import Tool
+
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        run_tool = Tool(name="run", description="d",
+                        parameters={"command": {"type": "string"}},
+                        handler=lambda a: "[run-failed] 测试失败")
+        agent.tool_map = {"run": run_tool}
+        agent._all_tools = [run_tool]
+        done_events = []
+        agent.events.on(EventType.TOOL_DONE.value, done_events.append)
+        agent._append_tool_results({0: {"id": "c1", "name": "run", "arguments": '{"command": "x"}'}})
+        assert done_events[0].data["status"] == "failed"
+
+    def test_cancel_completes_remaining_tools_with_interrupted(self, tmp_path, monkeypatch):
+        """停止路径：未执行工具补 interrupted 结果消息，handler 不执行，杜绝孤儿。"""
+        import threading
+
+        from luna_agent.core.events import EventType
+
+        agent = _fake_read_agent(tmp_path, monkeypatch, [])
+        done_events = []
+        agent.events.on(EventType.TOOL_DONE.value, done_events.append)
+        ev = threading.Event()
+        ev.set()
+        calls = []
+
+        class CountingTool:
+            def __init__(self):
+                self.calls = 0
+
+        counter = CountingTool()
+
+        def handler(args):
+            counter.calls += 1
+            return "ok"
+
+        from luna_agent.core.tools import Tool
+
+        agent.tool_map["read"] = Tool(name="read", description="d",
+                                      parameters={"path": {"type": "string"}},
+                                      handler=handler, readonly=True)
+        agent._all_tools = [agent.tool_map["read"]]
+        tool_calls = {
+            0: {"id": "c1", "name": "read", "arguments": '{"path": "a.py"}'},
+            1: {"id": "c2", "name": "read", "arguments": '{"path": "b.py"}'},
+        }
+        agent._append_tool_results(tool_calls, cancel_event=ev)
+        assert counter.calls == 0  # 已停止：不执行
+        assert all(e.data["status"] == "interrupted" for e in done_events)
+        tool_msgs = [m for m in agent.messages if m.get("role") == "tool"]
+        assert len(tool_msgs) == 2
+        assert all(m["content"] == "interrupted by user" for m in tool_msgs)  # 无孤儿    def test_veto_sets_pending_correction(self, tmp_path, monkeypatch):
         agent = _fake_read_agent(tmp_path, monkeypatch, [])
         for _ in range(2):
             agent._execute_tool("read", {"path": "a.py"})

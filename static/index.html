@@ -187,6 +187,8 @@
   @keyframes pulse { 0%,100% { opacity:.4; } 50% { opacity:1; } }
   #toolPanel .tl.pending .t-summary { color:#8b93a7; font-style:italic; }
   #toolPanel .tl .t-arrow.done { color:var(--accent); }
+  #toolPanel .tl .t-arrow.failed { color:#e74c3c; }
+  #toolPanel .tl .t-arrow.interrupted { color:#8d8d9a; }
   code { background:#232838; padding:1px 5px; border-radius:4px; font-family:Consolas, monospace; font-size:13px; }
   #confirmOverlay { position:fixed; inset:0; background:rgba(10,12,18,.72); backdrop-filter:blur(2px); display:none; justify-content:center; align-items:center; z-index:200; }
   #confirmOverlay.show { display:flex; }
@@ -919,13 +921,27 @@
     toolPanel.scrollTop = toolPanel.scrollHeight;
   }
 
-  // v2.5: 工具完成，pending → done 转换
-  function completeToolEntry(tcid) {
-    const entry = toolPanel.querySelector('.tl.pending[data-tcid="' + tcid + '"]');
+  // v2.5/v2.13: 工具完成，pending → 终态转换（success ✓ / failed ✗ / interrupted ⏸）
+  // 中断工具从未发 tool_start（无 pending 条目）——fallback 补建条目，保证 ⏸ 可见
+  function completeToolEntry(tcid, status, name, argsStr) {
+    let entry = toolPanel.querySelector('.tl.pending[data-tcid="' + tcid + '"]');
+    if (!entry && name) {
+      addToolPending(tcid, name, argsStr || "{}");
+      entry = toolPanel.querySelector('.tl.pending[data-tcid="' + tcid + '"]');
+    }
     if (!entry) return;
     entry.classList.remove("pending");
-    entry.querySelector(".t-arrow").textContent = "▶";
-    entry.querySelector(".t-arrow").classList.add("done");
+    const arrow = entry.querySelector(".t-arrow");
+    if (status === "failed") {
+      arrow.textContent = "✗";
+      arrow.classList.add("failed");
+    } else if (status === "interrupted") {
+      arrow.textContent = "⏸";
+      arrow.classList.add("interrupted");
+    } else {
+      arrow.textContent = "▶";
+      arrow.classList.add("done");
+    }
     entry.setAttribute("onclick", "_toggleToolEntry(this)");
     // summary 已在 pending 阶段设置，保持原样
     entry.querySelector(".t-summary").style.cssText = "";
@@ -1730,7 +1746,7 @@
               hideThinking();
               addToolPending(data.id, data.name, data.args || "{}");
             } else if (data._ev === "tool" && data.id) {
-              completeToolEntry(data.id);
+              completeToolEntry(data.id, data.status || "success", data.name, data.args);
             } else if (data.info) {
               addToolLog(data.info);
             } else if (data.message) {
