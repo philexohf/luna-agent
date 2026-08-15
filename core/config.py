@@ -36,32 +36,32 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "mentors": {
         # 通用教学导师 → 技能绑定（skill 为 luna_agent/prompts/skills/ 下的 md 文件名）
         "luna": {
-            "role": "理性架构导师",
+            "role": "导师",
             "style": "luna",
-            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive", "code-tutor"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "gleamlm", "snapshot", "decompose", "source-trace", "compare", "debias", "archive", "code-tutor"],
         },
         "artemis": {
-            "role": "实干执行导师",
+            "role": "导师",
             "style": "artemis",
             "skills": ["readiness", "math-tutor", "verify", "scaffold", "scenario", "quiz", "chinese", "plan"],
         },
         "ishtar": {
-            "role": "攻坚鞭策导师",
+            "role": "导师",
             "style": "ishtar",
-            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "diagnose", "deep-probe", "escalate", "correct"],
+            "skills": ["readiness", "math-tutor", "verify", "quiz", "diagnose", "deep-probe", "escalate", "correct"],
         },
         "aurora": {
-            "role": "远景规划导师",
+            "role": "导师",
             "style": "aurora",
             "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "plan", "target", "moderate", "review"],
         },
         "ostara": {
-            "role": "轻松启蒙导师",
+            "role": "导师",
             "style": "ostara",
-            "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "english", "fun", "translate", "rebuild", "simplify"],
+            "skills": ["readiness", "verify", "quiz", "english", "fun", "translate", "rebuild", "simplify"],
         },
         "yaoji": {
-            "role": "全科语文国风导师",
+            "role": "导师",
             "style": "yaoji",
             "skills": ["readiness", "verify", "quiz", "chinese", "wenyan-poetry", "essay"],
         },

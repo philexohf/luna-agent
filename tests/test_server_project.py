@@ -204,3 +204,51 @@ def test_delete_user_purge_failure_reported(monkeypatch):
     resp = server_mod.delete_user("victim", purge=1)
     assert resp["ok"] is True  # 账号已删
     assert "档案清除失败" in resp.get("warning", "")
+
+
+def test_middleware_rejects_deleted_user_token(monkeypatch):
+    """v2.14：账号删除即吊销——token 验签通过但用户已不存在 → 401（不得重建访问）。"""
+    import asyncio
+
+    from fastapi.responses import JSONResponse
+    from starlette.requests import Request
+
+    monkeypatch.setattr(server_mod, "_auth_mode", "enabled")
+    monkeypatch.setattr(server_mod, "_auth_signer", Mock(verify_user=lambda t: "deleted_user"))
+    monkeypatch.setattr(server_mod, "_user_store", Mock(has_user=lambda u: False))
+
+    async def call_next(request):
+        return JSONResponse({"ok": True})
+
+    scope = {
+        "type": "http", "method": "GET", "path": "/api/history",
+        "headers": [(b"authorization", b"Bearer valid-sig-but-deleted")],
+        "client": ("127.0.0.1", 12345), "query_string": b"", "scheme": "http",
+    }
+    resp = asyncio.run(server_mod.security_middleware(Request(scope), call_next))
+    assert resp.status_code == 401
+
+
+def test_middleware_allows_existing_user_token(monkeypatch):
+    """对照：token 有效且用户仍存在 → 正常放行，uid 注入请求上下文。"""
+    import asyncio
+
+    from fastapi.responses import JSONResponse
+    from starlette.requests import Request
+
+    monkeypatch.setattr(server_mod, "_auth_mode", "enabled")
+    monkeypatch.setattr(server_mod, "_auth_signer", Mock(verify_user=lambda t: "alive_user"))
+    monkeypatch.setattr(server_mod, "_user_store", Mock(has_user=lambda u: True))
+
+    async def call_next(request):
+        return JSONResponse({"ok": True, "uid": server_mod._request_user.get()})
+
+    scope = {
+        "type": "http", "method": "GET", "path": "/api/history",
+        "headers": [(b"authorization", b"Bearer ok")],
+        "client": ("127.0.0.1", 12345), "query_string": b"", "scheme": "http",
+    }
+    resp = asyncio.run(server_mod.security_middleware(Request(scope), call_next))
+    assert resp.status_code == 200
+    import json
+    assert json.loads(resp.body)["uid"] == "alive_user"

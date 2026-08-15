@@ -86,15 +86,19 @@ class TestPurgeUserProfile:
         mentor_dir = root / "memory" / "yaoji" / "learner" / user
         mentor_dir.mkdir(parents=True)
         (mentor_dir / "L2记忆.md").write_text("导师层", encoding="utf-8")
+        sess_dir = root / "sessions" / "luna" / user
+        sess_dir.mkdir(parents=True)
+        (sess_dir / "会话.json").write_text("{}", encoding="utf-8")
 
     def test_purge_removes_both_layers(self, tmp_path):
         root = tmp_path / "root"
         self._seed(root, "alice")
         self._seed(root, "bob")
         result = purge_user_profile(str(root), "alice")
-        assert result["removed"] >= 3
+        assert result["removed"] >= 4
         assert not (root / "memory" / "learner" / "alice").exists()
         assert not (root / "memory" / "yaoji" / "learner" / "alice").exists()
+        assert not (root / "sessions" / "luna" / "alice").exists()  # 会话存档一并清除
         # bob 不受影响
         assert (root / "memory" / "learner" / "bob").is_dir()
 

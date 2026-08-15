@@ -63,21 +63,27 @@ class Meter:
         except sqlite3.Error:
             pass  # 计量失败不影响教学主流程
 
-    def summary(self, days: int = 7) -> dict[str, Any]:
-        """按日聚合：请求数 / prompt / completion / total token，最新在前。"""
+    def summary(self, days: int = 7, user_id: str | None = None) -> dict[str, Any]:
+        """按日聚合：请求数 / prompt / completion / total token，最新在前。
+
+        user_id：None = 全量（管理员视图）；非 None 只聚合该用户（v2.14 账户隔离）。
+        """
         since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
         try:
             with closing(open_db(self.db_path)) as conn:
-                rows = conn.execute(
+                sql = (
                     "SELECT substr(ts, 1, 10) AS day,"
                     " COUNT(*) AS requests,"
                     " COALESCE(SUM(prompt_tokens), 0),"
                     " COALESCE(SUM(completion_tokens), 0),"
                     " COALESCE(SUM(total_tokens), 0)"
                     " FROM llm_usage WHERE ts >= ?"
-                    " GROUP BY day ORDER BY day DESC",
-                    (since,),
-                ).fetchall()
+                )
+                params: list[Any] = [since]
+                if user_id is not None:
+                    sql += " AND user_id = ?"
+                    params.append(user_id)
+                rows = conn.execute(sql + " GROUP BY day ORDER BY day DESC", params).fetchall()
         except sqlite3.Error:
             return {"days": days, "total_requests": 0, "total_tokens": 0, "by_day": []}
         return {
@@ -96,24 +102,29 @@ class Meter:
             ],
         }
 
-    def today(self) -> dict[str, Any]:
+    def today(self, user_id: str | None = None) -> dict[str, Any]:
         """今日（自然日，本地时区午夜起）聚合——UI「今日Token总量」的数据源。
 
         与 summary(days=1) 的滚动 24 小时窗口不同：本方法午夜自动归零
         （曾因滚动窗口导致「今日」数据永不归零）。
+        user_id：None = 全量（管理员视图）；非 None 只聚合该用户（v2.14 账户隔离）。
         """
         since = time.strftime("%Y-%m-%dT00:00:00")
         day = time.strftime("%Y-%m-%d")
         try:
             with closing(open_db(self.db_path)) as conn:
-                row = conn.execute(
+                sql = (
                     "SELECT COUNT(*),"
                     " COALESCE(SUM(prompt_tokens), 0),"
                     " COALESCE(SUM(completion_tokens), 0),"
                     " COALESCE(SUM(total_tokens), 0)"
-                    " FROM llm_usage WHERE ts >= ?",
-                    (since,),
-                ).fetchone()
+                    " FROM llm_usage WHERE ts >= ?"
+                )
+                params: list[Any] = [since]
+                if user_id is not None:
+                    sql += " AND user_id = ?"
+                    params.append(user_id)
+                row = conn.execute(sql, params).fetchone()
         except sqlite3.Error:
             # 与成功路径同形状（键集一致），调用方按契约取键不会 KeyError
             return {

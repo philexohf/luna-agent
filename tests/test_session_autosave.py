@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from luna_agent.core.session import SessionManager  # noqa: E402
+from luna_agent.core.session import SessionManager, migrate_legacy_sessions  # noqa: E402
 
 
 @pytest.fixture()
@@ -21,7 +21,7 @@ class TestSessionManagerAutosave:
             [{"role": "user", "content": "你好"}], style="luna", phase="plan", title="第一课"
         )
         assert sid == "autosave"
-        fpath = tmp_path / "sessions" / "luna" / "autosave.json"
+        fpath = tmp_path / "sessions" / "luna" / "default" / "autosave.json"
         assert fpath.is_file()
         data = mgr.load_autosave("luna")
         assert data["message_count"] == 1
@@ -30,7 +30,7 @@ class TestSessionManagerAutosave:
     def test_save_autosave_dedup_unchanged(self, mgr, tmp_path):
         messages = [{"role": "user", "content": "你好"}]
         mgr.save_autosave(messages, "luna", "plan", "")
-        fpath = tmp_path / "sessions" / "luna" / "autosave.json"
+        fpath = tmp_path / "sessions" / "luna" / "default" / "autosave.json"
         mtime1 = os.path.getmtime(fpath)
         mgr.save_autosave(messages, "luna", "plan", "")
         mtime2 = os.path.getmtime(fpath)
@@ -91,6 +91,51 @@ class TestSessionManagerAutosave:
             m.save([{"role": "user", "content": f"消息{i}"}], "luna", "plan", "")
         assert m.load_autosave("luna") is not None  # autosave 不受 trim 影响
         assert len(m.list_sessions("luna")) == 2
+
+
+class TestSessionUserIsolation:
+    """v2.14：会话按用户隔离——学员之间互不可见、互不可读、autosave 不串台。"""
+
+    def test_saved_session_isolated_per_user(self, tmp_path):
+        a = SessionManager(str(tmp_path), user_id="alice")
+        b = SessionManager(str(tmp_path), user_id="bob")
+        sid = a.save([{"role": "user", "content": "爱丽丝的对话"}], "luna", "plan", "机密会话")
+        assert b.list_sessions("luna") == []           # bob 看不到 alice 的会话
+        assert b.load(sid) is None                     # bob 也读不到
+        assert a.load(sid) is not None
+
+    def test_autosave_isolated_per_user(self, tmp_path):
+        a = SessionManager(str(tmp_path), user_id="alice")
+        b = SessionManager(str(tmp_path), user_id="bob")
+        a.save_autosave([{"role": "user", "content": "爱丽丝进度"}], "luna", "plan", "")
+        assert b.load_autosave("luna") is None         # bob 恢复不到 alice 的 autosave
+        assert a.load_autosave("luna") is not None
+
+    def test_user_dir_safe_name(self, tmp_path):
+        m = SessionManager(str(tmp_path), user_id="小明 3号")
+        m.save_autosave([{"role": "user", "content": "x"}], "luna", "plan", "")
+        assert (tmp_path / "sessions" / "luna" / "小明-3号" / "autosave.json").is_file()
+
+
+class TestLegacySessionMigration:
+    """v2.14：旧布局 sessions/<style>/*.json → sessions/<style>/default/。"""
+
+    def test_migrates_legacy_layout(self, tmp_path):
+        (tmp_path / "sessions" / "luna").mkdir(parents=True)
+        (tmp_path / "sessions" / "luna" / "abc123.json").write_text('{"id":"abc123"}', encoding="utf-8")
+        (tmp_path / "sessions" / "luna" / "autosave.json").write_text('{"id":"autosave"}', encoding="utf-8")
+        (tmp_path / "sessions" / "luna" / "abc123.md").write_text("导出", encoding="utf-8")
+        moved = migrate_legacy_sessions(str(tmp_path))
+        assert moved == 3
+        assert (tmp_path / "sessions" / "luna" / "default" / "abc123.json").is_file()
+        assert (tmp_path / "sessions" / "luna" / "default" / "autosave.json").is_file()
+        assert not (tmp_path / "sessions" / "luna" / "abc123.json").exists()
+
+    def test_migration_idempotent(self, tmp_path):
+        (tmp_path / "sessions" / "luna").mkdir(parents=True)
+        (tmp_path / "sessions" / "luna" / "abc.json").write_text('{"id":"abc"}', encoding="utf-8")
+        assert migrate_legacy_sessions(str(tmp_path)) == 1
+        assert migrate_legacy_sessions(str(tmp_path)) == 0  # 已迁：不再重复搬移
 
 
 class TestAgentAutosave:

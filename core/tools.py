@@ -276,7 +276,8 @@ def make_tools(
 
     def run(args: dict[str, Any]) -> str:
         cmd = args["command"]
-        timeout = int(args.get("timeout", 10))
+        # 钳制超时（v2.14）：模型可请求任意大 timeout 挂住 worker 线程——上限 300s
+        timeout = max(1, min(int(args.get("timeout", 10)), 300))
         scope = validate_command_paths(cmd, (root,))
         if not scope.allowed:
             return f"命令引用的路径越出工作区，已拦截: {scope.candidate}（解析为 {scope.resolved}）"
@@ -513,11 +514,12 @@ def make_tools(
         if action == "complete":
             topic = args.get("topic", "").strip()
             if topic:
-                full_topic = f"quiz-wrong-{topic}" if not topic.startswith("quiz-wrong-") else topic
-                info = state.get(full_topic, {})
+                # 状态键归一化：check 分支按裸主题名读写，前缀会造成两套键、复习间隔永不推进
+                topic = topic[len("quiz-wrong-"):] if topic.startswith("quiz-wrong-") else topic
+                info = state.get(topic, {})
                 info["review_count"] = int(info.get("review_count", 0)) + 1
                 info["last_review"] = _time.strftime("%Y-%m-%dT%H:%M:%S")
-                state[full_topic] = info
+                state[topic] = info
                 reviewed_count = info["review_count"]
             else:
                 # 批量完成所有到期专题

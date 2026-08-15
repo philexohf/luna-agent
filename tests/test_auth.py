@@ -200,6 +200,22 @@ class TestUserStoreDelete:
         assert ok and u == "student1"
         assert s.verify("student1", "newpass123") is True
 
+    def test_has_user_tracks_existence(self, tmp_path):
+        s = self._store(tmp_path)
+        s.create_user("admin", "admin123456")
+        s.create_user("student1", "pass123456")
+        assert s.has_user("student1") is True
+        s.delete_user("student1")
+        assert s.has_user("student1") is False
+        assert s.has_user("") is False
+
+    def test_default_username_reserved(self, tmp_path):
+        s = self._store(tmp_path)
+        ok, err = s.create_user("default", "pass123456")
+        assert ok is False and "保留" in err
+        ok, err = s.create_user("DEFAULT", "pass123456")
+        assert ok is False and "保留" in err
+
 
 class TestResolveAuthMode:
     def test_auto_with_password(self):

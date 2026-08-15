@@ -27,10 +27,12 @@ from .db import open_db
 class AuditLogger:
     """审计记录器：record() 落库，query() 查询，每天自动清理旧数据。"""
 
-    def __init__(self, db_path: str, enabled: bool = True, keep_days: int = 30):
+    def __init__(self, db_path: str, enabled: bool = True, keep_days: int = 30, user_id: str = "default"):
         self.db_path = db_path
         self.enabled = enabled
         self.keep_days = keep_days
+        # 归属用户（v2.14）：per-agent 实例即 per-user，写入默认带本用户，查询按用户隔离
+        self.user_id = user_id
         self._last_clean_day = ""
 
     # ---------- 接入点 ----------
@@ -54,8 +56,8 @@ class AuditLogger:
 
     # ---------- 核心 ----------
 
-    def record(self, event_type: str, target: str = "", outcome: str = "ok", detail: dict[str, Any] | None = None, user_id: str = "default") -> None:
-        """写一条审计记录。失败静默跳过，不阻断主流程。"""
+    def record(self, event_type: str, target: str = "", outcome: str = "ok", detail: dict[str, Any] | None = None, user_id: str | None = None) -> None:
+        """写一条审计记录。失败静默跳过，不阻断主流程。user_id 缺省用实例归属。"""
         if not self.enabled:
             return
         self._maybe_clean()
@@ -66,7 +68,7 @@ class AuditLogger:
                     " VALUES (?, ?, ?, ?, ?, ?)",
                     (
                         time.strftime("%Y-%m-%dT%H:%M:%S"),
-                        user_id,
+                        user_id or self.user_id,
                         event_type,
                         str(target)[:100],
                         outcome,
@@ -77,11 +79,18 @@ class AuditLogger:
         except sqlite3.Error:
             pass  # 审计失败不影响教学主流程
 
-    def query(self, days: int = 7, limit: int = 200, event_type: str = "") -> list[dict[str, Any]]:
-        """查询审计记录，最新在前；event_type 可选过滤。"""
+    def query(self, days: int = 7, limit: int = 200, event_type: str = "", user_id: str | None = None) -> list[dict[str, Any]]:
+        """查询审计记录，最新在前；event_type 可选过滤。
+
+        user_id：None = 不过滤（管理员全量视图）；非 None 只返回该用户的记录
+        （v2.14 多账户隔离——审计 detail 含工具参数/命令全文，学员不得互相可见）。
+        """
         since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
         sql = "SELECT ts, user_id, event_type, target, outcome, detail FROM audit_log WHERE ts >= ?"
         params: list[Any] = [since]
+        if user_id is not None:
+            sql += " AND user_id = ?"
+            params.append(user_id)
         if event_type:
             sql += " AND event_type = ?"
             params.append(event_type)

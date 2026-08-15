@@ -21,14 +21,13 @@ context:
     keep_recent: 6         # 保留最近 N 条消息不压缩
 mentors:
   luna:
-    role: 理性架构导师
+    role: 导师
     style: luna
     skills:
     - readiness
     - math-tutor
     - verify
     - quiz
-    - chinese
     - gleamlm
     - snapshot
     - decompose
@@ -38,7 +37,7 @@ mentors:
     - archive
     - code-tutor
   artemis:
-    role: 实干执行导师
+    role: 导师
     style: artemis
     skills:
     - readiness
@@ -50,20 +49,19 @@ mentors:
     - chinese
     - plan
   ishtar:
-    role: 攻坚鞭策导师
+    role: 导师
     style: ishtar
     skills:
     - readiness
     - math-tutor
     - verify
     - quiz
-    - chinese
     - diagnose
     - deep-probe
     - escalate
     - correct
   aurora:
-    role: 远景规划导师
+    role: 导师
     style: aurora
     skills:
     - readiness
@@ -76,21 +74,19 @@ mentors:
     - moderate
     - review
   ostara:
-    role: 轻松启蒙导师
+    role: 导师
     style: ostara
     skills:
     - readiness
-    - math-tutor
     - verify
     - quiz
-    - chinese
     - english
     - fun
     - translate
     - rebuild
     - simplify
   yaoji:
-    role: 全科语文国风导师
+    role: 导师
     style: yaoji
     skills:
     - readiness

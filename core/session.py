@@ -1,7 +1,7 @@
 """会话持久化 —— 保存/恢复/导出教学对话。
 
 双后端实现（SessionBackend ABC，见 core/storage.py）：
-  - SessionManager（文件后端，默认）：sessions/<style>/<uuid>.json
+  - SessionManager（文件后端，默认）：sessions/<style>/<user>/<uuid>.json（v2.14 起按用户隔离）
   - SqliteSessionBackend（SQLite 后端，多实例部署时经 create_session_manager 切换）
 
 用途：
@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import closing
@@ -27,15 +29,61 @@ from typing import Any
 from .db import open_db
 from .storage import SessionBackend
 
+_USER_SAFE_RE = re.compile(r"[^\w\u4e00-\u9fff-]+")
+_LEGACY_MIGRATE_LOCK = threading.Lock()
+
+
+def _safe_user(user_id: str) -> str:
+    s = _USER_SAFE_RE.sub("-", str(user_id)).strip("-").lower()
+    return s or "default"
+
+
+def migrate_legacy_sessions(agent_root: str) -> int:
+    """把旧布局 sessions/<style>/*.json 迁到 sessions/<style>/default/（一次性、幂等、线程安全）。
+
+    旧文件后端无用户维度，历史会话都属于单用户（default）；多学员（ADR #19）后
+    路径带用户子目录，存量文件不迁移会被「看不见」，故启动时搬一次。
+    返回搬移文件数。
+    """
+    with _LEGACY_MIGRATE_LOCK:
+        sessions_root = os.path.join(os.path.abspath(agent_root), "sessions")
+        if not os.path.isdir(sessions_root):
+            return 0
+        moved = 0
+        for style in os.listdir(sessions_root):
+            style_dir = os.path.join(sessions_root, style)
+            if not os.path.isdir(style_dir):
+                continue
+            dst = os.path.join(style_dir, "default")
+            for fname in os.listdir(style_dir):
+                src = os.path.join(style_dir, fname)
+                if not (fname.endswith(".json") or fname.endswith(".md")):
+                    continue
+                os.makedirs(dst, exist_ok=True)
+                target = os.path.join(dst, fname)
+                if os.path.exists(target):
+                    continue
+                try:
+                    os.replace(src, target)
+                    moved += 1
+                except OSError:
+                    pass
+        return moved
+
 
 class SessionManager(SessionBackend):
-    """教学对话会话的保存/加载/导出管理器。"""
+    """教学对话会话的保存/加载/导出管理器（文件后端，v2.14 起按用户隔离）。"""
 
     def __init__(self, agent_root: str, max_per_style: int = 20, user_id: str = "default"):
         self._base = os.path.join(agent_root, "sessions")
         self._max_per_style = max_per_style
         self.user_id = user_id
+        self._user = _safe_user(user_id)
         os.makedirs(self._base, exist_ok=True)
+
+    def _style_dir(self, style: str) -> str:
+        """当前用户的 style 目录：sessions/<style>/<safe_user>/（v2.14 用户隔离）。"""
+        return os.path.join(self._base, style, self._user)
 
     # -----------------------------------------------------------------
     # CRUD
@@ -60,7 +108,7 @@ class SessionManager(SessionBackend):
             "message_count": len(messages),
             "messages": self._serialize_messages(messages),
         }
-        dirpath = os.path.join(self._base, style)
+        dirpath = self._style_dir(style)
         os.makedirs(dirpath, exist_ok=True)
         fpath = os.path.join(dirpath, f"{sid}.json")
         with open(fpath, "w", encoding="utf-8") as f:
@@ -95,11 +143,11 @@ class SessionManager(SessionBackend):
         return data
 
     def list_sessions(self, style: str | None = None) -> list[dict[str, Any]]:
-        """列出所有会话摘要（不含 messages）。"""
+        """列出当前用户所有会话摘要（不含 messages）。"""
         result: list[dict[str, Any]] = []
         styles = [style] if style else os.listdir(self._base)
         for st in styles:
-            d = os.path.join(self._base, st)
+            d = self._style_dir(st)
             if not os.path.isdir(d):
                 continue
             for fname in os.listdir(d):
@@ -166,7 +214,7 @@ class SessionManager(SessionBackend):
             "message_count": len(messages),
             "messages": self._serialize_messages(messages),
         }
-        dirpath = os.path.join(self._base, style)
+        dirpath = self._style_dir(style)
         fpath = os.path.join(dirpath, self._AUTOSAVE_NAME)
         if os.path.isfile(fpath):
             try:
@@ -183,7 +231,7 @@ class SessionManager(SessionBackend):
 
     def load_autosave(self, style: str) -> dict[str, Any] | None:
         """读取自动保存的会话；不存在返回 None。"""
-        fpath = os.path.join(self._base, style, self._AUTOSAVE_NAME)
+        fpath = os.path.join(self._style_dir(style), self._AUTOSAVE_NAME)
         if not os.path.isfile(fpath):
             return None
         try:
@@ -195,12 +243,12 @@ class SessionManager(SessionBackend):
     def clear_autosave(self, style: str | None = None) -> None:
         """删除自动保存文件（手动 reset / 会话导入后不再自动复活）。"""
         if style:
-            fpath = os.path.join(self._base, style, self._AUTOSAVE_NAME)
+            fpath = os.path.join(self._style_dir(style), self._AUTOSAVE_NAME)
             if os.path.isfile(fpath):
                 os.remove(fpath)
             return
         for st in os.listdir(self._base):
-            fpath = os.path.join(self._base, st, self._AUTOSAVE_NAME)
+            fpath = os.path.join(self._style_dir(st), self._AUTOSAVE_NAME)
             if os.path.isfile(fpath):
                 os.remove(fpath)
 
@@ -227,14 +275,13 @@ class SessionManager(SessionBackend):
     # -----------------------------------------------------------------
 
     def _find(self, session_id: str) -> str | None:
-        """在 sessions 目录下查找会话文件，返回完整路径。"""
+        """在当前用户的 sessions 目录下查找会话文件，返回完整路径。"""
+        if not os.path.isdir(self._base):
+            return None
         for st in os.listdir(self._base):
-            d = os.path.join(self._base, st)
-            if not os.path.isdir(d):
-                continue
-            for fname in os.listdir(d):
-                if fname == f"{session_id}.json":
-                    return os.path.join(d, fname)
+            fpath = os.path.join(self._style_dir(st), f"{session_id}.json")
+            if os.path.isfile(fpath):
+                return fpath
         return None
 
     @staticmethod

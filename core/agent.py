@@ -32,7 +32,7 @@ from .llm import LLMClient
 from .logging_setup import setup_logger
 from .memory import MemoryStore
 from .memory_v2 import LearnerProfile, TraceEvent, TraceWriter
-from .learner_store import LearnerStore, migrate_legacy_memory
+from .learner_store import LearnerStore, migrate_legacy_memory, safe_name
 from .persona import ManifestError, PersonaManifest, format_persona_block, list_personas, parse_persona
 from .rag import KnowledgeBase
 from .safety import SafetyPolicy
@@ -42,7 +42,7 @@ from .tools import TodoList, Tool, make_tools
 from .compressor import ContextCompressor
 from .audit import AuditLogger
 from .meter import Meter
-from .session import create_session_manager
+from .session import create_session_manager, migrate_legacy_sessions
 
 # 规划阶段只暴露只读工具（Tool.readonly）；写工具（run/edit/write/memory_save）仅执行阶段可用
 
@@ -158,6 +158,7 @@ class TeachingAgent:
             os.path.join(self.agent_root, audit_cfg.get("db", "meter.db")),
             enabled=bool(audit_cfg.get("enabled", True)),
             keep_days=int(audit_cfg.get("keep_days", 30)),
+            user_id=self.user_id,
         )
         self._tool_hooks_post["audit"] = self._audit.post_tool_hook  # 框架直挂（保留键，外部不可热插拔）
         self._audit.subscribe(self.events)
@@ -170,6 +171,8 @@ class TeachingAgent:
             max_per_style=int(session_cfg.get("max_per_style", 20)),
             user_id=self.user_id,
         )
+        # 旧单用户会话布局 → sessions/<style>/default/（幂等、线程安全，v2.14）
+        migrate_legacy_sessions(self.agent_root)
 
         # 快照 / 记忆 / RAG / 日志 —— 运行时数据固定落在智能体包根，随包移动
         snap_cfg = cfg.get("snapshot").to_dict()
@@ -188,6 +191,9 @@ class TeachingAgent:
         self.valid_styles = set(self._persona_registry) or {"luna"}
         if style in self.valid_styles:
             self.style = style
+        elif self.style not in self.valid_styles:
+            # 注册表非空但官方 luna 被移除时回退首个可用导师（避免 style ∉ valid_styles 死锁）
+            self.style = sorted(self.valid_styles)[0]
         self.memory = MemoryStore(
             self.agent_root,
             memory_dir=mem_cfg.get("dir", "memory"),
@@ -199,7 +205,8 @@ class TeachingAgent:
         # 导师层个性化记忆由 MemoryStore 按 style×user 隔离。
         migrate_legacy_memory(self.agent_root)
         self.learner = LearnerStore(self.agent_root, user_id=self.user_id)
-        user_learner_dir = os.path.join(self.agent_root, "memory", "learner", self.user_id)
+        # 与 LearnerStore 同口径（safe_name 小写化）：大小写用户名在 Linux 下不得分裂成两个目录
+        user_learner_dir = os.path.join(self.agent_root, "memory", "learner", safe_name(self.user_id))
         self.tracer = TraceWriter(user_learner_dir, user_id=self.user_id)
         self.profile = LearnerProfile(user_learner_dir, user_id=self.user_id)
         self.logger = setup_logger(
@@ -365,6 +372,7 @@ class TeachingAgent:
             raise ValueError(f"未知阶段: {phase}（可选 plan / execute）")
         if phase == self.phase:
             return
+        old_phase = self.phase
         self.phase = phase
         self.system_prompt = self._build_system_prompt()
         # 阶段切换同步状态机（仅当工具调用开启时；纯文本聊天模式阶段无工作流含义）
@@ -376,9 +384,9 @@ class TeachingAgent:
             ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
             event_type="phase_change", surface="chat",
             summary=f"阶段切换 → {phase}",
-            detail={"from": self.phase, "to": phase},
+            detail={"from": old_phase, "to": phase},
         ))
-        self.events.emit(Event(EventType.PHASE_CHANGE, {"from": self.phase, "to": phase}))
+        self.events.emit(Event(EventType.PHASE_CHANGE, {"from": old_phase, "to": phase}))
         self.logger.info("阶段切换 → %s（状态 %s）", phase, self.state)
 
     def set_style(self, style: str) -> None:
@@ -552,13 +560,21 @@ class TeachingAgent:
                 "quiz" if name.startswith("quiz_") else "chat"
             )
         )
+        if name == "rag_search" and not self._rag_enabled:
+            return "RAG 知识库已关闭，无法检索。可在界面右上角重新开启 RAG。"
+        # 执行层白名单校验（v2.14）：schema 暴露层过滤之外的最后防线——
+        # 阶段（plan 只读）/ manifest.tools（导师白名单）之外的调用在这里被拒，
+        # 防止模型偶发调用 schema 之外的已知工具名绕过暴露层。
+        # 工具调用关闭（或最小测试 stub 未建暴露集）时 allowed 为空 → 校验跳过
+        allowed = {t.name for t in self.tools} if getattr(self, "_tools_enabled", None) else set()
+        if allowed and name not in allowed:
+            self.logger.warning("工具 %s 不在当前暴露集（阶段=%s）内，已拒绝", name, self.phase)
+            return f"工具 {name} 当前不可用（阶段: {self.phase}）。请改用当前可用的工具或切换阶段。"
         self.tracer.append(TraceEvent(
             ts=ts, event_type="tool_call", surface=surface,
             summary=f"{name} {json.dumps(arguments, ensure_ascii=False)[:120]}",
             detail={"tool": name, "args": {k: str(v)[:200] for k, v in arguments.items()}},
         ))
-        if name == "rag_search" and not self._rag_enabled:
-            return "RAG 知识库已关闭，无法检索。可在界面右上角重新开启 RAG。"
         tool = self.tool_map.get(name)
         if not tool:
             return f"未知工具: {name}"
@@ -1199,13 +1215,19 @@ class TeachingAgent:
                 pass
         self.logger.info("会话已重置（自动保存已清除）")
 
-    def usage_summary(self, days: int = 7) -> dict[str, Any]:
-        """LLM 流量用量按日聚合（请求数 / token），供 /api/usage 与运营分析使用。"""
-        return self._meter.summary(days=days)
+    def usage_summary(self, days: int = 7, all_users: bool = False) -> dict[str, Any]:
+        """LLM 流量用量按日聚合（请求数 / token），供 /api/usage 与运营分析使用。
 
-    def usage_today(self) -> dict[str, Any]:
-        """今日（自然日）用量聚合——UI「今日Token总量」数据源，午夜自动归零。"""
-        return self._meter.today()
+        all_users=True 返回全量（管理员视图）；否则仅本用户（v2.14 账户隔离）。
+        """
+        return self._meter.summary(days=days, user_id=None if all_users else self.user_id)
+
+    def usage_today(self, all_users: bool = False) -> dict[str, Any]:
+        """今日（自然日）用量聚合——UI「今日Token总量」数据源，午夜自动归零。
+
+        all_users=True 返回全量（管理员视图）；否则仅本用户（v2.14 账户隔离）。
+        """
+        return self._meter.today(user_id=None if all_users else self.user_id)
 
     def context_usage(self) -> dict[str, Any]:
         """当前上下文占用（发送视图字符数 / 压缩上限 / 百分比），供 UI 计量条展示。
@@ -1225,9 +1247,15 @@ class TeachingAgent:
             "percent": min(percent, 100.0),
         }
 
-    def audit_query(self, days: int = 7, limit: int = 200, event_type: str = "") -> list[dict[str, Any]]:
-        """安全审计轨迹查询（最新在前），供 /api/audit 与运营审计使用。"""
-        return self._audit.query(days=days, limit=limit, event_type=event_type)
+    def audit_query(self, days: int = 7, limit: int = 200, event_type: str = "", all_users: bool = False) -> list[dict[str, Any]]:
+        """安全审计轨迹查询（最新在前），供 /api/audit 与运营审计使用。
+
+        all_users=True 返回全量（管理员视图）；否则仅本用户（v2.14 账户隔离）。
+        """
+        return self._audit.query(
+            days=days, limit=limit, event_type=event_type,
+            user_id=None if all_users else self.user_id,
+        )
 
     # -----------------------------------------------------------------
     # 会话自动保存/恢复（v2.5）
@@ -1383,6 +1411,8 @@ class TeachingAgent:
             self.state_machine.transit(AgentState.IDLE, reason="本轮任务结束")
         self.events.emit(Event(EventType.TURN_END, {}))
         self._maybe_synthesize_profile()
+        # 纠正指令只在本轮内有效：残留会泄漏进下一条用户消息的全新上下文（v2.14 修复）
+        self._pending_correction = None
         return result
 
     def _step(
@@ -1745,7 +1775,13 @@ class TeachingAgent:
         self._compaction_boundary = 0
         self._pruned_tools = set()
         self._pending_correction = None
-        self.phase = data.get("phase", "plan")
+        # 恢复完整性（v2.14）：phase 校验（非法值会经 _phase_to_state 映射成 EXECUTING 全量暴露）、
+        # system prompt 重建（旧阶段块/人格块残留）、状态机同步——对齐 _autorestore 的口径
+        phase = data.get("phase", "plan")
+        self.phase = phase if phase in ("plan", "execute") else "plan"
+        self.system_prompt = self._build_system_prompt()
+        self.state_machine = TaskStateMachine(self._phase_to_state())
+        self._repair_messages()
         return True
 
     def stream(self, user_message: str, cancel_event=None, timeout: float | None = None, thread_setup=None):

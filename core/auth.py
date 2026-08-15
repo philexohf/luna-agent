@@ -156,8 +156,12 @@ class UserStore:
         return self._load()
 
     def _save(self, data: dict) -> None:
-        with open(self.path, "w", encoding="utf-8") as f:
+        # 原子写：临时文件 + os.replace。直接覆盖写中途崩溃会产生半截 JSON，
+        # _load 解析失败即视为空表 → 先注册者成为管理员（提权面）。
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.path)
 
     def has_admin(self) -> bool:
         return bool(self._load().get("admin"))
@@ -167,6 +171,10 @@ class UserStore:
 
     def is_admin(self, username: str) -> bool:
         return self._load().get("admin") == username
+
+    def has_user(self, username: str) -> bool:
+        """用户是否存在（v2.14：删除账号后旧 token 即刻失效的判定依据）。"""
+        return (username or "").strip() in self._load().get("users", {})
 
     def list_users(self) -> list[dict]:
         data = self._load()
@@ -181,6 +189,9 @@ class UserStore:
         username = (username or "").strip()
         if not _USERNAME_RE.match(username):
             return False, "用户名需 2-32 位（字母/数字/下划线/中文）"
+        if username.lower() == "default":
+            # "default" 是无登录档案的 uid——注册同名会与未登录数据串台（v2.14 修复）
+            return False, "用户名 default 为系统保留"
         if len(password or "") < 6:
             return False, "密码至少 6 位"
         with self._lock:
@@ -193,6 +204,41 @@ class UserStore:
                 "role": "admin" if not data["admin"] else "learner",
             }
             if not data["admin"]:
+                data["admin"] = username  # 首个注册用户 = 管理员
+            self._save(data)
+            return True, username
+
+    def register_user(self, username: str, password: str, registrar: str | None = None) -> tuple[bool, str]:
+        """原子注册（v2.14）：权限检查与写入在同一把锁内，杜绝并发双管理员（TOCTOU）。
+
+        registrar 为 None：仅当系统尚无管理员时允许（首个用户 = 管理员）；
+        registrar 非 None：要求其为当前管理员，新用户角色固定 learner。
+        """
+        username = (username or "").strip()
+        if not _USERNAME_RE.match(username):
+            return False, "用户名需 2-32 位（字母/数字/下划线/中文）"
+        if username.lower() == "default":
+            return False, "用户名 default 为系统保留"
+        if len(password or "") < 6:
+            return False, "密码至少 6 位"
+        with self._lock:
+            data = self._load()
+            if registrar is None:
+                if data["admin"]:
+                    return False, "系统已有管理员，注册需由管理员创建"
+                role = "admin"
+            else:
+                if data["admin"] != registrar:
+                    return False, "仅管理员可创建学员"
+                role = "learner"
+            if username in data["users"]:
+                return False, f"用户 {username} 已存在"
+            data["users"][username] = {
+                "hash": hash_password(password),
+                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "role": role,
+            }
+            if role == "admin":
                 data["admin"] = username  # 首个注册用户 = 管理员
             self._save(data)
             return True, username

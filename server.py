@@ -71,6 +71,17 @@ _rate_limiter = RateLimiter(60)
 _csp = ""
 
 
+def _runtime_root() -> Path:
+    """实例级数据根：auth_users.json 跟随 --project-root（隔离实例账号表不串台，
+    2026-08-16 事故修复）；缺省（None）时即脚本目录 = 包根，与旧行为一致。"""
+    return Path(_project_root or Path(__file__).resolve().parent)
+
+
+def _is_privileged(uid: str) -> bool:
+    """default（单密码/认证关闭的默认档案）+ 管理员可查看全量计量与审计。"""
+    return uid == "default" or bool(_user_store is not None and _user_store.is_admin(uid))
+
+
 def _auth_secret_path() -> Path:
     return Path(__file__).resolve().parent / "auth_secret.json"
 
@@ -229,6 +240,9 @@ async def security_middleware(request: Request, call_next):
         header = request.headers.get("authorization", "")
         token = header[7:] if header.startswith("Bearer ") else ""
         uid = _auth_signer.verify_user(token) if _auth_signer else None
+        # v2.14：账号删除即吊销——token 验签通过但用户已不存在（管理员删学员）时拒绝
+        if uid is not None and _user_store is not None and uid != "default" and not _user_store.has_user(uid):
+            uid = None
         if uid is None:
             return JSONResponse({"ok": False, "error": "未认证或登录已过期"}, status_code=401)
         _request_user.set(uid)
@@ -263,16 +277,19 @@ def login(req: LoginRequest) -> dict:
 
 @app.post("/api/register")
 def register(req: RegisterRequest) -> dict:
-    """注册：首个用户 = 管理员（启用认证）；后续注册需管理员 token。"""
+    """注册：首个用户 = 管理员（启用认证）；后续注册需管理员 token。
+
+    权限判定与写入在 UserStore.register_user 的锁内原子完成，
+    并发注册不会产生双管理员（TOCTOU 修复）。
+    """
     global _auth_mode, _auth_signer
     if _user_store is None:
         return JSONResponse({"ok": False, "error": "用户存储未初始化"}, status_code=500)
-    if _user_store.has_admin():
-        # 已有管理员：仅管理员可创建新学员
-        uid = _request_user.get()
-        if not _user_store.is_admin(uid):
-            return JSONResponse({"ok": False, "error": "仅管理员可创建学员"}, status_code=403)
-    ok, result = _user_store.create_user(req.username, req.password)
+    # 已有管理员 → 以当前 token 身份为 registrar（锁内校验是否管理员）；
+    # 尚无管理员 → registrar=None 走「首个注册 = 管理员」路径（锁内判定）
+    uid = _request_user.get() or "default"
+    registrar = uid if _user_store.has_admin() else None
+    ok, result = _user_store.register_user(req.username, req.password, registrar=registrar)
     if not ok:
         return JSONResponse({"ok": False, "error": result}, status_code=400)
     if _auth_mode != "enabled" or _auth_signer is None:
@@ -405,6 +422,11 @@ def set_model(req: ModelRequest) -> dict:
     整体替换而非合并——否则旧 provider 的 model 覆盖会泄漏到新 provider
     （如 deepseek + 上次残留的 glm-4-flash，设置看似没生效）。
     """
+    # 多学员（v2.14）：模型覆盖是全局配置且注入所有用户页面——学员不得修改
+    # （认证关闭的本地模式 uid=default，保持原有全开放行为）
+    if _auth_mode == "enabled" and _user_store is not None and _user_store.has_admin() \
+            and not _user_store.is_admin(_request_user.get()):
+        return JSONResponse({"ok": False, "error": "仅管理员可切换模型"}, status_code=403)
     old = get_agent()
     overrides: dict = {}
     if req.provider:
@@ -456,8 +478,12 @@ def set_password(req: PasswordRequest) -> dict:
         return {"ok": False, "error": "旧密码错误"}
     stored = hash_password(new_pw)
     try:
-        with open(_auth_secret_path(), "w", encoding="utf-8") as f:
+        # 原子写：临时文件 + os.replace（中途崩溃不留半截 JSON）
+        path = _auth_secret_path()
+        tmp = str(path) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"hash": stored}, f)
+        os.replace(tmp, path)
     except OSError as e:
         return {"ok": False, "error": f"密码保存失败: {e}"}
     _stored_password_hash = stored
@@ -733,18 +759,24 @@ def usage_summary(days: int = 7, today: bool = False) -> dict:
 
     today=true：返回今日自然日聚合（午夜自动归零，UI「今日Token总量」数据源）；
     否则为滚动 days 天窗口聚合（运营分析用）。
+    v2.14：学员仅见本人用量，管理员/default 见全量。
     """
     agent = get_agent()
+    all_users = _is_privileged(_request_user.get() or "default")
     if today:
-        return agent.usage_today()
-    return agent.usage_summary(days=days)
+        return agent.usage_today(all_users=all_users)
+    return agent.usage_summary(days=days, all_users=all_users)
 
 
 @app.get("/api/audit")
 def audit_logs(days: int = 7, limit: int = 200, event_type: str = "") -> dict:
-    """安全审计轨迹查询（最新在前）：工具调用/veto 拒绝/阶段切换/审批/错误。"""
+    """安全审计轨迹查询（最新在前）：工具调用/veto 拒绝/阶段切换/审批/错误。
+
+    v2.14：学员仅见本人记录，管理员/default 见全量（审计 detail 含工具参数）。
+    """
     agent = get_agent()
-    items = agent.audit_query(days=days, limit=limit, event_type=event_type)
+    all_users = _is_privileged(_request_user.get() or "default")
+    items = agent.audit_query(days=days, limit=limit, event_type=event_type, all_users=all_users)
     return {"total": len(items), "items": items}
 
 
@@ -958,6 +990,10 @@ def set_project(req: ProjectRequest) -> dict:
 @app.post("/api/key")
 def set_api_key(req: KeyRequest) -> dict:
     """设置 LLM API Key：写入当前客户端并持久化到本地（绑定当前 provider），重启仍生效。"""
+    # 多学员（v2.14）：API Key 是全局计费凭据——仅管理员可写（本地模式保持开放）
+    if _auth_mode == "enabled" and _user_store is not None and _user_store.has_admin() \
+            and not _user_store.is_admin(_request_user.get()):
+        return JSONResponse({"ok": False, "error": "仅管理员可设置 API Key"}, status_code=403)
     agent = get_agent()
     try:
         agent.llm.set_api_key(req.api_key)
@@ -1032,8 +1068,10 @@ def _web_confirm(name: str, args: dict) -> bool:
     event = threading.Event()
     q = getattr(_stream_tls, "queue", None)
     loop = getattr(_stream_tls, "loop", None)
-    # 队列绑定到本次请求的 worker 线程：并发请求互不覆盖，事件只推入本请求的流
-    _pending_confirms[req_id] = {"event": event, "allow": False, "q": q, "loop": loop, "group": gid}
+    # 队列绑定到本次请求的 worker 线程：并发请求互不覆盖，事件只推入本请求的流；
+    # user 归属本请求发起者（v2.14：/api/confirm 校验响应者身份，他人不得代为批准）
+    _pending_confirms[req_id] = {"event": event, "allow": False, "q": q, "loop": loop, "group": gid,
+                                 "user": getattr(_stream_tls, "user", "")}
     if q is not None and loop is not None:
         loop.call_soon_threadsafe(
             q.put_nowait, ("confirm", {"id": req_id, "name": name, "detail": detail})
@@ -1057,8 +1095,10 @@ def _web_ask(question: str, options: list[str], multi: bool, allow_skip: bool) -
     event = threading.Event()
     q = getattr(_stream_tls, "queue", None)
     loop = getattr(_stream_tls, "loop", None)
-    # 队列绑定到本次请求的 worker 线程：并发请求互不覆盖，事件只推入本请求的流
-    _pending_asks[req_id] = {"event": event, "answer": None, "skipped": False, "q": q, "loop": loop, "group": gid}
+    # 队列绑定到本次请求的 worker 线程：并发请求互不覆盖，事件只推入本请求的流；
+    # user 归属本请求发起者（v2.14：/api/answer 校验响应者身份）
+    _pending_asks[req_id] = {"event": event, "answer": None, "skipped": False, "q": q, "loop": loop, "group": gid,
+                             "user": getattr(_stream_tls, "user", "")}
     if q is not None and loop is not None:
         loop.call_soon_threadsafe(
             q.put_nowait, ("ask", {"id": req_id, "question": question, "options": options, "multi": multi, "allow_skip": allow_skip})
@@ -1077,10 +1117,16 @@ class ConfirmRequest(BaseModel):
 
 @app.post("/api/confirm")
 def confirm_decision(req: ConfirmRequest) -> dict:
-    """前端弹窗后回传审批决策；解锁等待中的 run 工具。拒绝时级联取消本请求内其余审批/提问。"""
+    """前端弹窗后回传审批决策；解锁等待中的 run 工具。拒绝时级联取消本请求内其余审批/提问。
+
+    v2.14：校验响应者与审批发起者一致——他人（其他学员/未认证会话）不得代为批准或拒绝。
+    """
     pending = _pending_confirms.get(req.id)
     if pending is None:
         return {"ok": False, "error": f"未知或已超时的审批请求: {req.id}"}
+    owner = pending.get("user", "")
+    if owner and _request_user.get() != owner:
+        return JSONResponse({"ok": False, "error": "该审批不属于当前用户"}, status_code=403)
     pending["allow"] = req.allow
     pending["event"].set()
     if not req.allow:
@@ -1096,10 +1142,16 @@ class AnswerRequest(BaseModel):
 
 @app.post("/api/answer")
 def submit_answer(req: AnswerRequest) -> dict:
-    """前端弹卡后回传作答；解锁等待中的 ask_user 工具。跳过时级联取消本请求内其余审批/提问。"""
+    """前端弹卡后回传作答；解锁等待中的 ask_user 工具。跳过时级联取消本请求内其余审批/提问。
+
+    v2.14：校验响应者与提问发起者一致——他人不得代为作答或跳过。
+    """
     pending = _pending_asks.get(req.id)
     if pending is None:
         return {"ok": False, "error": f"未知或已超时的提问: {req.id}"}
+    owner = pending.get("user", "")
+    if owner and _request_user.get() != owner:
+        return JSONResponse({"ok": False, "error": "该提问不属于当前用户"}, status_code=403)
     if req.skipped:
         pending["skipped"] = True
         pending["event"].set()
@@ -1129,11 +1181,15 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
         # 直接设在本线程会导致回调读不到队列、SSE 弹窗永远不出现。
         gid = uuid.uuid4().hex  # 级联拒绝组：本请求内拒绝一次 → 后续 confirm/ask 全短路
         _request_groups[gid] = {"denied": False}
+        # contextvar 不随线程自动传播：uid 在 async 上下文取出，经 thread_setup
+        # 注入执行工具的内部线程，供 confirm/ask 归属与响应者校验（v2.14）
+        uid = _request_user.get() or "default"
 
         def setup():
             _stream_tls.queue = q
             _stream_tls.loop = loop
             _stream_tls.group_id = gid
+            _stream_tls.user = uid
 
         try:
             for kind, payload in agent.stream(composed, cancel_event=cancel, thread_setup=setup):

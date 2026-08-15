@@ -486,7 +486,7 @@
   <div class="st-sec">
     <div class="st-title">导师模板（v2.14 自定义导师）</div>
     <div class="st-note">导入自定义导师：粘贴 JSON 模板或 persona md 全文（id 不得与官方 6 位冲突；工具仅限内置清单）。</div>
-    <textarea id="personaImportText" rows="6" style="width:100%; box-sizing:border-box; background:#0f131c; border:1px solid var(--border); border-radius:6px; padding:7px 9px; color:var(--text); font-size:12px; resize:vertical;" placeholder='JSON 示例：{"id":"historian","name":"史官","role":"历史导师","tagline":"通晓古今","subject":"历史","skills":["quiz"],"tools":[],"body":"人格正文..."}'></textarea>
+    <textarea id="personaImportText" rows="6" style="width:100%; box-sizing:border-box; background:#0f131c; border:1px solid var(--border); border-radius:6px; padding:7px 9px; color:var(--text); font-size:12px; resize:vertical;" placeholder='JSON 示例：{"id":"historian","name":"史官","role":"导师","tagline":"通晓古今","subject":"历史","skills":["quiz"],"tools":[],"body":"人格正文..."}'></textarea>
     <button class="st-btn" id="personaImportBtn">导入导师</button>
     <div class="st-err" id="personaImportErr"></div>
     <div class="st-note">官方导师模板导出（修改后可重新导入为自定义导师）：</div>
@@ -625,6 +625,7 @@
     }
   };
   document.getElementById("loginPass").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;  // 中文输入法选词回车不触发
     if (e.key === "Enter") document.getElementById("loginBtn").click();
   });
   document.getElementById("loginUser").addEventListener("keydown", (e) => {
@@ -983,7 +984,8 @@
     for (const p of (personas || [])) {
       const opt = document.createElement("option");
       opt.value = p.id;
-      opt.textContent = p.subject ? `${p.name} · ${p.subject}【${p.role}】` : `${p.name}【${p.role}】`;
+      // 显示格式：露娜【编程 · 导师】（v2.14 定稿；无 subject 时退化为 名字【角色】）
+      opt.textContent = p.subject ? `${p.name}【${p.subject} · ${p.role}】` : `${p.name}【${p.role}】`;
       styleSel.appendChild(opt);
       personaAvatars[p.id] = personaAvatarUrl(p.id);
     }
@@ -1018,8 +1020,8 @@
   function renderStatePanel() {
     fetch("/api/state").then(r => r.json()).then(d => {
       const rows = (d.history || []).map(h =>
-        `<div>${h.from} → <b>${h.to}</b>${h.reason ? "  ·  " + h.reason : ""}</div>`);
-      const cur = `<div>当前: <b>${d.current}</b></div>`;
+        `<div>${escHtml(h.from)} → <b>${escHtml(h.to)}</b>${h.reason ? "  ·  " + escHtml(h.reason) : ""}</div>`);
+      const cur = `<div>当前: <b>${escHtml(d.current)}</b></div>`;
       statePanel.innerHTML = cur + "<hr>" + (rows.join("") || "<div>（暂无流转）</div>");
     }).catch(() => statePanel.textContent = "无法获取状态");
   }
@@ -1289,9 +1291,11 @@
 
   function boot() {
     fetch("/api/info").then(r => r.json()).then(d => {
+      // 模型名/项目路径来自服务端配置（多学员场景学员可改全局值）——插入 HTML 前必须转义防 XSS
+      const projName = escHtml(String(d.project_root || "").split("\\").pop());
       meta.innerHTML =
-        `<span class="meta-item clickable" id="projectBadge" title="点击切换项目"><span class="dot project"></span><span class="k">项目</span><b title="${d.project_root}">${d.project_root.split("\\").pop()}</b></span>` +
-        `<span class="meta-item clickable${d.has_api_key ? " key-ok" : ""}" id="modelBadge" title="点击切换模型（保留对话）；API Key 在设置面板"><span class="dot model ${d.has_api_key ? "key-ok" : ""}"></span><span class="k">模型</span><b>${d.model}</b></span>`;
+        `<span class="meta-item clickable" id="projectBadge" title="点击切换项目"><span class="dot project"></span><span class="k">项目</span><b title="${escHtml(d.project_root || "")}">${projName}</b></span>` +
+        `<span class="meta-item clickable${d.has_api_key ? " key-ok" : ""}" id="modelBadge" title="点击切换模型（保留对话）；API Key 在设置面板"><span class="dot model ${d.has_api_key ? "key-ok" : ""}"></span><span class="k">模型</span><b>${escHtml(d.model || "")}</b></span>`;
       // 未启用认证徽章（固定位于导师切换后，即原阶段徽章位置）
       document.getElementById("authWarn").hidden = d.auth_enabled !== false;
       refreshUsage();
@@ -1564,6 +1568,9 @@
   }
 
   function renderBubbles(anchor, mdBuf, streaming) {
+    // 流式期间切换导师/模型/项目会重建聊天区（chat.innerHTML=""），anchor 可能已脱离 DOM——
+    // 不拦截会持续抛 NotFoundError，busy 永不复位（发送键永久 ⏹，只能刷新页面）
+    if (!anchor || !anchor.isConnected) return;
     const { closed, current } = splitParagraphs(mdBuf);
     const parts = closed.concat(current ? [current] : []);
     while (anchor.previousSibling && anchor.previousSibling.classList && anchor.previousSibling.classList.contains("bot-bubble")) {
@@ -1834,11 +1841,11 @@
   function enqueue() {
     const text = input.value.trim();
     if (!text) return;
-    input.value = "";
     if (_msgQueue.length >= QUEUE_MAX) {
       addSystemBubble(`⚠️ 排队已满（最多 ${QUEUE_MAX} 条），请等当前任务完成`);
       return;
     }
+    input.value = "";
     const item = { text, attachments: [..._attachments] };
     _attachments = [];
     renderAttachChips();
@@ -1877,6 +1884,22 @@
       if (e.name !== "AbortError") {
         addSystemBubble("⚠️ 请求失败: " + e.message);
       }
+      _abortCtrl = null;
+      setBusy(false);
+      input.focus();
+      drainQueue();
+      return;
+    }
+
+    if (!resp.ok) {
+      // 非 SSE 错误（限流 429 / 服务端 500）：直接解析报错，避免静默吞掉用户消息
+      let errText = "服务异常（" + resp.status + "）";
+      try {
+        const d = await resp.json();
+        errText = d.error || d.detail || errText;
+      } catch (e) { /* 非 JSON 响应 */ }
+      addSystemBubble("⚠️ " + errText);
+      anchor.querySelector(".msg").textContent = "（未能回答：" + errText + "）";
       _abortCtrl = null;
       setBusy(false);
       input.focus();
@@ -2021,8 +2044,8 @@
             </span>
           </div>
           <div class="si-row2">
-            <span class="si-style">${s.style}</span>
-            <span>${(s.created_at || "").slice(0, 16).replace("T", " ")}</span>
+            <span class="si-style">${escHtml(s.style || "")}</span>
+            <span>${escHtml((s.created_at || "").slice(0, 16).replace("T", " "))}</span>
             <span>${s.message_count} 条</span>
           </div>
         </div>
@@ -2091,8 +2114,20 @@
     }
   }
 
-  function exportSession(sid) {
-    window.open(`/api/sessions/${sid}/export`, "_blank");
+  async function exportSession(sid) {
+    // 认证开启时 window.open 不带 Authorization 头必 401——改 fetch + Blob 下载
+    try {
+      const r = await fetch(`/api/sessions/${sid}/export`);
+      if (!r.ok) { addSystemBubble("⚠️ 导出失败: " + r.status); return; }
+      const blob = await r.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `luna_chat_${sid}.md`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e) {
+      addSystemBubble("⚠️ 导出失败: " + e.message);
+    }
   }
 
   sessionsBtn.addEventListener("click", openSessionsPanel);
@@ -2194,6 +2229,7 @@
 
   send.onclick = sendMessage;
   input.addEventListener("keydown", e => {
+    if (e.isComposing || e.keyCode === 229) return;  // 中文输入法选词回车不触发
     // busy 时 Enter = 入队（P1）；空闲时 Enter = 发送
     if (e.key === "Enter") { busy ? enqueue() : sendMessage(); }
   });
