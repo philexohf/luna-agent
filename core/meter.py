@@ -95,3 +95,38 @@ class Meter:
                 for r in rows
             ],
         }
+
+    def today(self) -> dict[str, Any]:
+        """今日（自然日，本地时区午夜起）聚合——UI「今日Token总量」的数据源。
+
+        与 summary(days=1) 的滚动 24 小时窗口不同：本方法午夜自动归零
+        （曾因滚动窗口导致「今日」数据永不归零）。
+        """
+        since = time.strftime("%Y-%m-%dT00:00:00")
+        day = time.strftime("%Y-%m-%d")
+        try:
+            with closing(open_db(self.db_path)) as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*),"
+                    " COALESCE(SUM(prompt_tokens), 0),"
+                    " COALESCE(SUM(completion_tokens), 0),"
+                    " COALESCE(SUM(total_tokens), 0)"
+                    " FROM llm_usage WHERE ts >= ?",
+                    (since,),
+                ).fetchone()
+        except sqlite3.Error:
+            # 与成功路径同形状（键集一致），调用方按契约取键不会 KeyError
+            return {
+                "day": day,
+                "total_requests": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+            }
+        return {
+            "day": day,
+            "total_requests": row[0],
+            "prompt_tokens": row[1],
+            "completion_tokens": row[2],
+            "total_tokens": row[3],
+        }

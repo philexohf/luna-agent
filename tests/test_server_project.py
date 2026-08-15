@@ -80,3 +80,13 @@ def test_chat_history_filters_internal_messages(monkeypatch):
         ("user", "学生问题"),
         ("assistant", "导师回答"),
     ]
+
+
+def test_usage_today_delegates(monkeypatch):
+    """BUG 修复：/api/usage?today=1 走自然日聚合（午夜归零），不再是滚动 24h 窗口。"""
+    fake = Mock()
+    fake.usage_today.return_value = {"day": "2026-08-14", "total_tokens": 42}
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    resp = server_mod.usage_summary(days=7, today=True)
+    assert resp["total_tokens"] == 42
+    fake.usage_today.assert_called_once()

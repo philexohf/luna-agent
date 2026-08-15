@@ -1057,7 +1057,7 @@
     try {
       const [infoR, usageR] = await Promise.all([
         fetch("/api/info").then(r => r.json()),
-        fetch("/api/usage?days=1").then(r => r.json()),
+        fetch("/api/usage?today=1").then(r => r.json()),  // 今日自然日聚合（午夜归零）
       ]);
       const c = infoR.context || {};
       const pct = Math.max(0, Math.min(100, Math.round(Number(c.percent) || 0)));

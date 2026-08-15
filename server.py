@@ -564,9 +564,15 @@ def chat_history() -> dict:
 
 
 @app.get("/api/usage")
-def usage_summary(days: int = 7) -> dict:
-    """可观测/计费：LLM 流量用量按日聚合（请求数 / token）。"""
+def usage_summary(days: int = 7, today: bool = False) -> dict:
+    """可观测/计费：LLM 流量用量按日聚合（请求数 / token）。
+
+    today=true：返回今日自然日聚合（午夜自动归零，UI「今日Token总量」数据源）；
+    否则为滚动 days 天窗口聚合（运营分析用）。
+    """
     agent = get_agent()
+    if today:
+        return agent.usage_today()
     return agent.usage_summary(days=days)
 
 

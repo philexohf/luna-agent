@@ -1147,6 +1147,10 @@ class TeachingAgent:
         """LLM 流量用量按日聚合（请求数 / token），供 /api/usage 与运营分析使用。"""
         return self._meter.summary(days=days)
 
+    def usage_today(self) -> dict[str, Any]:
+        """今日（自然日）用量聚合——UI「今日Token总量」数据源，午夜自动归零。"""
+        return self._meter.today()
+
     def context_usage(self) -> dict[str, Any]:
         """当前上下文占用（发送视图字符数 / 压缩上限 / 百分比），供 UI 计量条展示。
 
