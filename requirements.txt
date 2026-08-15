@@ -1,0 +1,20 @@
+# GleamLM 露娜智能体（luna_agent）依赖清单
+# 与 pyproject.toml [project].dependencies 保持同步（requirements.txt 是 pip 安装入口；
+# pyproject 缺 sympy/pypdf/python-multipart 三个声明，以本文件为准，开源发布前补齐）
+
+# ── 核心依赖 ──
+openai>=1.0
+fastapi>=0.100
+uvicorn>=0.22
+pydantic>=2.0
+pyyaml>=6.0
+
+# ── 教学功能（数学精确计算 / PDF 附件提取 / 文件上传）──
+sympy>=1.12
+pypdf>=4.0
+python-multipart>=0.0.9
+
+# ── RAG 可选（不需要知识库检索可不装；安装后 core/rag.py 延迟加载）──
+torch>=2.0
+transformers>=4.30
+numpy>=1.24
