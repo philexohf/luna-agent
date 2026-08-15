@@ -89,6 +89,16 @@ mentors:
     - translate
     - rebuild
     - simplify
+  yaoji:
+    role: 全科语文国风导师
+    style: yaoji
+    skills:
+    - readiness
+    - verify
+    - quiz
+    - chinese
+    - wenyan-poetry
+    - essay
 permissions:
   interactive_confirm: false
   approve_commands: true   # 非白名单命令（如 del）：approve 时进入确认，deny 片段仍不可审批

@@ -60,6 +60,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "style": "ostara",
             "skills": ["readiness", "math-tutor", "verify", "quiz", "chinese", "english", "fun", "translate", "rebuild", "simplify"],
         },
+        "yaoji": {
+            "role": "全科语文国风导师",
+            "style": "yaoji",
+            "skills": ["readiness", "verify", "quiz", "chinese", "wenyan-poetry", "essay"],
+        },
     },
     "permissions": {
         "interactive_confirm": False,
