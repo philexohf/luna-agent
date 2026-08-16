@@ -1,0 +1,55 @@
+import { describe, expect, test } from 'vitest'
+import { extractMath, normalizeMathBrackets, restoreMath } from './math'
+
+describe('normalizeMathBrackets', () => {
+  test('孤立 [ ] 行 → $$', () => {
+    const md = '推导：\n[\n\\cos x = \\sin\\left(x + \\frac{\\pi}{2}\\right)\n]\n验证'
+    expect(normalizeMathBrackets(md)).toBe(
+      '推导：\n$$\n\\cos x = \\sin\\left(x + \\frac{\\pi}{2}\\right)\n$$\n验证',
+    )
+  })
+
+  test('列表和行内方括号不动', () => {
+    expect(normalizeMathBrackets('- [ ] 待办')).toBe('- [ ] 待办')
+    expect(normalizeMathBrackets('见图[1]所示')).toBe('见图[1]所示')
+  })
+})
+
+describe('math 保护管道（与 tests/test_math_delims.py 规格一致）', () => {
+  test('多行块级公式换行压空格', () => {
+    const md = '蓝色是 $$\ny\n=\n\\cos x\n$$ 哦'
+    const { text, tokens } = extractMath(normalizeMathBrackets(md))
+    expect(tokens[0]).toEqual({ kind: 'math', payload: 'y = \\cos x', display: true })
+    expect(restoreMath(`<p>${text}</p>`, tokens)).toBe('<p>蓝色是 $$y = \\cos x$$ 哦</p>')
+  })
+
+  test('多行裸圆括号 → 行内公式', () => {
+    const md = '把 (\n\\cos x = \\sin\nx\n+\n\\frac{\\pi}{2}\n) 代入'
+    const { text, tokens } = extractMath(normalizeMathBrackets(md))
+    expect(tokens[0]).toEqual({ kind: 'math', payload: '\\cos x = \\sin x + \\frac{\\pi}{2}', display: false })
+    expect(restoreMath(text, tokens)).toBe('把 \\(\\cos x = \\sin x + \\frac{\\pi}{2}\\) 代入')
+  })
+
+  test('标准分隔符单行原样', () => {
+    const { text, tokens } = extractMath('公式 \\(\\pi\\) 和 \\[\\sin x\\]')
+    expect(tokens.map((t) => t.kind === 'math' && t.payload)).toEqual(['\\pi', '\\sin x'])
+    expect(restoreMath(text, tokens)).toBe('公式 \\(\\pi\\) 和 $$\\sin x$$')
+  })
+
+  test('Windows 路径不误包', () => {
+    const path = '(C:\\Users\\81502\\app.py)'
+    const { text, tokens } = extractMath(path)
+    expect(tokens).toEqual([])
+    expect(text).toBe(path)
+  })
+
+  test('围栏代码块整体保护', () => {
+    const md = '上文 ```python\nprint("\\frac{1}{2}")\n``` 下文 \\(x\\)'
+    const { text, tokens } = extractMath(md)
+    expect(tokens[0].kind).toBe('raw')
+    expect((tokens[0] as { payload: string }).payload).toContain('\\frac')
+    const restored = restoreMath(text, tokens)
+    expect(restored).toContain('print("\\frac{1}{2}")')
+    expect(restored).toContain('\\(x\\)')
+  })
+})

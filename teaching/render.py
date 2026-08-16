@@ -128,9 +128,16 @@ def _validate_plot_code(code: str) -> str | None:
                 # cv2.imshow 精确拦截：GUI 窗口在无头 subprocess 里会挂死（plt.imshow 放行）
                 if node.func.attr == "imshow" and isinstance(node.func.value, ast.Name) and node.func.value.id == "cv2":
                     return "禁止调用: cv2.imshow（GUI 窗口无法在绘图环境中显示，请用 plt.imshow 展示图像）"
+                # dunder 拦截（v2.16 补漏）：__class__/__mro__/__subclasses__/__globals__ 等
+                # 可逃逸出 ast 白名单拿任意类（如 subprocess.Popen）执行系统命令，全部禁止
+                if node.func.attr.startswith("__") and node.func.attr.endswith("__"):
+                    return f"禁止调用: .{node.func.attr}（渲染工具仅用于绘图）"
                 if node.func.attr in _BLOCKED_ATTRS:
                     return f"禁止调用: .{node.func.attr}（渲染工具仅用于绘图）"
         elif isinstance(node, ast.Attribute):
+            # dunder 拦截（v2.16 补漏）：切断 __class__.__mro__[1].__subclasses__() 逃逸链
+            if node.attr.startswith("__") and node.attr.endswith("__"):
+                return f"禁止访问: .{node.attr}（渲染工具仅用于绘图）"
             if node.attr in _BLOCKED_ATTRS:
                 return f"禁止访问: .{node.attr}（渲染工具仅用于绘图）"
         elif isinstance(node, ast.Name) and node.id in _BLOCKED_NAMES:
@@ -264,7 +271,7 @@ def _stage_image(image_path: str, project_root: str | None, generated_dir: str) 
         head = f.read(16)
     if not any(head.startswith(magic) for magic in _IMAGE_MAGIC.get(ext, ())):
         return f"文件头与扩展名 {ext} 不符（魔数嗅探拒绝）", ""
-    fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}{ext}"
+    fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}{ext}"
     shutil.copyfile(src, os.path.join(generated_dir, fname))
     return "", fname
 
@@ -314,7 +321,7 @@ def render_handler(args: dict[str, Any], generated_dir: str | None = None, proje
             "不允许文件读写、网络与系统调用。请改写代码后重试。"
         )
 
-    fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.png"
+    fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.png"
     out_path = os.path.join(generated_dir, fname)
     ok, message = _run_plot_code(code, out_path, timeout, image_path=staged and os.path.join(generated_dir, staged))
     if not ok:

@@ -163,7 +163,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "token_ttl": 86400,  # 登录 token 有效秒数（默认 24h）
     },
     "security": {
-        "rate_limit_per_minute": 60,  # 每 IP 每分钟 API 请求上限，0=不限
+        "rate_limit_per_minute": 120,  # 每 IP 每分钟 API 请求上限，0=不限（v2.16 上调：React 前端轮询密度更高）
         "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
     },
     "meter": {

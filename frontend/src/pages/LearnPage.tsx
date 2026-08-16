@@ -1,0 +1,415 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Button, Input, Popover, Segmented, Select, Tooltip, message } from 'antd'
+import {
+  SettingOutlined,
+  HistoryOutlined,
+  ApartmentOutlined,
+  MessageOutlined,
+  FolderOutlined,
+  FolderOpenOutlined,
+  ToolOutlined,
+} from '@ant-design/icons'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { endpoints } from '../api/endpoints'
+import { setUnauthorizedHandler } from '../api/client'
+import { useUIStore } from '../store/ui'
+import { useChatStore } from '../store/chat'
+import { useAuthStore } from '../store/auth'
+import { useChatStream } from '../hooks/useChatStream'
+import { ChatBubble } from '../components/ChatBubble'
+import { MessageContent } from '../components/MessageContent'
+import { ToolCard } from '../components/ToolCard'
+import { TodoPanel } from '../components/TodoPanel'
+import { UsageMeter } from '../components/UsageMeter'
+import { ConfirmModal, AskModal } from '../components/Dialogs'
+import { SettingsPanel } from '../components/SettingsPanel'
+import { SessionsPanel } from '../components/SessionsPanel'
+import { StatePanel, stateColor } from '../components/StatePanel'
+import { ModelMenu } from '../components/ModelMenu'
+import { AttachButton, type AttachmentChip } from '../components/AttachButton'
+import { VoiceInput } from '../components/VoiceInput'
+import type { Persona } from '../api/types'
+
+const AVATAR = (id: string) => `/images/${id}.png`
+
+/** 项目切换徽章（对齐旧版 meta 区）：点击弹路径表单。 */
+function ProjectBadge({ projectRoot }: { projectRoot: string }) {
+  const qc = useQueryClient()
+  const resetChat = useChatStore((s) => s.reset)
+  const [open, setOpen] = useState(false)
+  const [path, setPath] = useState('')
+
+  const browse = async () => {
+    try {
+      const d = await endpoints.browseFolder()
+      if (d.ok && d.path) setPath(d.path)
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
+  const apply = async () => {
+    if (!path.trim()) {
+      message.warning('请输入项目路径')
+      return
+    }
+    try {
+      await endpoints.setProject(path.trim())
+      resetChat()  // 切换项目重建 agent，对话已重置（对齐旧版：清空界面+提示）
+      message.success('项目已切换（对话已重置）')
+      setPath('')
+      setOpen(false)
+      qc.invalidateQueries({ queryKey: ['info'] })
+      qc.invalidateQueries({ queryKey: ['history'] })
+      qc.invalidateQueries({ queryKey: ['sessions'] })
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      trigger="click"
+      content={
+        <div className="flex w-[300px] flex-col gap-2">
+          <Input size="small" value={path} onChange={(e) => setPath(e.target.value)} placeholder="项目路径" />
+          <div className="flex justify-end gap-1">
+            <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void browse()}>
+              浏览…
+            </Button>
+            <Button size="small" type="primary" onClick={() => void apply()}>
+              切换
+            </Button>
+          </div>
+        </div>
+      }
+    >
+      <span
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-[#20242f] px-2.5 py-1 text-xs text-text hover:border-accent"
+        title="点击切换项目"
+      >
+        <FolderOutlined className="text-[#8fb3ff]" />
+        项目: {projectRoot.split(/[\\/]/).pop() || projectRoot}
+      </span>
+    </Popover>
+  )
+}
+
+export function LearnPage() {
+  const qc = useQueryClient()
+  const { style, setStyle, phase, setPhase } = useUIStore()
+  const { messages, tools, notes, busy, setMessages, addNote, reset: resetChat } = useChatStore()
+  const setShowLogin = useAuthStore((s) => s.setShowLogin)
+  const token = useAuthStore((s) => s.token)
+  const { send, stop, pendingConfirm, resolveConfirm, pendingAsk, resolveAsk } = useChatStream()
+  const [input, setInput] = useState('')
+  const [chips, setChips] = useState<AttachmentChip[]>([])
+  const [toolsOn, setToolsOn] = useState(true)
+  const [ragOn, setRagOn] = useState(false)
+  const [ragWarm, setRagWarm] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [sessionsOpen, setSessionsOpen] = useState(false)
+  const [stateOpen, setStateOpen] = useState(false)
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  // 401 → 登录遮罩
+  useEffect(() => {
+    setUnauthorizedHandler(() => setShowLogin(true))
+    return () => setUnauthorizedHandler(() => {})
+  }, [setShowLogin])
+
+  const { data: info } = useQuery({ queryKey: ['info'], queryFn: endpoints.info })
+  const { data: personasData } = useQuery({ queryKey: ['personas'], queryFn: endpoints.personas })
+  const { data: history } = useQuery({ queryKey: ['history'], queryFn: endpoints.history })
+  // 状态机当前状态：与状态面板共享缓存，3s 轮询驱动头部图标配色
+  // （v2.17：后台标签页暂停轮询——不浪费限流配额）
+  const { data: stateData } = useQuery({
+    queryKey: ['state'],
+    queryFn: endpoints.state,
+    refetchInterval: () => (document.hidden ? false : 3000),
+  })
+
+  // 初始状态同步
+  useEffect(() => {
+    if (info) {
+      setStyle(info.style)
+      setPhase(info.phase)
+      setToolsOn(info.tools_enabled)
+      setRagOn(info.rag_enabled)
+      setRagWarm(info.rag_warm)
+      // v2.16 修复：已持有 token（登录态）时不弹遮罩——否则登录后 reload 又弹，形成循环；
+      // 未登录时 info 请求本身已 401 触发 onUnauthorized 弹遮罩，此条件仅兜底
+      if (info.auth_enabled && !token) setShowLogin(true)
+    }
+  }, [info, token, setStyle, setPhase, setShowLogin])
+
+  // RAG 预热轮询（开启但未加载完 → 每 3s 探测，与旧版一致；
+  // v2.17：后台标签页暂停，降频 2s→3s 与状态机轮询对齐以节省限流配额）
+  useEffect(() => {
+    if (!ragOn || ragWarm) return
+    const timer = setInterval(() => {
+      if (document.hidden) return
+      endpoints
+        .info()
+        .then((d) => {
+          if (d.rag_warm) setRagWarm(true)
+        })
+        .catch(() => {})
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [ragOn, ragWarm])
+
+  // 历史回显（首次 + 会话加载后）
+  useEffect(() => {
+    if (history) setMessages(history.messages)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [history])
+
+  // 自动滚底
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
+  }, [messages, tools, notes, busy])
+
+  // Esc 关闭面板
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSettingsOpen(false)
+        setSessionsOpen(false)
+        setStateOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const personas: Persona[] = personasData?.personas ?? []
+
+  const doSend = () => {
+    const text = input.trim()
+    if (!text) return
+    setInput('')
+    const attIds = chips.map((c) => c.file_id)
+    setChips([])
+    send(text, attIds)
+  }
+
+  const onStyleChange = (s: string) => {
+    const prev = style  // 失败回滚锚点（旧版失败会还原下拉值）
+    setStyle(s)
+    void endpoints
+      .setStyle(s)
+      .then(() => {
+        // 后端 set_style 会重置对话历史（agent 层铁律：性格切换即重置）——
+        // 前端同步清空并提示，否则界面显示旧对话而实际已清空（v2.16 迁移对齐）
+        resetChat()
+        qc.invalidateQueries({ queryKey: ['history'] })
+        addNote('已切换导师，对话已重置，重新打个招呼吧~', 'info')
+      })
+      .catch((e) => {
+        setStyle(prev)
+        addNote(e.message, 'error')
+      })
+  }
+  const onPhaseChange = (p: string) => {
+    setPhase(p as 'plan' | 'execute')
+    void endpoints.setPhase(p).then(() => qc.invalidateQueries({ queryKey: ['state'] })).catch((e) => addNote(e.message, 'error'))
+  }
+  const onToolsToggle = (on: boolean) => {
+    setToolsOn(on)
+    void endpoints.setTools(on).catch((e) => addNote(e.message, 'error'))
+  }
+  const onRagToggle = (on: boolean) => {
+    setRagOn(on)
+    void endpoints
+      .setRag(on)
+      .then((d) => setRagWarm(!!d.rag_warm))
+      .catch((e) => addNote(e.message, 'error'))
+  }
+
+  const newConversation = async () => {
+    try {
+      await endpoints.reset()
+      resetChat()
+      setChips([])
+      qc.invalidateQueries({ queryKey: ['history'] })
+      message.success('已开始新对话')
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* 头部（v2.16 对齐旧版布局）：标题 → 导师 → 警告 | 项目/模型徽章 → 新对话/会话/状态 → RAG → 工具 → 管理后台 */}
+      <header className="flex flex-wrap items-center gap-2 border-b border-border bg-panel px-4 py-2">
+        <h1 className="luna-title">GleamLM 露娜智能体</h1>
+        <Select
+          size="small"
+          value={style}
+          onChange={onStyleChange}
+          style={{ width: 230 }}
+          options={personas.map((p) => ({
+            value: p.id,
+            label: p.subject ? `${p.name}【${p.subject} · ${p.role}】` : `${p.name}【${p.role}】`,
+          }))}
+        />
+        <div className="flex-1" />
+        <ProjectBadge projectRoot={info?.project_root ?? '…'} />
+        <ModelMenu />
+        <Tooltip title="新对话">
+          <Button size="small" icon={<MessageOutlined />} aria-label="新对话" onClick={() => void newConversation()} />
+        </Tooltip>
+        <Tooltip title="会话记录">
+          <Button size="small" icon={<HistoryOutlined />} aria-label="会话记录" onClick={() => setSessionsOpen(true)} />
+        </Tooltip>
+        <Tooltip title="状态机流转">
+          <button
+            aria-label="状态机流转"
+            onClick={() => setStateOpen(true)}
+            style={{ color: stateColor(stateData?.current || 'idle') }}
+            className="flex h-7 w-7 flex-none items-center justify-center rounded-md border border-border bg-panel text-sm transition-colors hover:border-accent"
+          >
+            <ApartmentOutlined />
+          </button>
+        </Tooltip>
+        <Tooltip title="RAG 知识库检索">
+          <button
+            aria-label="RAG 知识库检索"
+            onClick={() => onRagToggle(!ragOn)}
+            className={`flex h-7 flex-none items-center rounded-md border border-border bg-panel px-2 text-xs font-bold transition-colors hover:border-accent ${
+              !ragOn ? 'text-dim' : ragWarm ? 'text-[#2ecc71]' : 'animate-pulse text-[#f0c674]'
+            }`}
+          >
+            RAG
+          </button>
+        </Tooltip>
+        <Tooltip title={toolsOn ? '关闭工具调用' : '开启工具调用'}>
+          <button
+            aria-label="工具调用开关"
+            onClick={() => onToolsToggle(!toolsOn)}
+            className={`flex h-7 w-7 flex-none items-center justify-center rounded-md border border-border bg-panel text-sm transition-colors hover:border-accent ${
+              toolsOn ? 'text-[#2ecc71]' : 'text-dim'
+            }`}
+          >
+            <ToolOutlined />
+          </button>
+        </Tooltip>
+        <Link to="/admin" className="text-xs text-dim hover:text-accent">
+          管理后台
+        </Link>
+      </header>
+
+      <main className="relative flex flex-1 overflow-hidden">
+        <div ref={scrollRef} className="flex-1 overflow-y-auto px-5 py-4">
+          <div className="mx-auto flex max-w-5xl flex-col gap-4">
+            {messages.map((m, i) => (
+              <ChatBubble
+                key={i}
+                role={m.role === 'user' ? 'user' : 'bot'}
+                avatar={m.role === 'assistant' ? AVATAR(style) : undefined}
+                mentorName={personas.find((p) => p.id === style)?.name}
+                phase={phase}
+                style={style}
+              >
+                {m.role === 'user' ? m.content : <MessageContent content={m.content} />}
+              </ChatBubble>
+            ))}
+            <TodoPanel />
+            {notes.map((n, i) => (
+              <div
+                key={i}
+                className={`rounded-lg px-3 py-1.5 text-xs ${
+                  n.kind === 'error'
+                    ? 'bg-red-500/10 text-red-300'
+                    : n.kind === 'queue'
+                      ? 'bg-amber-500/10 text-amber-300'
+                      : 'bg-accent/10 text-dim'
+                }`}
+              >
+                {n.text}
+              </div>
+            ))}
+          </div>
+        </div>
+        {/* 工具调用记录：右侧悬浮卡（v2.16）——与主页面分离，固定不随聊天滚动，自带滚动条 */}
+        <aside className="absolute right-3 top-3 z-20 hidden w-[300px] flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-lg md:flex">
+          <div className="px-3 pt-2.5 text-xs font-bold text-dim">调用记录</div>
+          <div className="max-h-[50vh] overflow-y-auto px-3 py-2">
+            {tools.length === 0 ? (
+              <div className="text-xs text-dim">（暂无工具调用）</div>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {tools.map((t) => (
+                  <ToolCard key={t.id} entry={t} />
+                ))}
+              </div>
+            )}
+          </div>
+        </aside>
+      </main>
+
+      {/* 输入栏（v2.16 对齐旧版布局）：设置 → 输入框 → 阶段切换 → 附件 → 语音 → 发送 → 计量条 */}
+      <footer
+        className={`flex items-center gap-2 border-t border-border bg-panel px-4 py-3 ${
+          phase === 'plan' ? 'phase-plan' : 'phase-execute'
+        }`}
+      >
+        <Tooltip title="设置（模型 / API / 账号与学员 / 外观）">
+          <Button size="small" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} />
+        </Tooltip>
+        <Input
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onPressEnter={(e) => {
+            if (!(e.nativeEvent as KeyboardEvent).isComposing) doSend()
+          }}
+          placeholder={busy ? '当前任务进行中，回车排队…' : '问我任何问题…'}
+          autoComplete="off"
+        />
+        <div className={phase === 'plan' ? 'phase-seg-plan' : 'phase-seg-execute'}>
+          <Segmented
+            size="small"
+            value={phase}
+            onChange={(v) => onPhaseChange(v as string)}
+            options={[
+              { value: 'plan', label: '规划' },
+              { value: 'execute', label: '执行' },
+            ]}
+          />
+        </div>
+        <AttachButton chips={chips} setChips={setChips} />
+        <VoiceInput onText={(t) => setInput((v) => (v ? v + t : t))} />
+        <button
+          aria-label={busy ? '停止' : '发送'}
+          title={busy ? '停止' : '发送'}
+          onClick={busy ? stop : doSend}
+          className={`flex h-10 w-10 flex-none items-center justify-center rounded-xl border border-border bg-panel text-xl font-black transition-colors hover:border-accent ${
+            phase === 'plan' ? 'text-[#ffb454]' : 'text-[#2ecc71]'
+          }`}
+        >
+          {busy ? '⏹' : '⮝'}
+        </button>
+        <UsageMeter />
+      </footer>
+
+      <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SessionsPanel open={sessionsOpen} onClose={() => setSessionsOpen(false)} />
+      <StatePanel open={stateOpen} onClose={() => setStateOpen(false)} />
+
+      {pendingConfirm && <ConfirmModal detail={pendingConfirm.detail} onResolve={resolveConfirm} />}
+      {pendingAsk && (
+        <AskModal
+          question={pendingAsk.question}
+          options={pendingAsk.options}
+          multi={pendingAsk.multi}
+          allowSkip={pendingAsk.allowSkip}
+          onResolve={resolveAsk}
+        />
+      )}
+    </div>
+  )
+}

@@ -19,7 +19,7 @@ luna_agent/
 ├── config.yaml             # 单一 YAML 配置（模型/权限/快照/记忆/日志/认证/安全）
 ├── auth_users.json         # 多学员账号（运行时生成；首个注册用户=管理员）
 ├── imported_personas/      # 自定义导师模板（导入生成，仅管理员；热刷新免重启）
-├── static/index.html       # 单页前端（无构建工具，SSE 流式 + 语音输入 + 设置面板 + 登录遮罩 + 外观主题）
+├── frontend/                # React 18 + Vite + TS 前端（v2.16 重写；npm run build → dist/ 由 server 托管）
 ├── data/
 │   └── chinese_words.json  # 语文字词受控题库（多音字/形近字/易错成语，人工核对；知识库不随代码分发，实际使用请放置/替换自有题库）
 ├── prompts/

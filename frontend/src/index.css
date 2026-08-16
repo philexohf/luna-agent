@@ -1,0 +1,122 @@
+@import "tailwindcss";
+
+/* ── 露娜主题系统（v2.16）：CSS 变量 = 唯一事实源 ──
+   Tailwind 自由区用 var(--color-*) 映射 utility；AntD 组件经
+   src/lib/theme.ts 的 antdTokens() 从同一组变量生成 token。
+   四主题：moon（月夜）/ dawn（晨曦）/ forest（森林）/ plain（简约）。
+   主题切换 = html[data-theme] 换类，仅此一处。 */
+
+:root,
+html[data-theme="moon"] {
+  --bg: #0f1117;
+  --panel: #171a23;
+  --border: #262b3a;
+  --text: #e6e9f0;
+  --dim: #8b93a7;
+  --accent: #5b8cff;
+  --bg-image: none; /* 背景图案（用户自定义，inline style 覆盖） */
+  --bg-opacity: 0.7; /* 图案不透明度 0~1（0=不可见） */
+}
+
+html[data-theme="dawn"] {
+  --bg: #fdf6ee;
+  --panel: #ffffff;
+  --border: #e8dcc8;
+  --text: #3a3226;
+  --dim: #93866e;
+  --accent: #e07a5f;
+}
+
+html[data-theme="forest"] {
+  --bg: #0e1512;
+  --panel: #16211c;
+  --border: #27382f;
+  --text: #e2efe6;
+  --dim: #8ba494;
+  --accent: #4caf7d;
+}
+
+html[data-theme="plain"] {
+  --bg: #f7f8fa;
+  --panel: #ffffff;
+  --border: #e2e5ea;
+  --text: #1f2430;
+  --dim: #6b7280;
+  --accent: #3b82f6;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+/* ── 背景图案层（v2.16 对齐旧版 bgLayer）：固定覆盖、不拦截交互，
+   主体内容 #root 置于其上；透明度由 --bg-opacity 控制 ── */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background-image: var(--bg-image);
+  background-size: cover;
+  background-position: center;
+  opacity: var(--bg-opacity);
+  pointer-events: none;
+  z-index: 0;
+}
+#root {
+  position: relative;
+  z-index: 1;
+}
+
+/* Tailwind v4 主题映射：自由定制区直接写 bg-bg/text-text/border-border/accent-accent */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-dim: var(--dim);
+  --color-accent: var(--accent);
+}
+
+/* ── 标题炫光（v2.16 对齐旧版）：渐变文字流光 + ✦ 呼吸 ── */
+.luna-title {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  background: linear-gradient(90deg, #8fb3ff, #5b8cff, #b48cff, #8fb3ff);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: luna-shine 3.5s linear infinite;
+}
+.luna-title::after {
+  content: "✦";
+  margin-left: 8px;
+  font-size: 12px;
+  color: #b48cff;
+  animation: luna-pulse 2s ease-in-out infinite;
+}
+@keyframes luna-shine {
+  to { background-position: 200% center; }
+}
+@keyframes luna-pulse {
+  50% { opacity: 0.3; }
+}
+
+/* ── 阶段颜色逻辑（v2.16 对齐旧版）：规划黄 / 执行绿 ── */
+.phase-seg-plan .ant-segmented-item-selected { color: #ffb454; }
+.phase-seg-execute .ant-segmented-item-selected { color: #2ecc71; }
+.phase-plan .ant-input:focus,
+.phase-plan .ant-input-focused { border-color: #ffb454; box-shadow: 0 0 0 3px rgba(255, 180, 84, 0.15); }
+.phase-execute .ant-input:focus,
+.phase-execute .ant-input-focused { border-color: #2ecc71; box-shadow: 0 0 0 3px rgba(46, 204, 113, 0.15); }
+
+/* ── 消息正文排版（v2.16）：横线弱化（段落缩进已回退） ── */
+.break-words hr { border: none; border-top: 1px solid var(--border); opacity: 0.5; margin: 1em auto; width: 50%; }

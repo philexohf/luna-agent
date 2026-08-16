@@ -4,7 +4,7 @@
   python luna_agent/server.py --port 8000
   python luna_agent/server.py --provider qwen --model qwen-plus
 
-前端: luna_agent/static/index.html（单页，无构建工具），通过 SSE 接收流式响应。
+前端: frontend/（React 18 + Vite 构建产物 frontend/dist），通过 SSE 接收流式响应。
 """
 
 import argparse
@@ -228,28 +228,32 @@ _AUTH_WHITELIST = {"/", "/api/login", "/api/register"}
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):
     path = request.url.path
+    ip = request.client.host if request.client else "unknown"
+    uid: str | None = None
 
-    # 1. 速率限制（仅 API）
-    if path.startswith("/api/"):
-        key = request.client.host if request.client else "unknown"
-        if not _rate_limiter.allow(key):
-            return JSONResponse({"ok": False, "error": "请求过于频繁，请稍后再试"}, status_code=429)
-
-    # 2. 认证（白名单与静态资源外全部要求 Bearer token）；token 中 uid 注入请求上下文
-    # <img> 标签无法携带 Authorization——render 产物走图片直连放行（低敏展示资源）
-    if _auth_mode == "enabled" and path not in _AUTH_WHITELIST \
-            and not path.startswith("/static") and not path.startswith("/data/generated"):
+    # 1. 认证（先于限流，v2.17：限流 key 升级为「用户」维度——同 IP 的
+    #    多用户/多标签页不再共享每分钟配额，学员间互不挤占）
+    if _auth_mode == "enabled" and path.startswith("/api/") and path not in _AUTH_WHITELIST:
         header = request.headers.get("authorization", "")
         token = header[7:] if header.startswith("Bearer ") else ""
         uid = _auth_signer.verify_user(token) if _auth_signer else None
         # v2.14：账号删除即吊销——token 验签通过但用户已不存在（管理员删学员）时拒绝
         if uid is not None and _user_store is not None and uid != "default" and not _user_store.has_user(uid):
             uid = None
+        _request_user.set(uid or "default")
         if uid is None:
+            # 匿名/失效 token：按 IP 限流后 401（防爆破；正常用户不受拖累）
+            if not _rate_limiter.allow(ip):
+                return JSONResponse({"ok": False, "error": "请求过于频繁，请稍后再试"}, status_code=429)
             return JSONResponse({"ok": False, "error": "未认证或登录已过期"}, status_code=401)
-        _request_user.set(uid)
     else:
         _request_user.set("default")
+
+    # 2. 速率限制（仅 API；key：已认证用户 → uid，匿名/白名单 → IP）
+    if path.startswith("/api/"):
+        key = uid or ip
+        if not _rate_limiter.allow(key):
+            return JSONResponse({"ok": False, "error": "请求过于频繁，请稍后再试"}, status_code=429)
 
     response = await call_next(request)
 
@@ -647,18 +651,43 @@ def sse_pack(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+_FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
+
+_BUILD_HINT_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><title>露娜智能体</title></head>
+<body style="background:#0f1117;color:#e6e9f0;font-family:Segoe UI,Microsoft YaHei,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh">
+<div style="text-align:center"><h2>前端未构建</h2><p style="color:#8b93a7">请运行：<code>cd frontend && npm install && npm run build</code></p></div>
+</body></html>"""
+
+
+def _frontend_index() -> Response:
+    """根页面：React 构建产物；未构建时给出构建指引（旧静态页已于 v2.16 移除）。"""
+    dist_index = _FRONTEND_DIST / "index.html"
+    if dist_index.is_file():
+        return FileResponse(dist_index, headers={"Cache-Control": "no-store"})
+    return Response(content=_BUILD_HINT_HTML, media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/")
-def index() -> FileResponse:
-    static = Path(__file__).resolve().parent / "static" / "index.html"
-    return FileResponse(static, headers={"Cache-Control": "no-store"})
+def index() -> Response:
+    return _frontend_index()
 
 
-_STATIC_DIR = Path(__file__).resolve().parent / "static"
-app.mount(
-    "/static",
-    StaticFiles(directory=_STATIC_DIR),
-    name="static",
-)
+# v2.16 修复：dist 存在但未构建（无 assets 子目录）时 StaticFiles 初始化即崩——
+# 条件必须检查 assets 目录本身，而非 dist
+if (_FRONTEND_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
+
+
+@app.get("/favicon.svg")
+def favicon() -> FileResponse:
+    """站点图标（v2.16）：优先 React 构建产物，回退 frontend/public（Vite 构建会复制 public/）。
+
+    无此路由时 /favicon.svg 会被 SPA fallback 吞成 index.html。
+    """
+    for p in (_FRONTEND_DIST / "favicon.svg", Path(__file__).resolve().parent / "frontend" / "public" / "favicon.svg"):
+        if p.is_file():
+            return FileResponse(p)
+    raise HTTPException(status_code=404)
 
 _IMAGES_DIR = Path(__file__).resolve().parent / "images"
 if _IMAGES_DIR.is_dir():
@@ -672,9 +701,9 @@ app.mount("/data/generated", StaticFiles(directory=_GENERATED_DIR), name="genera
 
 @app.middleware("http")
 async def no_cache_static(request, call_next):
-    """静态资源（页面/JS/CSS/头像）一律 no-store，避免浏览器缓存旧文件。"""
+    """静态资源（头像等）一律 no-store，避免浏览器缓存旧文件。"""
     response = await call_next(request)
-    if request.url.path.startswith(("/images/", "/static/")):
+    if request.url.path.startswith("/images/"):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -1294,6 +1323,21 @@ def export_session(session_id: str) -> Response:
 
 
 # ────────────────────────────────────────────
+
+
+@app.get("/{full_path:path}")
+def spa_fallback(full_path: str) -> Response:
+    """SPA 路由回退（v2.16）：/learn、/admin 等前端路由直达 React 壳。
+
+    /api 前缀保持 API 语义（404 而非页面）；静态挂载（/assets、
+    /images、/data/generated）先于本路由注册，不会被吞。
+    """
+    if full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail=f"接口不存在: {full_path}")
+    dist_index = _FRONTEND_DIST / "index.html"
+    if dist_index.is_file():
+        return FileResponse(dist_index, headers={"Cache-Control": "no-store"})
+    return Response(content=_BUILD_HINT_HTML, media_type="text/html", headers={"Cache-Control": "no-store"})
 
 
 def parse_args() -> argparse.Namespace:

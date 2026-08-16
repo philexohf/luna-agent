@@ -1,0 +1,170 @@
+import { api, apiPost, getToken } from './client'
+import type { ChatMessage, InfoResponse, Persona, TodoItem, UsageResponse } from './types'
+
+export interface SettingsResponse {
+  llm: {
+    provider: string
+    model: string
+    base_url: string
+    context_tokens: number
+    providers: Array<{
+      id: string
+      model: string
+      context_tokens: number
+      has_api_key: boolean
+      models: Array<{ id: string; label: string }>
+    }>
+  }
+  has_api_key: boolean
+  auth: {
+    enabled: boolean
+    has_password: boolean
+    has_admin: boolean
+    username: string
+    is_admin: boolean
+  }
+}
+
+export interface SessionSummary {
+  id: string
+  title: string
+  style: string
+  phase: string
+  created_at: string
+  message_count: number
+}
+
+export interface UserRow {
+  username: string
+  role: 'admin' | 'learner'
+  created: string
+}
+
+export interface UploadRow {
+  file_id: string
+  name: string
+  size: number
+  created: string
+}
+
+export interface AuditItem {
+  ts?: string
+  created_at?: string
+  event_type?: string
+  summary?: string
+  detail?: string | object
+}
+
+export const endpoints = {
+  info: () => api<InfoResponse>('/api/info'),
+  personas: () => api<{ personas: Persona[]; current: string }>('/api/personas'),
+  history: () => api<{ messages: ChatMessage[]; style: string; phase: string }>('/api/history'),
+  usageToday: () => api<UsageResponse>('/api/usage?today=1'),
+  state: () => api<{ current: string; history: Array<{ from: string; to: string; reason: string }> }>('/api/state'),
+  settings: () => api<SettingsResponse>('/api/settings'),
+  audit: (days = 7) => api<{ total: number; items: AuditItem[] }>(`/api/audit?days=${days}`),
+
+  setStyle: (style: string) => apiPost<{ ok: boolean }>('/api/style', { style }),
+  setPhase: (phase: string) => apiPost<{ ok: boolean }>('/api/phase', { phase }),
+  setTools: (enabled: boolean) => apiPost<{ ok: boolean; tools_enabled: boolean }>('/api/tools', { enabled }),
+  setRag: (enabled: boolean) =>
+    apiPost<{ ok: boolean; rag_enabled?: boolean; rag_warm?: boolean }>('/api/rag', { enabled }),
+  reset: () => apiPost<{ ok: boolean }>('/api/reset', {}),
+  setModel: (overrides: { provider?: string; model?: string; base_url?: string; context_tokens?: number }) =>
+    apiPost<{ ok: boolean; error?: string; provider: string; model: string; base_url: string }>('/api/model', overrides),
+  setKey: (api_key: string) => apiPost<{ ok: boolean; error?: string }>('/api/key', { api_key }),
+  setProject: (path: string) => apiPost<{ ok: boolean; error?: string; project_root: string }>('/api/project', { path }),
+  browseFolder: () => apiPost<{ ok: boolean; path: string | null }>('/api/browse-folder', {}),
+
+  login: (username: string, password: string) =>
+    apiPost<{ ok: boolean; token: string | null; username?: string; error?: string }>('/api/login', {
+      username,
+      password,
+    }),
+  register: (username: string, password: string) =>
+    apiPost<{ ok: boolean; error?: string }>('/api/register', { username, password }),
+  confirm: (id: string, allow: boolean) => apiPost<{ ok: boolean }>('/api/confirm', { id, allow }),
+  answer: (id: string, answer: string | null, skipped: boolean) =>
+    apiPost<{ ok: boolean }>('/api/answer', { id, answer, skipped }),
+
+  users: () => api<{ users: UserRow[]; admin: string; is_admin: boolean }>('/api/users'),
+  createUser: (username: string, password: string) =>
+    apiPost<{ ok: boolean; username: string; error?: string }>('/api/users', { username, password }),
+  resetUserPassword: (username: string, new_password: string) =>
+    apiPost<{ ok: boolean; error?: string }>(`/api/users/${encodeURIComponent(username)}/password`, { new_password }),
+  deleteUser: (username: string, purge: boolean) =>
+    api<{ ok: boolean; error?: string; purged_files?: { removed: number } }>(
+      `/api/users/${encodeURIComponent(username)}${purge ? '?purge=1' : ''}`,
+      { method: 'DELETE' },
+    ),
+
+  personasImport: (payload: { json_template?: string; markdown?: string }) =>
+    apiPost<{ ok: boolean; error?: string; id?: string; name?: string; subject?: string }>(
+      '/api/personas/import',
+      payload,
+    ),
+  personaExport: (pid: string) => api<{ ok: boolean; error?: string; markdown?: string }>(`/api/personas/export/${pid}`),
+
+  uploads: () => api<{ uploads: UploadRow[] }>('/api/uploads'),
+  deleteUpload: (file_id: string) =>
+    api<{ ok: boolean }>(`/api/uploads/${encodeURIComponent(file_id)}`, { method: 'DELETE' }),
+
+  sessions: () => api<{ sessions: SessionSummary[]; current_style: string }>('/api/sessions'),
+  saveSession: (title: string) => apiPost<{ ok: boolean; session_id: string }>('/api/sessions', { title }),
+  loadSession: (session_id: string) =>
+    apiPost<{ ok: boolean; phase: string; style: string }>(`/api/sessions/${encodeURIComponent(session_id)}/load`, {}),
+  deleteSession: (session_id: string) =>
+    api<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(session_id)}`, { method: 'DELETE' }),
+  exportSessionUrl: (session_id: string) => `/api/sessions/${encodeURIComponent(session_id)}/export`,
+}
+
+/** 附件上传（multipart）。 */
+export async function uploadFile(file: File): Promise<{ ok: boolean; error?: string; file_id?: string; name?: string }> {
+  const form = new FormData()
+  form.append('file', file)
+  const headers = new Headers()
+  const token = getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const resp = await fetch('/api/upload', { method: 'POST', headers, body: form })
+  if (!resp.ok) {
+    let message = `HTTP ${resp.status}`
+    try {
+      const d = await resp.json()
+      message = d.error || message
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, error: message }
+  }
+  return (await resp.json()) as { ok: boolean; file_id: string; name: string }
+}
+
+/** 会话导出（带 token 下载）。 */
+export async function downloadSessionExport(session_id: string) {
+  const headers = new Headers()
+  const token = getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const resp = await fetch(endpoints.exportSessionUrl(session_id), { headers })
+  if (!resp.ok) throw new Error(`导出失败（${resp.status}）`)
+  const blob = await resp.blob()
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = `luna_chat_${session_id}.md`
+  a.click()
+  URL.revokeObjectURL(a.href)
+}
+
+/** 聊天 SSE：直接返回 fetch 的 Response，由 useChatStream 解析。 */
+export function chatStream(message: string, attachments: string[] = [], signal?: AbortSignal) {
+  const headers = new Headers({ 'Content-Type': 'application/json' })
+  const token = getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  return fetch('/api/chat', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ message, attachments }),
+    signal,
+  })
+}
+
+export type { TodoItem }

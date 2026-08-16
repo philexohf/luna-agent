@@ -1,0 +1,81 @@
+import { useEffect, useState } from 'react'
+import { Button, Popover, Select, message } from 'antd'
+import { DownOutlined } from '@ant-design/icons'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { endpoints } from '../api/endpoints'
+
+/** 模型快速切换（v2.16 阶段 2）：provider 目录 + 多模型 provider 子模型。 */
+export function ModelMenu() {
+  const qc = useQueryClient()
+  const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: endpoints.settings })
+  const { data: info } = useQuery({ queryKey: ['info'], queryFn: endpoints.info })
+  const [open, setOpen] = useState(false)
+  const [provider, setProvider] = useState('')
+  const [model, setModel] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    if (settings) {
+      setProvider(settings.llm.provider)
+      setModel(settings.llm.model || undefined)
+    }
+  }, [settings])
+
+  const providers = settings?.llm.providers ?? []
+  const current = providers.find((p) => p.id === provider)
+
+  const apply = async () => {
+    try {
+      const d = await endpoints.setModel({ provider: provider || undefined, model: model || undefined })
+      message.success(`已切换: ${d.provider} / ${d.model}`)
+      setOpen(false)
+      qc.invalidateQueries({ queryKey: ['info'] })
+      qc.invalidateQueries({ queryKey: ['settings'] })
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      trigger="click"
+      content={
+        <div className="flex w-[260px] flex-col gap-2">
+          <Select
+            size="small"
+            value={provider}
+            onChange={(v) => {
+              setProvider(v)
+              const p = providers.find((x) => x.id === v)
+              setModel(p?.models.length === 1 ? p.models[0].id : undefined)
+            }}
+            options={providers.map((p) => ({
+              value: p.id,
+              label: `${p.id}${p.has_api_key ? '' : '（无 Key）'}`,
+            }))}
+          />
+          {current && current.models.length > 1 && (
+            <Select
+              size="small"
+              value={model}
+              onChange={setModel}
+              options={current.models.map((m) => ({ value: m.id, label: m.label }))}
+            />
+          )}
+          <Button size="small" type="primary" onClick={() => void apply()}>
+            应用（保留对话）
+          </Button>
+        </div>
+      }
+    >
+      <span
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-[#20242f] px-2.5 py-1 text-xs text-text hover:border-accent"
+        title="点击切换模型（保留对话）；API Key 在设置面板"
+      >
+        <span className={`h-1.5 w-1.5 rounded-full ${info?.has_api_key ? 'bg-emerald-400' : 'bg-[#c06a9f]'}`} />
+        模型: {info?.model ?? '…'} <DownOutlined className="text-[10px]" />
+      </span>
+    </Popover>
+  )
+}

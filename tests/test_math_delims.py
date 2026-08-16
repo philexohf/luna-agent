@@ -1,4 +1,4 @@
-r"""公式保护管道规格测试 — v2.15（与 static/index.html 中正则保持同步）。
+r"""公式保护管道规格测试 — v2.15（与 frontend/src/lib/math.ts 中正则保持同步）。
 
 管线：normalizeBrackets（孤立 [ ] 行 → $$）→ extractMath（抽出公式，内部换行压空格；
 围栏代码块整体保护；裸圆括号按 LaTeX 命令白名单容错）→ marked（此处仅模拟占位）→ restore。
@@ -13,11 +13,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# 与 static/index.html 的 _normalizeMathBrackets 完全一致
+# 与 frontend/src/lib/math.ts 的 normalizeMathBrackets 完全一致
 _BRACKET_LINES = [(re.compile(r"^[ \t]*\[[ \t]*$", re.M), "$$"),
                   (re.compile(r"^[ \t]*\][ \t]*$", re.M), "$$")]
 
-# 与 static/index.html 的 _extractMath 完全一致
+# 与 frontend/src/lib/math.ts 的 extractMath 完全一致
 _FENCE_RE = re.compile(r"```[\s\S]*?(?:```|$)")
 _DELIM_RE = re.compile(r"\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$")
 _INLINE_CMD = (
