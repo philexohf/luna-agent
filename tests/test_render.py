@@ -91,6 +91,114 @@ class TestDiskIORejected:
         )
         assert _validate_plot_code(code) is None
 
+
+class TestCv2Whitelist:
+    """v2.15 cv2 受限白名单：纯计算放行，IO/GUI/相机/模型加载全禁。"""
+
+    def test_cv2_compute_allowed(self):
+        code = (
+            "import cv2\n"
+            "blur = cv2.GaussianBlur(img, (3, 3), 0)\n"
+            "gray = cv2.cvtColor(blur, cv2.COLOR_BGR2GRAY)\n"
+            "edges = cv2.Canny(gray, 50, 150)\n"
+            "plt.imshow(edges, cmap='gray')"
+        )
+        assert _validate_plot_code(code) is None
+
+    def test_cv2_imread_rejected(self):
+        assert "禁止调用" in _validate_plot_code("import cv2\ncv2.imread('x.png')")
+
+    def test_cv2_imwrite_rejected(self):
+        assert "禁止调用" in _validate_plot_code("import cv2\ncv2.imwrite('C:/x.png', img)")
+
+    def test_cv2_imshow_rejected(self):
+        assert "cv2.imshow" in _validate_plot_code("import cv2\ncv2.imshow('w', img)")
+
+    def test_plt_imshow_allowed(self):
+        assert _validate_plot_code("import matplotlib.pyplot as plt\nplt.imshow(img, cmap='gray')") is None
+
+    def test_cv2_videocapture_rejected(self):
+        assert "禁止调用" in _validate_plot_code("import cv2\ncv2.VideoCapture(0)")
+
+    def test_cv2_dnn_rejected(self):
+        assert "禁止" in _validate_plot_code("import cv2\ncv2.dnn.readNet('m.weights')")
+
+
+class TestImagePath:
+    """v2.15 image_path：项目图校验注入 + 直接展示 + 越界/魔数拒绝。"""
+
+    def _mk_image(self, root: Path, rel: str = "image/photo.png") -> Path:
+        import cv2
+        import numpy as np
+
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        img = np.zeros((60, 80, 3), dtype="uint8")
+        cv2.rectangle(img, (10, 10), (70, 50), (0, 200, 0), 3)
+        cv2.imwrite(str(p), img)
+        return p
+
+    def test_display_image_only(self, tmp_path):
+        root = tmp_path / "proj"
+        self._mk_image(root)
+        gdir = str(tmp_path / "generated")
+        result = render_handler({"image_path": "image/photo.png"}, generated_dir=gdir, project_root=str(root))
+        assert result.startswith("[render] 已展示图片")
+        assert result.endswith(".png)")
+
+    def test_canny_end_to_end(self, tmp_path):
+        root = tmp_path / "proj"
+        self._mk_image(root)
+        gdir = str(tmp_path / "generated")
+        code = (
+            "blur = cv2.GaussianBlur(img, (3, 3), 0)\n"
+            "gray = cv2.cvtColor(blur, cv2.COLOR_BGR2GRAY)\n"
+            "edges = cv2.Canny(gray, 50, 150)\n"
+            "plt.imshow(edges, cmap='gray')"
+        )
+        result = render_handler({"image_path": "image/photo.png", "code": code},
+                                generated_dir=gdir, project_root=str(root))
+        assert result.startswith("[render] 已生成图像")
+        fname = result.split("![", 1)[1].split("]", 1)[0]
+        p = Path(gdir) / fname
+        assert p.is_file() and p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+    def test_path_traversal_rejected(self, tmp_path):
+        root = tmp_path / "proj"
+        self._mk_image(root)
+        gdir = str(tmp_path / "generated")
+        result = render_handler({"image_path": "../outside.png", "code": "plt.plot([1])"},
+                                generated_dir=gdir, project_root=str(root))
+        assert "越出项目作用域" in result
+
+    def test_bad_extension_rejected(self, tmp_path):
+        root = tmp_path / "proj"
+        (root / "f.txt").parent.mkdir(parents=True, exist_ok=True)
+        (root / "f.txt").write_text("hello", encoding="utf-8")
+        result = render_handler({"image_path": "f.txt", "code": "plt.plot([1])"},
+                                generated_dir=str(tmp_path / "g"), project_root=str(root))
+        assert "不支持的图片格式" in result
+
+    def test_magic_mismatch_rejected(self, tmp_path):
+        root = tmp_path / "proj"
+        p = root / "fake.png"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"this is not a png at all, just text")
+        result = render_handler({"image_path": "fake.png", "code": "plt.plot([1])"},
+                                generated_dir=str(tmp_path / "g"), project_root=str(root))
+        assert "魔数嗅探拒绝" in result
+
+    def test_missing_file_reported(self, tmp_path):
+        root = tmp_path / "proj"
+        root.mkdir(parents=True, exist_ok=True)
+        result = render_handler({"image_path": "nope.png", "code": "plt.plot([1])"},
+                                generated_dir=str(tmp_path / "g"), project_root=str(root))
+        assert "不存在" in result
+
+    def test_no_code_no_image_reported(self, tmp_path):
+        result = render_handler({}, generated_dir=str(tmp_path / "g"), project_root=str(tmp_path / "p"))
+        assert "缺少 code" in result
+
     def test_eval_exec_rejected(self):
         assert "禁止调用" in _validate_plot_code("eval('1+1')")
         assert "禁止调用" in _validate_plot_code("exec('x=1')")

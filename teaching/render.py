@@ -17,14 +17,28 @@ import time
 import uuid
 from typing import Any
 
+from luna_agent.core.path_scope import validate_path_scope
+
 MAX_CODE_CHARS = 4000
 DEFAULT_TIMEOUT = 15
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
+MAX_INPUT_IMAGE_BYTES = 5 * 1024 * 1024
 TTL_SECONDS = 24 * 3600
 _MAX_OUTPUT_CHARS = 4000
 _PLOT_FILENAME = "plot_code.py"
 
-_ALLOWED_ROOT_IMPORTS = {"matplotlib", "numpy", "pandas", "math", "random", "cmath", "scipy"}
+_ALLOWED_ROOT_IMPORTS = {"matplotlib", "numpy", "pandas", "math", "random", "cmath", "scipy", "cv2"}
+# 输入图片扩展名白名单（svg 排除：可内嵌脚本，不进入展示管道）
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+# 魔数嗅探：扩展名 → 头部字节（防把任意文件当图片外发）
+_IMAGE_MAGIC = {
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".webp": (b"RIFF",),
+    ".bmp": (b"BM",),
+    ".gif": (b"GIF8",),
+}
 _BLOCKED_NAMES = {
     "open", "eval", "exec", "compile", "input", "__import__", "getattr", "setattr",
     "delattr", "globals", "locals", "vars", "breakpoint", "help", "exit", "quit",
@@ -42,6 +56,15 @@ _BLOCKED_ATTRS = {
     "savetxt", "loadtxt", "genfromtxt", "fromfile", "tofile",
     "savez", "save", "load", "savemat", "loadmat", "io",
     "savefig",
+    # cv2 受限白名单（v2.15 图像处理演示）：纯计算 API 放行，IO/GUI/相机/模型加载全禁。
+    # imread/imwrite 可读写任意绝对路径（信息泄露 + 写盘洞）；imshow 需 GUI 会挂死 subprocess；
+    # VideoCapture 开摄像头；dnn 属深度学习推理（未来 AI 功能走专用通道，不在 render 范围）。
+    # 输入图片经 image_path 参数由服务端校验后注入变量 img，模型不得自行读盘。
+    # 注意：imshow 是 matplotlib 展示图像的必需 API（plt.imshow），只禁 cv2.imshow——
+    # 在 Call 分支做精确拦截（本集合不含 imshow）。
+    "imread", "imwrite", "imencode", "imdecode",
+    "waitKey", "destroyAllWindows", "destroyWindow", "namedWindow",
+    "VideoCapture", "VideoWriter", "dnn",
 }
 
 _WRAPPER_TEMPLATE = """\
@@ -62,11 +85,18 @@ try:
     import scipy
 except ImportError:
     scipy = None
-{code}
+{img_preamble}{code}
 if not plt.get_fignums():
     print("NO_FIGURE")
 else:
     plt.savefig({out_path!r}, dpi=100, bbox_inches="tight")
+"""
+
+_IMG_PREAMBLE = """\
+import cv2
+img = cv2.imread({image_path!r})
+if img is None:
+    print("IMG_LOAD_FAILED")
 """
 
 
@@ -94,8 +124,12 @@ def _validate_plot_code(code: str) -> str | None:
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id in _BLOCKED_NAMES:
                 return f"禁止调用: {node.func.id}（渲染工具仅用于绘图，不允许文件/网络/系统操作）"
-            if isinstance(node.func, ast.Attribute) and node.func.attr in _BLOCKED_ATTRS:
-                return f"禁止调用: .{node.func.attr}（渲染工具仅用于绘图）"
+            if isinstance(node.func, ast.Attribute):
+                # cv2.imshow 精确拦截：GUI 窗口在无头 subprocess 里会挂死（plt.imshow 放行）
+                if node.func.attr == "imshow" and isinstance(node.func.value, ast.Name) and node.func.value.id == "cv2":
+                    return "禁止调用: cv2.imshow（GUI 窗口无法在绘图环境中显示，请用 plt.imshow 展示图像）"
+                if node.func.attr in _BLOCKED_ATTRS:
+                    return f"禁止调用: .{node.func.attr}（渲染工具仅用于绘图）"
         elif isinstance(node, ast.Attribute):
             if node.attr in _BLOCKED_ATTRS:
                 return f"禁止访问: .{node.attr}（渲染工具仅用于绘图）"
@@ -104,9 +138,13 @@ def _validate_plot_code(code: str) -> str | None:
     return None
 
 
-def _run_plot_code(code: str, out_path: str, timeout: int) -> tuple[bool, str]:
-    """subprocess 隔离执行绘图代码（临时目录 cwd + 超时 + 输出封顶），PNG 落在 out_path。"""
-    wrapped = _WRAPPER_TEMPLATE.format(code=code, out_path=out_path)
+def _run_plot_code(code: str, out_path: str, timeout: int, image_path: str | None = None) -> tuple[bool, str]:
+    """subprocess 隔离执行绘图代码（临时目录 cwd + 超时 + 输出封顶），PNG 落在 out_path。
+
+    image_path 提供时（服务端已校验的项目图片），注入 `img` 变量（cv2 加载的 BGR 数组）。
+    """
+    preamble = _IMG_PREAMBLE.format(image_path=image_path) if image_path else ""
+    wrapped = _WRAPPER_TEMPLATE.format(img_preamble=preamble, code=code, out_path=out_path)
     with tempfile.TemporaryDirectory(prefix="luna_plot_") as tmp:
         with open(os.path.join(tmp, _PLOT_FILENAME), "w", encoding="utf-8") as f:
             f.write(wrapped)
@@ -159,6 +197,8 @@ def _run_plot_code(code: str, out_path: str, timeout: int) -> tuple[bool, str]:
             return False, f"绘图失败: {tail}"
         if "NO_FIGURE" in "".join(out_buf):
             return False, "代码未创建任何图形（请确保调用了 plt.plot/plt.bar/plt.scatter 等绘图函数）"
+        if "IMG_LOAD_FAILED" in "".join(out_buf):
+            return False, "输入图片加载失败（cv2 无法解码该文件）"
         return True, ""
 
 
@@ -195,18 +235,48 @@ def _cleanup_generated(generated_dir: str, ttl: int = TTL_SECONDS) -> int:
     return removed
 
 
-def render_handler(args: dict[str, Any], generated_dir: str | None = None) -> str:
-    """render 工具 handler：执行 matplotlib 绘图代码，返回图像的 markdown 引用。"""
+def _stage_image(image_path: str, project_root: str | None, generated_dir: str) -> tuple[str, str]:
+    """把项目图片校验后复制进产物目录，供聊天展示（v2.15 图像展示通用管道）。
+
+    安全链：path_scope 越界校验（realpath 展开）→ 扩展名白名单 → 大小 ≤5MB
+    → 魔数嗅探（防把任意文件当图片外发）。返回 (错误文案, 产物文件名)。
+    未来 AI 视觉功能（检测标注图/OCR 结果等）复用本函数，勿另起炉灶。
+    """
+    if not image_path:
+        return "缺少 image_path", ""
+    if project_root is None:
+        return "render 未绑定项目根（project_root 缺失），无法读取项目图片", ""
+    decision = validate_path_scope(image_path, roots=(os.path.abspath(project_root),), cwd=os.path.abspath(project_root))
+    if not decision.allowed:
+        return f"图片路径越出项目作用域: {decision.reason}", ""
+    src = decision.resolved or os.path.abspath(os.path.join(project_root, image_path))
+    if not os.path.isfile(src):
+        return f"图片文件不存在: {image_path}", ""
+    ext = os.path.splitext(src)[1].lower()
+    if ext not in _IMAGE_EXTS:
+        return f"不支持的图片格式: {ext or '(无扩展名)'}（仅允许 {', '.join(sorted(_IMAGE_EXTS))}）", ""
+    size = os.path.getsize(src)
+    if size > MAX_INPUT_IMAGE_BYTES:
+        return "输入图片过大（>5MB）", ""
+    if size == 0:
+        return "输入图片为空文件", ""
+    with open(src, "rb") as f:
+        head = f.read(16)
+    if not any(head.startswith(magic) for magic in _IMAGE_MAGIC.get(ext, ())):
+        return f"文件头与扩展名 {ext} 不符（魔数嗅探拒绝）", ""
+    fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}{ext}"
+    shutil.copyfile(src, os.path.join(generated_dir, fname))
+    return "", fname
+
+
+def render_handler(args: dict[str, Any], generated_dir: str | None = None, project_root: str | None = None) -> str:
+    """render 工具 handler：执行 matplotlib 绘图代码，返回图像的 markdown 引用。
+
+    v2.15 扩展：image_path 提供时服务端校验项目图片并注入变量 img（cv2 BGR 数组）；
+    code 留空且 image_path 提供时 = 直接展示该图片（展示其他工具生成的图像产物）。
+    """
     code = str(args.get("code", "")).strip()
-    if not code:
-        return "参数错误: 缺少 code"
-    if len(code) > MAX_CODE_CHARS:
-        return f"代码过长（> {MAX_CODE_CHARS} 字符）"
-    try:
-        timeout = int(args.get("timeout", DEFAULT_TIMEOUT))
-    except (TypeError, ValueError):
-        timeout = DEFAULT_TIMEOUT
-    timeout = max(1, min(timeout, 20))
+    image_path = str(args.get("image_path", "") or "").strip()
 
     if generated_dir is None:
         generated_dir = os.path.join(
@@ -215,17 +285,38 @@ def render_handler(args: dict[str, Any], generated_dir: str | None = None) -> st
     os.makedirs(generated_dir, exist_ok=True)
     _cleanup_generated(generated_dir)
 
+    staged: str | None = None
+    if image_path:
+        err, staged = _stage_image(image_path, project_root, generated_dir)
+        if err:
+            return (
+                f"[render] 图片读取失败: {err}\n"
+                "[指令] 向学生说明原因：仅能读取教学项目内的图片文件。"
+            )
+
+    if not code:
+        if staged:
+            return f"[render] 已展示图片：\n![{staged}](/data/generated/{staged})"
+        return "参数错误: 缺少 code（或提供 image_path 直接展示图片）"
+    if len(code) > MAX_CODE_CHARS:
+        return f"代码过长（> {MAX_CODE_CHARS} 字符）"
+    try:
+        timeout = int(args.get("timeout", DEFAULT_TIMEOUT))
+    except (TypeError, ValueError):
+        timeout = DEFAULT_TIMEOUT
+    timeout = max(1, min(timeout, 20))
+
     err = _validate_plot_code(code)
     if err:
         return (
             f"[render] 代码未通过安全校验: {err}\n"
-            "[指令] 向学生解释原因：绘图工具只接受纯绘图代码（matplotlib/numpy 等），"
+            "[指令] 向学生解释原因：绘图工具只接受纯绘图代码（matplotlib/numpy/cv2 计算 API 等），"
             "不允许文件读写、网络与系统调用。请改写代码后重试。"
         )
 
     fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.png"
     out_path = os.path.join(generated_dir, fname)
-    ok, message = _run_plot_code(code, out_path, timeout)
+    ok, message = _run_plot_code(code, out_path, timeout, image_path=staged and os.path.join(generated_dir, staged))
     if not ok:
         return (
             f"[render] {message}\n"

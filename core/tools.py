@@ -1043,16 +1043,20 @@ def make_tools(
         ),
         Tool(
             name="render",
-            description="赫尔墨斯速写：执行 matplotlib 绘图代码并把生成的图像展示给学生（v2.15）。"
-            "数学函数图像、物理曲线、科学可视化、编程数据图都用它——讲解图像类内容必须实际画出来，"
-            "严禁凭空描述图形。图像生成后会自动显示在聊天里，你的回复直接对着图讲解即可，"
-            "无需在正文重复粘贴图片链接。仅接受纯绘图代码（matplotlib/numpy/pandas 等），"
-            "不允许文件读写、网络、子进程与系统调用。",
+            description="赫尔墨斯速写：执行 matplotlib/cv2 绘图代码并把生成的图像展示给学生（v2.15）。"
+            "数学函数图像、物理曲线、科学可视化、编程数据图、OpenCV 图像处理演示都用它——"
+            "讲解图像类内容必须实际画出来，严禁凭空描述图形。"
+            "image_path 提供教学项目内图片（服务端校验），以变量 img（cv2 BGR 数组）注入代码；"
+            "code 留空 + image_path = 直接展示图片。图像生成后自动显示在聊天里，"
+            "你的回复直接对着图讲解即可，无需在正文重复粘贴图片链接。"
+            "仅接受纯绘图/图像处理代码（matplotlib/numpy/pandas/scipy/cv2 计算 API），"
+            "不允许文件读写、网络、子进程、GUI 窗口、摄像头与系统调用（含 cv2.imread/imwrite/imshow）。",
             parameters={
-                "code": {"type": "string", "description": "matplotlib 绘图代码（Python，无需 plt.savefig，自动保存）"},
+                "code": {"type": "string", "description": "matplotlib/cv2 绘图代码（Python，无需 plt.savefig，自动保存；image_path 提供时可省略）", "optional": True},
+                "image_path": {"type": "string", "description": "教学项目内的图片路径（如 image/tamamonomae1.png，可选；提供则以 img 变量注入）", "optional": True},
                 "timeout": {"type": "integer", "description": "超时秒数（可选，默认 15，1-20）", "optional": True},
             },
-            handler=lambda args: render_handler(args, generated_dir=generated_dir),
+            handler=lambda args: render_handler(args, generated_dir=generated_dir, project_root=root),
             readonly=True,
         ),
     ]
