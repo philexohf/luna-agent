@@ -34,6 +34,14 @@ _BLOCKED_ATTRS = {
     "system", "popen", "run", "call", "check_output", "Popen",
     "remove", "unlink", "rename", "rmdir", "chdir", "mkdir", "makedirs",
     "environ", "getenv", "putenv", "socket", "connect", "urlopen", "request",
+    # 磁盘 IO（v2.15 补漏）：pandas/numpy/scipy 的读写 API 可写任意绝对路径，
+    # 绕过 cwd 隔离——render 只需内存数据 + 绘图，这些全部禁止。
+    # 产物保存由包装层统一执行（savefig 一并禁止，防用户代码写任意路径）。
+    "to_csv", "to_json", "to_excel", "to_parquet", "to_pickle",
+    "read_csv", "read_json", "read_excel", "read_pickle", "read_sql", "read_table",
+    "savetxt", "loadtxt", "genfromtxt", "fromfile", "tofile",
+    "savez", "save", "load", "savemat", "loadmat", "io",
+    "savefig",
 }
 
 _WRAPPER_TEMPLATE = """\
@@ -79,6 +87,10 @@ def _validate_plot_code(code: str) -> str | None:
             root = (node.module or "").split(".")[0]
             if root not in _ALLOWED_ROOT_IMPORTS:
                 return f"禁止导入模块: {node.module}（仅允许绘图域模块）"
+            # scipy 只放行纯计算子模块（stats/optimize/integrate/special/fft 等），
+            # scipy.io 是磁盘读写入口（savemat/loadmat），v2.15 禁止
+            if root == "scipy" and (node.module or "").startswith("scipy.io"):
+                return f"禁止导入模块: {node.module}（scipy.io 为磁盘读写，仅允许纯计算子模块）"
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id in _BLOCKED_NAMES:
                 return f"禁止调用: {node.func.id}（渲染工具仅用于绘图，不允许文件/网络/系统操作）"

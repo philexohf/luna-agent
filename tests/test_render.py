@@ -42,9 +42,54 @@ class TestStaticValidation:
         err = _validate_plot_code("from os import system")
         assert err and "禁止导入" in err
 
-    def test_savefig_allowed(self):
-        # savefig 不在拦截名单（产物保存由包装层自动做，用户显式 savefig 也不该误伤）
-        assert _validate_plot_code("plt.savefig('out.png')") is None
+    def test_savefig_rejected(self):
+        # 产物保存由包装层统一执行——用户代码调 savefig 可写任意绝对路径，禁止
+        assert "禁止调用" in _validate_plot_code("plt.savefig('C:/x.png')")
+
+
+class TestDiskIORejected:
+    """v2.15 补漏：pandas/numpy/scipy 磁盘读写可写任意绝对路径——全部拒绝。"""
+
+    def test_pandas_to_csv_rejected(self):
+        err = _validate_plot_code("import pandas as pd\npd.DataFrame({'a': [1]}).to_csv('x.csv')")
+        assert "禁止调用" in err and "to_csv" in err
+
+    def test_pandas_read_csv_rejected(self):
+        assert "禁止调用" in _validate_plot_code("import pandas as pd\npd.read_csv('x.csv')")
+
+    def test_numpy_savetxt_rejected(self):
+        assert "禁止调用" in _validate_plot_code("import numpy as np\nnp.savetxt('x.txt', [1])")
+
+    def test_numpy_load_rejected(self):
+        assert "禁止调用" in _validate_plot_code("import numpy as np\nnp.load('x.npy')")
+
+    def test_scipy_io_import_rejected(self):
+        err = _validate_plot_code("from scipy.io import savemat")
+        assert err and "scipy.io" in err
+
+    def test_scipy_io_loadmat_rejected(self):
+        assert "禁止调用" in _validate_plot_code("import scipy.io\nscipy.io.loadmat('x.mat')")
+
+    def test_scipy_stats_allowed(self):
+        code = (
+            "import scipy.stats as st\n"
+            "import numpy as np\n"
+            "x = np.linspace(-4, 4, 100)\n"
+            "y = st.norm.pdf(x)\n"
+            "plt.plot(x, y)"
+        )
+        assert _validate_plot_code(code) is None
+
+    def test_curve_fit_allowed(self):
+        code = (
+            "from scipy.optimize import curve_fit\n"
+            "import numpy as np\n"
+            "x = np.linspace(0, 5, 20)\n"
+            "y = 2 * x + 1\n"
+            "popt, _ = curve_fit(lambda t, a, b: a * t + b, x, y)\n"
+            "plt.plot(x, popt[0] * x + popt[1])"
+        )
+        assert _validate_plot_code(code) is None
 
     def test_eval_exec_rejected(self):
         assert "禁止调用" in _validate_plot_code("eval('1+1')")
