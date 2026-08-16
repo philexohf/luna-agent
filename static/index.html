@@ -5,13 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GleamLM 露娜智能体</title>
 <link rel="stylesheet" href="/static/hljs-github-dark.min.css">
+<link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <script src="/static/marked.min.js"></script>
 <script src="/static/hljs.min.js"></script>
 <script src="/static/purify.min.js"></script>
+<script defer src="/static/vendor/katex/katex.min.js"></script>
+<script defer src="/static/vendor/katex/auto-render.min.js"></script>
 <style>
   :root { --bg:#0f1117; --panel:#171a23; --border:#262b3a; --text:#e6e9f0; --dim:#8b93a7; --accent:#5b8cff; }
   * { box-sizing:border-box; margin:0; padding:0; }
-  body { background:var(--bg); color:var(--text); font-family:"Segoe UI", "Microsoft YaHei", sans-serif; height:100vh; display:flex; flex-direction:column; }
+  body { background:var(--bg); color:var(--text); font-family:"Segoe UI", "Microsoft YaHei", sans-serif; height:100vh; display:flex; flex-direction:column; overflow:hidden; }
   header { padding:12px 20px; background:var(--panel); border-bottom:1px solid var(--border); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
   header h1 { font-size:18px; font-weight:800; letter-spacing:.5px;
     background:linear-gradient(90deg,#8fb3ff,#5b8cff,#b48cff,#8fb3ff);
@@ -43,7 +46,7 @@
   .meta-item.clickable#modelBadge.key-ok:hover { border-color:var(--accent); }
   .meta-item.clickable#projectBadge { border-color:rgba(143,179,255,.65); }
   .meta-item.clickable#projectBadge:hover { border-color:var(--accent); }
-  #chat { flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:14px; background:transparent; }
+  #chat { flex:1; min-height:0; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:14px; background:transparent; }
   .msg { max-width:78%; padding:10px 14px; border-radius:10px; line-height:1.7; word-break:break-word; }
   .msg .thinking { color:var(--dim); font-style:italic; }
   .msg .thinking .d { display:inline-block; width:1.4em; }
@@ -62,6 +65,7 @@
   .bot-bubble .msg:last-child { border-bottom-left-radius:4px; }
   .row.tool { align-items:center; }
   .msg pre { background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; margin:8px 0; font-family:Consolas, monospace; font-size:13px; }
+  .msg img { max-width:100%; max-height:420px; border-radius:8px; border:1px solid var(--border); margin:6px 0; cursor:zoom-in; display:block; }
   .msg table { border-collapse:collapse; margin:8px 0; }
   .msg th, .msg td { border:1px solid var(--border); padding:4px 10px; }
   .msg th { background:#232838; }
@@ -1500,6 +1504,72 @@
     if (d.ok) { phase = d.phase; renderPhase(); }
   };
 
+  // ── LaTeX 公式渲染（v2.15 KaTeX 自托管）──────────────────────────
+  function renderMathIn(el) {
+    if (!window.renderMathInElement || !window.katex) return;  // defer 未加载完：跳过，load 事件再补
+    try {
+      window.renderMathInElement(el, {
+        delimiters: [
+          { left: "\\(", right: "\\)", display: false },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "$$", right: "$$", display: true },
+        ],
+        ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code"],
+        throwOnError: false,  // 坏公式渲染红色原文，绝不崩聊天
+      });
+    } catch (e) { /* 公式渲染失败不影响正文 */ }
+  }
+  // katex defer 加载完成后对已有内容补一次渲染（启动即渲染的历史消息）
+  window.addEventListener("load", () => renderMathIn(chat));
+
+  // 模型常见坏格式容错（v2.15）：孤立 [ ] 行 → $$ 块级公式（marked 前，$$ 不受转义影响）
+  function _normalizeMathBrackets(md) {
+    return md
+      .replace(/^[ \t]*\[[ \t]*$/gm, "$$")
+      .replace(/^[ \t]*\][ \t]*$/gm, "$$");
+  }
+
+  // 数学保护管道（v2.15 修复：marked breaks:true 会把公式内换行拆成 <br>，
+  // 分隔符落在不同文本节点 → KaTeX 无法匹配、每个符号挤一行）。
+  // 先抽出公式（内部换行压缩为空格）→ marked 只处理正文 → 还原后再交给 KaTeX。
+  let _mathTokens = [];
+  function _extractMath(md) {
+    _mathTokens = [];
+    let out = md;
+    // 0) 围栏代码块整体保护：其中的 \( 、$$ 等一律不当公式
+    out = out.replace(/```[\s\S]*?(?:```|$)/g, (m) => {
+      _mathTokens.push({ raw: m });
+      return "\uE000" + (_mathTokens.length - 1) + "\uE001";
+    });
+    // 1) 标准分隔符（允许内部换行）
+    out = out.replace(/\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$/g, (m, a, b, c) => {
+      const body = ((a !== undefined ? a : (b !== undefined ? b : c)) || "").replace(/\s+/g, " ").trim();
+      if (!body) return m;
+      _mathTokens.push({ body: body, disp: b !== undefined || c !== undefined });
+      return "\uE000" + (_mathTokens.length - 1) + "\uE001";
+    });
+    // 2) 裸圆括号容错：含 LaTeX 命令白名单的 ( ... )（换行允许；\U 等路径反斜杠不误伤）
+    out = out.replace(
+      /\(([^()]*\\(?:sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp|lim|max|min|inf|sup|deg|circ|sqrt|frac|pi|theta|alpha|beta|gamma|delta|lambda|mu|sigma|omega|Phi|Psi|Delta|Sigma|Omega|infty|cdot|cdots|ldots|times|div|pm|mp|leq|geq|neq|approx|equiv|sum|prod|int|partial|nabla|to|rightarrow|leftarrow|Rightarrow|Leftarrow|Leftrightarrow|Longrightarrow|quad|qquad|left|right|langle|rangle|vert|bar|hat|vec|dot|prime|text|begin|end|align|over|choose)\b[^()]*)\)/g,
+      (m, body) => {
+        const b = (body || "").replace(/\s+/g, " ").trim();
+        if (!b) return m;
+        _mathTokens.push({ body: b, disp: false });
+        return "\uE000" + (_mathTokens.length - 1) + "\uE001";
+      }
+    );
+    return out;
+  }
+  function _restoreMath(html) {
+    let out = html;
+    for (let i = 0; i < _mathTokens.length; i++) {
+      const t = _mathTokens[i];
+      const repl = t.raw !== undefined ? t.raw : (t.disp ? "$$" + t.body + "$$" : "\\(" + t.body + "\\)");
+      out = out.split("\uE000" + i + "\uE001").join(repl);
+    }
+    return out;
+  }
+
   function addMsg(text, cls) {
     const row = document.createElement("div");
     row.className = "row";
@@ -1527,6 +1597,7 @@
     const el = document.createElement("div");
     el.className = "msg " + cls + (cls === "bot" ? " phase-" + phase : "") + (cls === "bot" ? " style-" + currentStyle : "");
     el.textContent = text;
+    renderMathIn(el);
     row.appendChild(el);
     chat.appendChild(row);
     chat.scrollTop = chat.scrollHeight;
@@ -1590,8 +1661,27 @@
       b.classList.toggle("cursor", streaming && i === parts.length - 1);
       row.appendChild(b);
       chat.insertBefore(row, anchor);
+      renderMathIn(b);
     });
     if (!streaming) highlightBlocks();
+  }
+
+  // v2.15：render 工具产物（图像）直接渲染为导师气泡
+  function addImages(urls) {
+    const row = document.createElement("div");
+    row.className = "row bot-bubble";
+    const av = document.createElement("img");
+    av.className = "avatar style-" + currentStyle;
+    av.src = currentAvatar;
+    av.alt = currentMentorName();
+    row.appendChild(av);
+    const b = document.createElement("div");
+    b.className = "msg bot phase-" + phase + " style-" + currentStyle;
+    b.innerHTML = (urls || []).map(u =>
+      `<img src="${escHtml(u)}" alt="生成图像" loading="lazy">`).join("");
+    row.appendChild(b);
+    chat.appendChild(row);
+    chat.scrollTop = chat.scrollHeight;
   }
 
   // 渲染会话历史（页面加载 / 会话加载 / 重启自动恢复后）
@@ -1613,6 +1703,7 @@
         b.innerHTML = renderMarkdown(String(m.content));
         row.appendChild(b);
         chat.appendChild(row);
+        renderMathIn(b);
       }
     }
     chat.scrollTop = chat.scrollHeight;
@@ -1641,13 +1732,24 @@
 
   function renderMarkdown(md) {
     let html;
+    md = _normalizeMathBrackets(md);
+    md = _extractMath(md);
     try {
       html = marked.parse(md, { breaks: true });
     } catch (e) {
       return md.replace(/</g, "&lt;");
     }
+    html = _restoreMath(html);
     return _sanitizeHtml(html);
   }
+
+  // 聊天内图片（v2.15 render 产物）：点击原图打开
+  chat.addEventListener("click", (e) => {
+    const img = e.target.closest(".msg img");
+    if (img && img.src.startsWith(location.origin + "/data/generated/")) {
+      window.open(img.src, "_blank");
+    }
+  });
 
   function highlightBlocks() {
     if (window.hljs) {
@@ -1972,6 +2074,10 @@
               addToolPending(data.id, data.name, data.args || "{}");
             } else if (data._ev === "tool" && data.id) {
               completeToolEntry(data.id, data.status || "success", data.name, data.args);
+            } else if (data._ev === "image" && Array.isArray(data.urls)) {
+              // v2.15 render 产物：执行工具时即推送图像（工具结果不进聊天渲染链路）
+              hideThinking();
+              addImages(data.urls);
             } else if (data.info) {
               addToolLog(data.info);
             } else if (data.message) {

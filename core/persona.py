@@ -51,6 +51,7 @@ KNOWN_TOOL_NAMES = (
     "read_upload",
     "code_run",
     "code_quiz",
+    "render",
     "rag_search",
 )
 

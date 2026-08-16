@@ -28,6 +28,7 @@ from luna_agent.teaching.chinese import chinese_quiz, chinese_verify
 from luna_agent.teaching.code import code_quiz_handler, code_run_handler
 from luna_agent.teaching.english import english_quiz_handler
 from luna_agent.teaching.math import math_calc, math_problem, math_verify
+from luna_agent.teaching.render import render_handler
 
 MAX_READ_LINES = 2000
 MAX_GREP_MATCHES = 40
@@ -158,6 +159,7 @@ def make_tools(
     approve_token_ttl: float = 0,
     english_grades: dict | None = None,
     uploads_dir: str | None = None,
+    generated_dir: str | None = None,
     learner_store=None,
 ) -> list[Tool]:
     root = os.path.abspath(project_root)
@@ -170,6 +172,9 @@ def make_tools(
     # 附件目录：优先调用方传入；缺省回退智能体包根 data/uploads
     if uploads_dir is None:
         uploads_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "uploads")
+    # 绘图产物目录（render 工具）：缺省回退智能体包根 data/generated
+    if generated_dir is None:
+        generated_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "generated")
     # 审批令牌缓存：命令族 → 到期时刻（monotonic）。批准一次，ttl 内同类命令免确认。
     _approval_cache: dict[str, float] = {}
 
@@ -1034,6 +1039,20 @@ def make_tools(
                 "count": {"type": "integer", "description": "题目数（可选，默认 1，1-5）", "optional": True},
             },
             handler=code_quiz_handler,
+            readonly=True,
+        ),
+        Tool(
+            name="render",
+            description="赫尔墨斯速写：执行 matplotlib 绘图代码并把生成的图像展示给学生（v2.15）。"
+            "数学函数图像、物理曲线、科学可视化、编程数据图都用它——讲解图像类内容必须实际画出来，"
+            "严禁凭空描述图形。图像生成后会自动显示在聊天里，你的回复直接对着图讲解即可，"
+            "无需在正文重复粘贴图片链接。仅接受纯绘图代码（matplotlib/numpy/pandas 等），"
+            "不允许文件读写、网络、子进程与系统调用。",
+            parameters={
+                "code": {"type": "string", "description": "matplotlib 绘图代码（Python，无需 plt.savefig，自动保存）"},
+                "timeout": {"type": "integer", "description": "超时秒数（可选，默认 15，1-20）", "optional": True},
+            },
+            handler=lambda args: render_handler(args, generated_dir=generated_dir),
             readonly=True,
         ),
     ]

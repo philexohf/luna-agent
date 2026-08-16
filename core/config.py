@@ -43,7 +43,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "artemis": {
             "role": "导师",
             "style": "artemis",
-            "skills": ["readiness", "math-tutor", "verify", "scaffold", "scenario", "quiz", "chinese", "plan"],
+            "skills": ["readiness", "math-tutor", "verify", "scaffold", "scenario", "quiz", "plan"],
         },
         "ishtar": {
             "role": "导师",

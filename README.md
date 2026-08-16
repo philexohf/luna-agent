@@ -2,7 +2,7 @@
 
 # GleamLM 露娜智能体
 
-> **v2.14** · 20+ 工具（含 english_quiz 英语课标出题）· 6 位导师人格 + 学科首席工具加载 + 自定义导师模板导入 · 多学员账号（管理员/学员独立档案，双层存储）· 三层记忆 · RAG 知识库 · 上下文压缩（对齐 OpenCode）· 会话自动保存/恢复 + 历史回显 · 命令分类+审批令牌 · 路径作用域拦截 · 认证+速率限制+CSP · 设置页面（模型/API/密码/外观/账号与学员/导师模板）· 语文字词程序化出题 · 计量/审计 SQLite · 模型切换菜单 + 思考模式三档（chat 快 / v4 深度推理）· 上下文计量器 · 主循环 hook 热插拔 · 输入排队（P1）· 验收映射
+> **v2.15** · 21+ 工具（含 render 赫尔墨斯速写绘图 / english_quiz 英语课标出题）· 6 位导师人格 + 学科首席工具加载 + 自定义导师模板导入 · 多学员账号（管理员/学员独立档案，双层存储）· 三层记忆 · RAG 知识库 · 上下文压缩（对齐 OpenCode）· 会话自动保存/恢复 + 历史回显 · 命令分类+审批令牌 · 路径作用域拦截 · 认证+速率限制+CSP · 设置页面（模型/API/密码/外观/账号与学员/导师模板）· 语文字词程序化出题 · 计量/审计 SQLite · 模型切换菜单 + 思考模式三档（chat 快 / v4 深度推理）· 上下文计量器 · 主循环 hook 热插拔 · 输入排队（P1）· 验收映射
 
 独立运行的通用 LLM 教学助手（不依赖 opencode）。面向任意代码项目或学科知识，可讲解概念、逐行读代码、诊断训练问题、出题测验（数学/语文字词/英语课标）、修改代码、沉淀经验。支持多学员独立档案（管理员注册学员，学员档案/错题本/学习路径跨导师共享）、自定义导师模板导入（JSON/md 双格式，仅管理员）。最终目标：教学场景中替代 OpenCode / Trae 等商业 AI 编程助手，安全标准对齐商业产品。
 
@@ -30,7 +30,7 @@ luna_agent/
     ├── config.py           # 配置加载（extends 继承 + 深度合并 + CLI 覆盖）
     ├── llm.py              # LLM 后端抽象（Route 协议/端点分离，6 provider + 连接重试 + 用量计量）
     ├── agent.py            # 主循环（对话 + Function Calling + 流式 + 调试闭环 + 上下文压缩 + Reflect 自检 + 会话自动恢复）
-    ├── tools.py            # 工具 20 个（read/grep/list/run/edit/memory_*/rag_search/quiz_*/ask_user/todo_write/math_*/chinese_*）+ 路径越界保护 + 审批令牌
+    ├── tools.py            # 工具 21 个（read/grep/list/run/edit/memory_*/rag_search/quiz_*/ask_user/todo_write/math_*/chinese_*/render）+ 路径越界保护 + 审批令牌
     ├── path_scope.py       # 路径作用域验证（命令路径候选提取 + realpath 规范化 + Windows 盘符/UNC）
     ├── safety.py           # SafetyPolicy 命令族分类 + token 级危险模式 + 审批（allow/deny/ask 三态）
     ├── auth.py             # 认证（HMAC token 签发/验签 + PBKDF2 密码哈希 + 速率限制 + 三态解析）
@@ -255,6 +255,7 @@ Web 顶栏圆形人形按钮打开左侧设置面板，四分区；标题栏**�
 - **学习路径**：`learning_path` 评估当前水平，生成阶段性学习计划。
 - **结构化任务**：`todo_write` 创建/更新任务列表，前端 #todoPanel 实时同步。
 - **代码修改**：edit 工具修改后自动快照，回滚无忧。
+- **绘图速写（v2.15）**：`render`（赫尔墨斯速写）执行 matplotlib 绘图代码并直接把图像展示在聊天里——数学函数图像、物理曲线、科学可视化、编程数据图。仅接受纯绘图代码（ast 白名单：禁文件/网络/子进程/系统调用），subprocess 隔离 + 超时终止，产物落 `data/generated/`（TTL 24h 自动清理）。
 
 ## 测试与验收映射
 

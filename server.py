@@ -236,7 +236,9 @@ async def security_middleware(request: Request, call_next):
             return JSONResponse({"ok": False, "error": "请求过于频繁，请稍后再试"}, status_code=429)
 
     # 2. 认证（白名单与静态资源外全部要求 Bearer token）；token 中 uid 注入请求上下文
-    if _auth_mode == "enabled" and path not in _AUTH_WHITELIST and not path.startswith("/static"):
+    # <img> 标签无法携带 Authorization——render 产物走图片直连放行（低敏展示资源）
+    if _auth_mode == "enabled" and path not in _AUTH_WHITELIST \
+            and not path.startswith("/static") and not path.startswith("/data/generated"):
         header = request.headers.get("authorization", "")
         token = header[7:] if header.startswith("Bearer ") else ""
         uid = _auth_signer.verify_user(token) if _auth_signer else None
@@ -661,6 +663,11 @@ app.mount(
 _IMAGES_DIR = Path(__file__).resolve().parent / "images"
 if _IMAGES_DIR.is_dir():
     app.mount("/images", StaticFiles(directory=_IMAGES_DIR), name="images")
+
+# render 工具产物（v2.15 赫尔墨斯速写）：matplotlib PNG 随聊展示
+_GENERATED_DIR = Path(__file__).resolve().parent / "data" / "generated"
+_GENERATED_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/data/generated", StaticFiles(directory=_GENERATED_DIR), name="generated")
 
 
 @app.middleware("http")
@@ -1219,6 +1226,8 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                 yield sse_pack("tool_start", payload)
             elif kind == "tool":
                 yield sse_pack("tool", payload)
+            elif kind == "image":
+                yield sse_pack("image", payload)
             elif kind == "confirm":
                 yield sse_pack("confirm", payload)
             elif kind == "todo":

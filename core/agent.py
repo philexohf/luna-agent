@@ -19,6 +19,7 @@ P2 增强（对齐双角色架构）:
 
 import json
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -786,6 +787,7 @@ class TeachingAgent:
         on_todo: Callable[[list[dict]], None] | None = None,
         on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
+        on_image: Callable[[str, list[str]], None] | None = None,
     ) -> tuple[list[tuple[str, str]], str | None]:
         """执行工具并把结果追加进消息历史。
 
@@ -836,6 +838,12 @@ class TeachingAgent:
             # 流式通知：工具执行完成（前端替换为完整条目，带终态）
             if on_tool:
                 on_tool(tcid, name, args_str, status)
+            # v2.15 render 产物：结果里的 /data/generated/ 图像直接推送前端渲染
+            # （工具结果只回给 LLM、不进聊天渲染链路，图像必须在执行时即推）
+            if on_image:
+                urls = re.findall(r"!\[[^\]]*\]\((/data/generated/[^)\s]+)\)", result)
+                if urls:
+                    on_image(tcid, urls)
             self.events.emit(Event(EventType.TOOL_DONE, {
                 "id": tcid, "name": name, "args": args_str, "result": result[:300], "status": status,
             }))
@@ -1348,6 +1356,7 @@ class TeachingAgent:
         on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
         on_reasoning: Callable[[str], None] | None = None,
+        on_image: Callable[[str, list[str]], None] | None = None,
     ) -> str:
         """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。
 
@@ -1368,7 +1377,7 @@ class TeachingAgent:
                 user_message,
                 on_stream=on_stream, on_tool=on_tool, on_todo=on_todo,
                 on_tool_start=on_tool_start, cancel_event=cancel_event,
-                on_reasoning=on_reasoning,
+                on_reasoning=on_reasoning, on_image=on_image,
             )
 
     def _chat_locked(
@@ -1380,6 +1389,7 @@ class TeachingAgent:
         on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
         on_reasoning: Callable[[str], None] | None = None,
+        on_image: Callable[[str, list[str]], None] | None = None,
     ) -> str:
         """chat 的锁内实现（调用方请走 chat()，锁与取消语义在那里）。"""
         on_text = on_stream or (lambda _: None)
@@ -1401,7 +1411,7 @@ class TeachingAgent:
             result = self._chat_loop(
                 on_text, debug_rounds=debug_rounds, turn_start=0,
                 on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event,
-                on_reasoning=on_reasoning,
+                on_reasoning=on_reasoning, on_image=on_image,
             )
         finally:
             # 无论正常结束还是取消/异常，都落盘当前进度——重启后能接着聊
@@ -1424,6 +1434,7 @@ class TeachingAgent:
         on_tool_start: Callable[[str, str, str], None] | None,
         turn_idx: int,
         cancel_event: threading.Event | None = None,
+        on_image: Callable[[str, list[str]], None] | None = None,
     ) -> "_StepResult":
         """一个 step = 纠正 claim + 一次 LLM 请求 + assistant 落历史 + 工具执行（若有）。
 
@@ -1475,7 +1486,7 @@ class TeachingAgent:
         if tool_calls:
             _, run_failure = self._append_tool_results(
                 tool_calls, on_tool=on_tool, on_todo=on_todo, on_tool_start=on_tool_start,
-                cancel_event=cancel_event,
+                cancel_event=cancel_event, on_image=on_image,
             )
         return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure, finish_reason=finish_reason)
 
@@ -1637,6 +1648,7 @@ class TeachingAgent:
         on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
         on_reasoning: Callable[[str], None] | None = None,
+        on_image: Callable[[str, list[str]], None] | None = None,
     ) -> str:
         """工具调用循环（编排层）：多轮 step，最多 max_turns 轮。返回最终文本。
 
@@ -1648,7 +1660,8 @@ class TeachingAgent:
             if cancel_event is not None and cancel_event.is_set():
                 self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
                 return ""
-            step = self._step(on_text, on_reasoning, on_tool_cb, on_todo, on_tool_start, turn_idx, cancel_event=cancel_event)
+            step = self._step(on_text, on_reasoning, on_tool_cb, on_todo, on_tool_start, turn_idx,
+                              cancel_event=cancel_event, on_image=on_image)
             if not step.tool_calls:
                 return step.text
             # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
@@ -1812,6 +1825,7 @@ class TeachingAgent:
                     on_todo=lambda t: events.put(("todo", t)),
                     cancel_event=cancel_event,
                     on_reasoning=lambda _: events.put(("reason", "")),
+                    on_image=lambda tcid, urls: events.put(("image", {"id": tcid, "urls": urls})),
                 )
             except Exception as e:  # noqa: BLE001
                 events.put(("error", str(e)))
