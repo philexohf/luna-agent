@@ -306,6 +306,9 @@
   #settingsPanel .st-btn { width:100%; margin-top:10px; padding:8px 0; border-radius:7px; border:1px solid var(--border); background:#1a1f2c; color:var(--dim); font-size:12px; font-weight:600; cursor:pointer; transition:background .15s,color .15s,border-color .15s; }
   #settingsPanel .st-btn:hover { background:#212836; color:var(--text); border-color:#3a4157; }
   #settingsPanel .st-note { font-size:11px; color:var(--dim); margin-top:6px; line-height:1.5; }
+  #settingsPanel .st-note.about { display:flex; flex-direction:column; gap:3px; }
+  #settingsPanel .st-note.about a { color:var(--accent); text-decoration:none; }
+  #settingsPanel .st-note.about a:hover { text-decoration:underline; }
   #settingsPanel .st-err { font-size:11px; color:#e74c3c; margin-top:6px; min-height:14px; }
   #settingsPanel .st-ok { font-size:11px; color:#7ddb8a; margin-top:6px; min-height:14px; }
   #settingsPanel .st-row { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
@@ -519,6 +522,15 @@
       <button class="st-btn" data-theme="plain">⬜ 简约</button>
     </div>
     <div class="st-note">外观设置仅保存在本浏览器（localStorage），立即生效。</div>
+  </div>
+
+  <div class="st-sec">
+    <div class="st-title">关于本项目（v2.15）</div>
+    <div class="st-note about">
+      <a href="https://github.com/philexohf" target="_blank" rel="noopener">GitHub: github.com/philexohf</a>
+      <span>作者: Zhang Fei</span>
+      <span>开源协议: <a href="https://github.com/philexohf" target="_blank" rel="noopener">Apache 2.0</a></span>
+    </div>
   </div>
 </div>
 <div id="modelMenu" hidden>

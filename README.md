@@ -8,6 +8,8 @@
 
 > 变更历史见 [CHANGELOG.md](CHANGELOG.md)，架构细节见 `docs/露娜智能体设计文档.md`。
 
+> **项目信息**：GitHub [github.com/philexohf](https://github.com/philexohf) · 作者 Zhang Fei · 开源协议 [Apache 2.0](LICENSE)（设置面板「关于本项目」同步展示）
+
 ## 架构
 
 ```
