@@ -36,6 +36,7 @@ interface ChatState {
   clearNotes: () => void
   setBusy: (b: boolean) => void
   setQueueLength: (n: number) => void
+  interruptPendingTools: () => void
   reset: () => void
 }
 
@@ -74,5 +75,9 @@ export const useChatStore = create<ChatState>((set) => ({
   clearNotes: () => set({ notes: [] }),
   setBusy: (busy) => set({ busy }),
   setQueueLength: (queueLength) => set({ queueLength }),
+  interruptPendingTools: () =>
+    set((s) => ({
+      tools: s.tools.map((t) => (t.status === 'pending' ? { ...t, status: 'interrupted' as const } : t)),
+    })),
   reset: () => set({ messages: [], tools: [], todos: [], notes: [] }),
 }))

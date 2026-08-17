@@ -15,6 +15,7 @@ agent 主循环将其作为 tool 消息注入上下文。参数校验复用 JSON
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -32,6 +33,21 @@ from luna_agent.teaching.render import render_handler
 
 MAX_READ_LINES = 2000
 MAX_GREP_MATCHES = 40
+MAX_GREP_FILES = 20000  # grep 单次扫描文件数预算（防扫进巨型 vendor 镜像树导致卡死，超限即停）
+
+# 工具可取消（v2.16）：每轮请求的 cancel_event 经 agent._execute_tool 注入线程局部，
+# 长耗时工具（grep 的 os.walk 等）周期性检查 tool_cancelled() 实现真正可中断。
+_tool_local = threading.local()
+
+
+def set_tool_cancel(event: Any) -> None:
+    """注入当前线程的工具取消信号（agent 每次 handler 调用前后设置/清理）。"""
+    _tool_local.cancel = event
+
+
+def tool_cancelled() -> bool:
+    ev = getattr(_tool_local, "cancel", None)
+    return ev is not None and ev.is_set()
 
 # 数学/语文/英语的教学专用实现已迁至 teaching/ 包（math.py / chinese.py / english.py）——
 # core 只保留通用框架：本文件仅做工具注册（import 见文件头）。
@@ -228,13 +244,26 @@ def make_tools(
             regex = re.compile(pattern)
         except re.error as e:
             return f"正则错误: {e}"
-        # 跳过隐藏目录、.git、大型缓存目录
-        skip = {".git", ".pytest_cache", "__pycache__", ".venv", "node_modules", "checkpoints", "data"}
+        # 跳过隐藏目录、.git、大型缓存目录、运行时数据与 vendor 镜像树（v2.16 防 grep 卡死）
+        skip = {
+            ".git", ".pytest_cache", "__pycache__", ".venv", "node_modules", "checkpoints", "data",
+            # vendor 镜像/第三方源码（docs 下 deepseek-harness/opencode/openworker 等 GB 级）
+            "deepseek-harness-master", "opencode-dev", "openworker", "claw-code", "vendor",
+            # 运行时数据（搜索代码不该扫进这些）
+            "memory", "sessions", "snapshots", "logs", "rag_index", "dist", "imported_personas",
+        }
         # 运行时数据/二进制扩展名：搜索代码时不该扫进结果（曾扫出 meter.db 乱码与 L1 追踪记录）
         skip_exts = (".pyc", ".jpg", ".png", ".pt", ".npy", ".db", ".db-wal", ".db-shm", ".log", ".jsonl")
+        scanned = 0
         for dirpath, dirnames, filenames in os.walk(search_root):
             dirnames[:] = [d for d in dirnames if d not in skip]
             for fn in filenames:
+                scanned += 1
+                if tool_cancelled():
+                    return "已中断（用户停止）"
+                if scanned > MAX_GREP_FILES:
+                    results.append(f"…（扫描文件数超 {MAX_GREP_FILES}，已停止。请用 grep 的 path 参数收窄范围）")
+                    return "\n".join(results)
                 if fn.endswith(skip_exts):
                     continue
                 full = os.path.join(dirpath, fn)

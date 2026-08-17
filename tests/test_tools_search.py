@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.tools import make_tools  # noqa: E402
+from luna_agent.core.tools import make_tools, set_tool_cancel  # noqa: E402
 
 
 @pytest.fixture()
@@ -74,3 +74,68 @@ class TestGrepSkipNotice:
         (tmp_path / "data").mkdir()
         out = tools["grep"].handler({"pattern": "x"})
         assert ".db" in out or ".jsonl" in out  # 提示包含运行时数据扩展名
+
+
+class TestGrepSkipsVendorDirs:
+    """v2.16：跳过 vendor 镜像树与运行时目录（docs 下 GB 级第三方源码——grep 卡死事故根因）。"""
+
+    def test_skips_vendor_mirror(self, tmp_path, tools):
+        (tmp_path / "docs" / "deepseek-harness-master").mkdir(parents=True)
+        (tmp_path / "docs" / "deepseek-harness-master" / "a.py").write_text("needle in mirror\n", encoding="utf-8")
+        (tmp_path / "docs" / "deepseek-harness-master" / "b.py").write_text("needle2\n", encoding="utf-8")
+        (tmp_path / "code.py").write_text("needle in src\n", encoding="utf-8")
+        out = tools["grep"].handler({"pattern": "needle"})
+        assert "code.py" in out
+        assert "deepseek-harness-master" not in out
+
+    def test_skips_runtime_dirs(self, tmp_path, tools):
+        for d in ("memory", "sessions", "snapshots", "logs", "rag_index", "dist", "imported_personas"):
+            p = tmp_path / d
+            p.mkdir(parents=True, exist_ok=True)
+            (p / "x.txt").write_text("needle here\n", encoding="utf-8")
+        (tmp_path / "keep.txt").write_text("needle kept\n", encoding="utf-8")
+        out = tools["grep"].handler({"pattern": "needle"})
+        assert "keep.txt" in out
+        for d in ("memory", "sessions", "snapshots", "logs", "rag_index", "dist", "imported_personas"):
+            assert f"{d}\\x" not in out and f"{d}/x" not in out
+
+    def test_scan_budget_halts(self, tmp_path, tools):
+        """扫描文件数超预算 → 停止并提示收窄（防大目录无限扫）。"""
+        import luna_agent.core.tools as tools_mod
+
+        big = tmp_path / "big"
+        big.mkdir()
+        for i in range(30):
+            (big / f"f{i}.txt").write_text("haystack\n", encoding="utf-8")
+        tools_mod.MAX_GREP_FILES = 10  # 临时压预算触发
+        try:
+            out = tools["grep"].handler({"pattern": "needle"})
+        finally:
+            tools_mod.MAX_GREP_FILES = 20000
+        assert "已停止" in out and "收窄范围" in out
+
+
+class TestGrepCancel:
+    """v2.16：cancel_event 置位 → grep 立即中断（不再卡死、可被停止按钮打断）。"""
+
+    def test_cancelled_returns_interrupted(self, tmp_path, tools):
+        import threading
+
+        big = tmp_path / "big"
+        big.mkdir()
+        for i in range(50):
+            (big / f"f{i}.txt").write_text("haystack\n", encoding="utf-8")
+        ev = threading.Event()
+        ev.set()  # 请求前已取消
+        set_tool_cancel(ev)
+        try:
+            out = tools["grep"].handler({"pattern": "haystack"})
+        finally:
+            set_tool_cancel(None)
+        assert "已中断" in out
+
+    def test_no_cancel_normal_scan(self, tmp_path, tools):
+        (tmp_path / "ok.txt").write_text("haystack\n", encoding="utf-8")
+        set_tool_cancel(None)
+        out = tools["grep"].handler({"pattern": "haystack"})
+        assert "ok.txt" in out

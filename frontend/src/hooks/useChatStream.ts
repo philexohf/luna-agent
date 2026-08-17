@@ -115,7 +115,12 @@ export function useChatStream() {
           }
         }
       } catch (e) {
-        if ((e as Error).name !== 'AbortError') {
+        if ((e as Error).name === 'AbortError') {
+          // 用户主动停止：后端 worker 仍在收尾（工具可能已被中断）——前端把挂起的工具卡收尾
+          const s = useChatStore.getState()
+          s.interruptPendingTools()
+          s.addNote('已中断', 'info')
+        } else {
           useChatStore.getState().addNote((e as Error).message, 'error')
         }
       } finally {

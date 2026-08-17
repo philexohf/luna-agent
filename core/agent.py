@@ -39,7 +39,7 @@ from .rag import KnowledgeBase
 from .safety import SafetyPolicy
 from .snapshot import SnapshotManager
 from .state import AgentState, TaskStateMachine
-from .tools import TodoList, Tool, make_tools
+from .tools import TodoList, Tool, make_tools, set_tool_cancel, tool_cancelled
 from .compressor import ContextCompressor
 from .audit import AuditLogger
 from .meter import Meter
@@ -554,7 +554,7 @@ class TeachingAgent:
             return {"skipped": True}
         return {"answer": resp, "skipped": False}
 
-    def _execute_tool(self, name: str, arguments: dict[str, Any]) -> str:
+    def _execute_tool(self, name: str, arguments: dict[str, Any], cancel_event: threading.Event | None = None) -> str:
         ts = time.strftime("%Y-%m-%dT%H:%M:%S")
         surface = "code" if name in ("read", "grep", "list", "run", "edit", "write") else (
             "memory" if name.startswith("memory_") else (
@@ -624,6 +624,10 @@ class TeachingAgent:
                     return veto
             except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
                 self.logger.warning("PreToolUse hook 异常（%s）: %s", hook_name, hook)
+        # 注入当前请求的取消信号：长耗时工具（grep 等）据此实现真正可中断（v2.16）
+        set_tool_cancel(cancel_event)
+        if cancel_event is not None and cancel_event.is_set():
+            return "已中断（用户停止）"
         try:
             result = tool.handler(arguments)
         except ValueError as e:
@@ -636,6 +640,7 @@ class TeachingAgent:
             self.events.emit(Event(EventType.ERROR, {"source": name, "message": f"工具执行异常: {e}"}))
             return f"工具执行异常: {e}"
         finally:
+            set_tool_cancel(None)
             # 确认工具执行完毕：从 PENDING_CONFIRM 回到对应工作态
             if (self.interactive_confirm or (self.approve_commands and name == "run")) and name in {"run", "edit", "write"}:
                 target = self._phase_to_state()
@@ -832,7 +837,7 @@ class TeachingAgent:
                 on_tool_start(tcid, name, args_str)
             self.events.emit(Event(EventType.TOOL_START, {"id": tcid, "name": name, "args": args_str}))
 
-            result = self._execute_tool(name, arguments)
+            result = self._execute_tool(name, arguments, cancel_event=cancel_event)
             status = self._tool_status(result)
 
             # 流式通知：工具执行完成（前端替换为完整条目，带终态）
