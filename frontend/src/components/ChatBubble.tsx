@@ -51,7 +51,7 @@ export function ChatBubble({
       )}
       <div
         className={`max-w-[85%] rounded-2xl rounded-tl-sm border border-border bg-panel px-3.5 py-2.5 leading-7 ${
-          phase === 'plan' ? 'border-l-4 border-l-[#ffb454]' : 'border-l-4 border-l-[#2ecc71]'
+          phase === 'plan' ? 'border-l-4 border-l-[color:var(--plan)]' : 'border-l-4 border-l-[color:var(--execute)]'
         } style-${style}`}
       >
         {children}

@@ -1,16 +1,17 @@
 import { useRef } from 'react'
-import { Button, Popover, Tag, Tooltip, message } from 'antd'
+import { Button, Tooltip, message } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
 import { uploadFile } from '../api/endpoints'
 
-const ATTACH_MAX = 3
+export const ATTACH_MAX = 3
 
 export interface AttachmentChip {
   file_id: string
   name: string
 }
 
-/** 附件上传（v2.16 阶段 2）：多选/上限 3/随消息发送注入。 */
+/** 附件上传（v2.16 阶段 2）：多选/上限 3/随消息发送注入。
+ *  + 按钮只负责打开文件选择；已选附件在输入栏上方的小条展示（LearnPage 渲染）。 */
 export function AttachButton({
   chips,
   setChips,
@@ -42,38 +43,18 @@ export function AttachButton({
   }
 
   return (
-    <Popover
-      content={
-        <div className="flex max-w-[260px] flex-wrap gap-1">
-          {chips.map((c) => (
-            <Tag
-              key={c.file_id}
-              closable
-              onClose={() => setChips(chips.filter((x) => x.file_id !== c.file_id))}
-            >
-              📎 {c.name}
-            </Tag>
-          ))}
-          {!chips.length && <span className="text-xs text-dim">尚未选择附件</span>}
-        </div>
-      }
-      title="附件（随下条消息注入，最多 3 个）"
-    >
-      <Tooltip title="上传附件（PDF/MD/PY/TXT 等）">
-        <Button
-          icon={<PlusOutlined />}
-          onClick={() => inputRef.current?.click()}
-          aria-label="上传附件"
+    <Tooltip title={`上传附件（最多${ATTACH_MAX}个）`}>
+      <span className="inline-flex">
+        <Button icon={<PlusOutlined />} onClick={() => inputRef.current?.click()} aria-label="上传附件" />
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          hidden
+          accept=".pdf,.md,.py,.txt,.json,.yaml,.yml,.csv,.log"
+          onChange={(e) => void onPick(e.target.files)}
         />
-      </Tooltip>
-      <input
-        ref={inputRef}
-        type="file"
-        multiple
-        hidden
-        accept=".pdf,.md,.py,.txt,.json,.yaml,.yml,.csv,.log"
-        onChange={(e) => void onPick(e.target.files)}
-      />
-    </Popover>
+      </span>
+    </Tooltip>
   )
 }

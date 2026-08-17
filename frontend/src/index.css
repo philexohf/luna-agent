@@ -3,7 +3,7 @@
 /* ── 露娜主题系统（v2.16）：CSS 变量 = 唯一事实源 ──
    Tailwind 自由区用 var(--color-*) 映射 utility；AntD 组件经
    src/lib/theme.ts 的 antdTokens() 从同一组变量生成 token。
-   四主题：moon（月夜）/ dawn（晨曦）/ forest（森林）/ plain（简约）。
+   三主题：moon（月夜）/ dawn（晨曦）/ plain（简约）。
    主题切换 = html[data-theme] 换类，仅此一处。 */
 
 :root,
@@ -14,6 +14,10 @@ html[data-theme="moon"] {
   --text: #e6e9f0;
   --dim: #8b93a7;
   --accent: #5b8cff;
+  --plan: #ffb454;   /* 规划阶段色（深色主题用亮黄） */
+  --execute: #2ecc71; /* 执行阶段色 */
+  --err: #fca5a5;    /* 错误提示文字 */
+  --warn: #fcd34d;   /* 警告/排队提示文字 */
   --bg-image: none; /* 背景图案（用户自定义，inline style 覆盖） */
   --bg-opacity: 0.7; /* 图案不透明度 0~1（0=不可见） */
 }
@@ -24,16 +28,11 @@ html[data-theme="dawn"] {
   --border: #e8dcc8;
   --text: #3a3226;
   --dim: #93866e;
-  --accent: #e07a5f;
-}
-
-html[data-theme="forest"] {
-  --bg: #0e1512;
-  --panel: #16211c;
-  --border: #27382f;
-  --text: #e2efe6;
-  --dim: #8ba494;
-  --accent: #4caf7d;
+  --accent: #d05a3c; /* 略加深，保证主按钮白字对比度 */
+  --plan: #d97706;
+  --execute: #16a34a;
+  --err: #dc2626;
+  --warn: #b45309;
 }
 
 html[data-theme="plain"] {
@@ -43,6 +42,10 @@ html[data-theme="plain"] {
   --text: #1f2430;
   --dim: #6b7280;
   --accent: #3b82f6;
+  --plan: #d97706;
+  --execute: #16a34a;
+  --err: #dc2626;
+  --warn: #b45309;
 }
 
 html, body, #root {
@@ -110,13 +113,17 @@ body::before {
   50% { opacity: 0.3; }
 }
 
-/* ── 阶段颜色逻辑（v2.16 对齐旧版）：规划黄 / 执行绿 ── */
-.phase-seg-plan .ant-segmented-item-selected { color: #ffb454; }
-.phase-seg-execute .ant-segmented-item-selected { color: #2ecc71; }
+/* ── 阶段颜色逻辑（v2.16）：规划黄 / 执行绿——按主题自适应（浅色主题用深色变体） ── */
+.phase-seg-plan .ant-segmented-item-selected { color: var(--plan); }
+.phase-seg-execute .ant-segmented-item-selected { color: var(--execute); }
 .phase-plan .ant-input:focus,
-.phase-plan .ant-input-focused { border-color: #ffb454; box-shadow: 0 0 0 3px rgba(255, 180, 84, 0.15); }
+.phase-plan .ant-input-focused { border-color: var(--plan); box-shadow: 0 0 0 3px rgba(255, 180, 84, 0.15); }
 .phase-execute .ant-input:focus,
-.phase-execute .ant-input-focused { border-color: #2ecc71; box-shadow: 0 0 0 3px rgba(46, 204, 113, 0.15); }
+.phase-execute .ant-input-focused { border-color: var(--execute); box-shadow: 0 0 0 3px rgba(46, 204, 113, 0.15); }
+
+/* ── 系统提示气泡文字色（按主题自适应，避免浅色主题下浅色字不可读） ── */
+.luna-note-err { color: var(--err); }
+.luna-note-warn { color: var(--warn); }
 
 /* ── 消息正文排版（v2.16）：横线弱化（段落缩进已回退） ── */
 .break-words hr { border: none; border-top: 1px solid var(--border); opacity: 0.5; margin: 1em auto; width: 50%; }

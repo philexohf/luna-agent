@@ -38,7 +38,7 @@ export function ConfirmModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <Card className="w-[420px]" title="⚠️ 命令审批">
-        <div className="mb-3 break-all rounded-md bg-[#20242f] p-2 font-mono text-xs text-text">{detail}</div>
+        <div className="mb-3 break-all rounded-md border border-border bg-panel p-2 font-mono text-xs text-text">{detail}</div>
         <div className="mb-3 text-xs text-dim">
           该命令不在只读白名单内，需你确认后执行。批准后 60 秒内同类命令不再询问。
         </div>

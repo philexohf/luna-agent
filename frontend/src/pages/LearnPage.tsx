@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { Button, Input, Popover, Segmented, Select, Tooltip, message } from 'antd'
 import {
   SettingOutlined,
@@ -88,11 +87,11 @@ function ProjectBadge({ projectRoot }: { projectRoot: string }) {
       }
     >
       <span
-        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-[#20242f] px-2.5 py-1 text-xs text-text hover:border-accent"
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-panel px-2.5 py-1 text-xs text-text hover:border-accent"
         title="点击切换项目"
       >
         <FolderOutlined className="text-[#8fb3ff]" />
-        项目: {projectRoot.split(/[\\/]/).pop() || projectRoot}
+        {projectRoot.split(/[\\/]/).pop() || projectRoot}
       </span>
     </Popover>
   )
@@ -113,6 +112,7 @@ export function LearnPage() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [sessionsOpen, setSessionsOpen] = useState(false)
   const [stateOpen, setStateOpen] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // 401 → 登录遮罩
@@ -180,6 +180,7 @@ export function LearnPage() {
         setSettingsOpen(false)
         setSessionsOpen(false)
         setStateOpen(false)
+        setToolsOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -251,7 +252,7 @@ export function LearnPage() {
           size="small"
           value={style}
           onChange={onStyleChange}
-          style={{ width: 230 }}
+          style={{ width: 180 }}
           options={personas.map((p) => ({
             value: p.id,
             label: p.subject ? `${p.name}【${p.subject} · ${p.role}】` : `${p.name}【${p.role}】`,
@@ -266,9 +267,9 @@ export function LearnPage() {
         <Tooltip title="会话记录">
           <Button size="small" icon={<HistoryOutlined />} aria-label="会话记录" onClick={() => setSessionsOpen(true)} />
         </Tooltip>
-        <Tooltip title="状态机流转">
+        <Tooltip title="状态机">
           <button
-            aria-label="状态机流转"
+            aria-label="状态机"
             onClick={() => setStateOpen(true)}
             style={{ color: stateColor(stateData?.current || 'idle') }}
             className="flex h-7 w-7 flex-none items-center justify-center rounded-md border border-border bg-panel text-sm transition-colors hover:border-accent"
@@ -276,12 +277,12 @@ export function LearnPage() {
             <ApartmentOutlined />
           </button>
         </Tooltip>
-        <Tooltip title="RAG 知识库检索">
+        <Tooltip title="知识库检索">
           <button
-            aria-label="RAG 知识库检索"
+            aria-label="知识库检索"
             onClick={() => onRagToggle(!ragOn)}
             className={`flex h-7 flex-none items-center rounded-md border border-border bg-panel px-2 text-xs font-bold transition-colors hover:border-accent ${
-              !ragOn ? 'text-dim' : ragWarm ? 'text-[#2ecc71]' : 'animate-pulse text-[#f0c674]'
+              !ragOn ? 'text-dim' : ragWarm ? 'text-[color:var(--execute)]' : 'animate-pulse text-[color:var(--plan)]'
             }`}
           >
             RAG
@@ -292,15 +293,43 @@ export function LearnPage() {
             aria-label="工具调用开关"
             onClick={() => onToolsToggle(!toolsOn)}
             className={`flex h-7 w-7 flex-none items-center justify-center rounded-md border border-border bg-panel text-sm transition-colors hover:border-accent ${
-              toolsOn ? 'text-[#2ecc71]' : 'text-dim'
+              toolsOn ? 'text-accent' : 'text-dim'
             }`}
           >
             <ToolOutlined />
           </button>
         </Tooltip>
-        <Link to="/admin" className="text-xs text-dim hover:text-accent">
-          管理后台
-        </Link>
+        {/* 调用记录：三角形展开/收起下拉（v2.16 对齐旧版 toolDropToggle） */}
+        <div className="relative">
+          <Tooltip title={toolsOpen ? '收起调用记录' : '展开调用记录'}>
+            <button
+              aria-label="调用记录"
+              aria-expanded={toolsOpen}
+              onClick={() => setToolsOpen((v) => !v)}
+              className={`flex h-7 w-7 flex-none items-center justify-center rounded-md border border-border bg-panel text-xs transition-colors hover:border-accent ${
+                toolsOpen ? 'text-accent border-accent' : 'text-dim'
+              }`}
+            >
+              {toolsOpen ? '▼' : '▶'}
+            </button>
+          </Tooltip>
+          {toolsOpen && (
+            <div className="absolute right-0 top-full z-30 mt-1 flex max-h-[340px] w-[380px] flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-lg">
+              <div className="px-3 pt-2 text-xs font-bold text-dim">调用记录</div>
+              <div className="overflow-y-auto px-3 py-2">
+                {tools.length === 0 ? (
+                  <div className="text-xs text-dim">（暂无工具调用）</div>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    {tools.map((t) => (
+                      <ToolCard key={t.id} entry={t} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </header>
 
       <main className="relative flex flex-1 overflow-hidden">
@@ -319,38 +348,45 @@ export function LearnPage() {
               </ChatBubble>
             ))}
             <TodoPanel />
-            {notes.map((n, i) => (
-              <div
-                key={i}
-                className={`rounded-lg px-3 py-1.5 text-xs ${
-                  n.kind === 'error'
-                    ? 'bg-red-500/10 text-red-300'
-                    : n.kind === 'queue'
-                      ? 'bg-amber-500/10 text-amber-300'
-                      : 'bg-accent/10 text-dim'
-                }`}
-              >
-                {n.text}
-              </div>
-            ))}
+          {notes.map((n, i) => (
+            <div
+              key={i}
+              className={`rounded-lg px-3 py-1.5 text-xs ${
+                n.kind === 'error'
+                  ? 'luna-note-err bg-red-500/10'
+                  : n.kind === 'queue'
+                    ? 'luna-note-warn bg-amber-500/10'
+                    : 'bg-accent/10 text-dim'
+              }`}
+            >
+              {n.text}
+            </div>
+          ))}
           </div>
         </div>
-        {/* 工具调用记录：右侧悬浮卡（v2.16）——与主页面分离，固定不随聊天滚动，自带滚动条 */}
-        <aside className="absolute right-3 top-3 z-20 hidden w-[300px] flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-lg md:flex">
-          <div className="px-3 pt-2.5 text-xs font-bold text-dim">调用记录</div>
-          <div className="max-h-[50vh] overflow-y-auto px-3 py-2">
-            {tools.length === 0 ? (
-              <div className="text-xs text-dim">（暂无工具调用）</div>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                {tools.map((t) => (
-                  <ToolCard key={t.id} entry={t} />
-                ))}
-              </div>
-            )}
-          </div>
-        </aside>
       </main>
+
+      {/* 已选附件小条（v2.16：随消息注入，输入栏上方） */}
+      {chips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border bg-panel px-4 py-1.5">
+          <span className="text-xs text-dim">附件（随下条消息注入）：</span>
+          {chips.map((c) => (
+            <span
+              key={c.file_id}
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2 py-0.5 text-xs text-text"
+            >
+              📎 {c.name}
+              <button
+                className="text-dim hover:text-text"
+                onClick={() => setChips(chips.filter((x) => x.file_id !== c.file_id))}
+                aria-label={`移除附件 ${c.name}`}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* 输入栏（v2.16 对齐旧版布局）：设置 → 输入框 → 阶段切换 → 附件 → 语音 → 发送 → 计量条 */}
       <footer
@@ -358,7 +394,7 @@ export function LearnPage() {
           phase === 'plan' ? 'phase-plan' : 'phase-execute'
         }`}
       >
-        <Tooltip title="设置（模型 / API / 账号与学员 / 外观）">
+        <Tooltip title="设置">
           <Button size="small" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} />
         </Tooltip>
         <Input
@@ -372,7 +408,6 @@ export function LearnPage() {
         />
         <div className={phase === 'plan' ? 'phase-seg-plan' : 'phase-seg-execute'}>
           <Segmented
-            size="small"
             value={phase}
             onChange={(v) => onPhaseChange(v as string)}
             options={[
@@ -388,7 +423,7 @@ export function LearnPage() {
           title={busy ? '停止' : '发送'}
           onClick={busy ? stop : doSend}
           className={`flex h-10 w-10 flex-none items-center justify-center rounded-xl border border-border bg-panel text-xl font-black transition-colors hover:border-accent ${
-            phase === 'plan' ? 'text-[#ffb454]' : 'text-[#2ecc71]'
+            phase === 'plan' ? 'text-[color:var(--plan)]' : 'text-[color:var(--execute)]'
           }`}
         >
           {busy ? '⏹' : '⮝'}

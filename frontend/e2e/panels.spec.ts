@@ -39,7 +39,7 @@ test('状态面板：当前状态与流转历史表', async ({ page }) => {
   await page.waitForLoadState('networkidle')
   await page.waitForTimeout(800)
 
-  await page.getByRole('button', { name: /状态机流转/ }).click()
+  await page.getByRole('button', { name: /状态机/ }).click()
   await expect(page.getByText('当前状态', { exact: false })).toBeVisible()
 })
 

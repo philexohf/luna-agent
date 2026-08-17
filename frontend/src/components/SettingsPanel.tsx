@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { Button, ColorPicker, Divider, Drawer, Input, InputNumber, List, Popconfirm, Select, Slider, Space, Typography, message } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
@@ -6,10 +7,12 @@ import type { UploadRow } from '../api/endpoints'
 import { useAuthStore } from '../store/auth'
 import { useUIStore } from '../store/ui'
 import { THEMES, themeLabel, BG_IMAGES } from '../lib/theme'
+import { providerDisplayName } from '../lib/providers'
 
 /** 设置面板（v2.16 阶段 2）：模型/API Key/外观/导师模板/附件/关于——AntD 区。 */
 export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const qc = useQueryClient()
+  const navigate = useNavigate()
   const { username, setSession } = useAuthStore()
   const theme = useUIStore((s) => s.theme)
   const setTheme = useUIStore((s) => s.setTheme)
@@ -48,33 +51,6 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
   // 学员管理
   const [newUser, setNewUser] = useState({ username: '', password: '' })
   const [adminSetup, setAdminSetup] = useState({ username: '', password: '' })
-
-  const saveModel = async () => {
-    try {
-      const d = await endpoints.setModel({
-        provider: provider || undefined,
-        model: model || undefined,
-        base_url: baseUrl || undefined,
-        context_tokens: contextTokens ?? undefined,
-      })
-      message.success(`模型已切换: ${d.model}`)
-      qc.invalidateQueries({ queryKey: ['info'] })
-      qc.invalidateQueries({ queryKey: ['settings'] })
-    } catch (e) {
-      message.error((e as Error).message)
-    }
-  }
-
-  const saveKey = async () => {
-    try {
-      await endpoints.setKey(apiKey.trim())
-      message.success('API Key 已保存')
-      setApiKey('')
-      qc.invalidateQueries({ queryKey: ['settings'] })
-    } catch (e) {
-      message.error((e as Error).message)
-    }
-  }
 
   const doImport = async () => {
     const text = importText.trim()
@@ -163,10 +139,29 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
 
   const providers = settings?.llm.providers ?? []
 
+  /** 模型 + API Key 一起应用（v2.16：设置集中，一次保存） */
+  const saveAll = async () => {
+    try {
+      if (apiKey.trim()) await endpoints.setKey(apiKey.trim())
+      const d = await endpoints.setModel({
+        provider: provider || undefined,
+        model: model || undefined,
+        base_url: baseUrl || undefined,
+        context_tokens: contextTokens ?? undefined,
+      })
+      setApiKey('')
+      message.success(`已应用: ${providerDisplayName(d.provider)} / ${d.model}`)
+      qc.invalidateQueries({ queryKey: ['info'] })
+      qc.invalidateQueries({ queryKey: ['settings'] })
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
   return (
     <Drawer title="设置" width={480} placement="left" open={open} onClose={onClose}>
-      {/* 模型 */}
-      <Typography.Title level={5}>模型</Typography.Title>
+      {/* 模型与 API Key（v2.16：合并为同一区，一起设置） */}
+      <Typography.Title level={5}>模型与 API Key</Typography.Title>
       <Space direction="vertical" className="w-full" size="small">
         <Select
           className="w-full"
@@ -174,7 +169,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           onChange={setProvider}
           options={providers.map((p) => ({
             value: p.id,
-            label: `${p.id}${p.has_api_key ? '（已配置 Key）' : '（无 Key）'}`,
+            label: `${providerDisplayName(p.id)}${p.has_api_key ? '（已配置 Key）' : '（无 Key）'}`,
           }))}
         />
         <Select
@@ -194,17 +189,11 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           onChange={(v) => setContextTokens(v)}
           placeholder="上下文 token 上限（可选）"
         />
-        <Button type="primary" onClick={saveModel}>
-          应用模型设置
+        <Input.Password value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key（绑定当前 provider，可选）" />
+        <Button type="primary" onClick={saveAll}>
+          应用设置
         </Button>
       </Space>
-
-      <Divider />
-      <Typography.Title level={5}>API Key（绑定当前 provider）</Typography.Title>
-      <Space.Compact className="w-full">
-        <Input.Password value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-…" />
-        <Button onClick={saveKey}>保存</Button>
-      </Space.Compact>
 
       <Divider />
       <Typography.Title level={5}>外观</Typography.Title>
@@ -270,7 +259,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
       </Button>
       <List
         size="small"
-        dataSource={personas?.personas ?? []}
+        dataSource={(personas?.personas ?? []).filter((p) => p.id === 'luna')}
         renderItem={(p) => (
           <List.Item
             actions={[
@@ -398,6 +387,11 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           开源协议: 引擎 Apache 2.0（可商用）· 教学素材 CC BY-NC 4.0
         </Typography.Text>
       </Space>
+
+      <Divider />
+      <Button block onClick={() => navigate('/admin')}>
+        ⚙️ 管理后台（项目切换 / 审计轨迹）
+      </Button>
     </Drawer>
   )
 }

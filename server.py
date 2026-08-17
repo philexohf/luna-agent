@@ -460,6 +460,10 @@ def set_model(req: ModelRequest) -> dict:
         )
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"模型切换失败: {e}"}
+    # 继承 RAG 开关（v2.16 修复）：重建 agent 默认 rag_enabled=False，
+    # 不继承会导致切模型后 RAG 按钮无故关闭；开启即后台预热
+    if old.rag_enabled:
+        new_agent.enable_rag(True)
     with _agents_lock:
         _agents[_request_user.get()] = new_agent
     route = new_agent.llm.config.resolve_route()
@@ -1011,6 +1015,9 @@ def set_project(req: ProjectRequest) -> dict:
         )
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"项目加载失败: {e}"}
+    # 继承 RAG 开关（v2.16 修复）：切换项目不无故关闭 RAG（重建后重新预热）
+    if old.rag_enabled:
+        new_agent.enable_rag(True)
     _agents[_request_user.get()] = new_agent
     return {
         "ok": True,

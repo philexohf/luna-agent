@@ -63,15 +63,20 @@ export function VoiceInput({ onText }: { onText: (text: string) => void }) {
   if (!supported) return null
 
   return (
-    <Tooltip title={listening ? '停止录音' : '语音输入（说话自动转文字）'}>
-      <span>
+    <Tooltip title={listening ? '停止录音' : '语音输入'}>
+      <span className="relative inline-flex">
         <Button
           icon={<AudioOutlined spin={listening} />}
           onClick={toggle}
           type={listening ? 'primary' : 'default'}
           aria-label="语音输入"
         />
-        {hint && <span className="ml-1 text-xs text-dim">{hint}</span>}
+        {/* 识别中间结果浮在按钮上方，避免挤压输入栏布局（w-max：宽度=内容宽，防竖排换行） */}
+        {hint && (
+          <span className="absolute bottom-full left-0 z-30 mb-1 w-max max-w-[280px] rounded-md border border-border bg-panel px-2 py-1 text-xs text-dim shadow-lg">
+            {hint}
+          </span>
+        )}
       </span>
     </Tooltip>
   )

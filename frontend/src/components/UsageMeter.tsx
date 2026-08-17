@@ -44,14 +44,14 @@ export function UsageMeter() {
     <Tooltip title="上下文占用（80% 处竖线 = 压缩触发点）/ 今日 token 总量">
       <div className="flex flex-col items-end gap-0.5 text-[11px] text-dim">
         <div className="flex items-center gap-1.5">
-          <span className="relative h-3 w-[82px] overflow-visible rounded-md bg-[#20242f]">
+          <span className="relative h-3 w-[82px] overflow-visible rounded-md border border-border bg-panel">
             <i className={`absolute bottom-0 left-0 top-0 rounded-l-md ${grad} transition-all`}
                style={{ width: `${Math.min(pct ?? 0, 100)}%` }} />
             <i className="absolute -bottom-[3px] -top-[3px] right-[20%] w-0.5 bg-[#6b7280]" />
           </span>
           <b className="font-semibold text-text">{pct === null ? '…' : `${pct}%`}</b>
         </div>
-        <div>今日Token：<b className="text-text">{tokens.toLocaleString()}</b></div>
+        <div>今日Token：<b className="text-text">{tokens >= 1_000_000 ? `${(tokens / 1_000_000).toFixed(2)}M` : tokens.toLocaleString()}</b></div>
       </div>
     </Tooltip>
   )
