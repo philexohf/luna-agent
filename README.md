@@ -8,7 +8,50 @@
 
 > 变更历史见 [CHANGELOG.md](CHANGELOG.md)，架构细节见 `docs/露娜智能体设计文档.md`。
 
-> **项目信息**：GitHub [github.com/philexohf](https://github.com/philexohf) · 作者 Zhang Fei · 开源协议 [Apache 2.0](LICENSE)（设置面板「关于本项目」同步展示）
+> **项目信息**：GitHub [github.com/philexohf/luna_agent](https://github.com/philexohf/luna_agent) · 作者 Zhang Fei · 开源协议 [Apache 2.0](LICENSE)（设置面板「关于本项目」同步展示）
+
+## 快速开始
+
+### 环境要求
+
+- **Python** 3.10+（建议 conda 独立环境）
+- **Node.js** ≥ 18（含 npm，构建前端用；Vite 需要）
+
+> ⚠️ Windows 注意：若 `where python` 指向 `WindowsApps\python.exe`（商店占位），先激活 conda 环境再执行命令：`conda activate <你的环境>`（如 `gleamlm`），或直接用环境绝对路径 `C:\Users\<user>\.conda\envs\gleamlm\python.exe server.py`。
+
+### 1. 安装依赖
+
+```bash
+pip install -r requirements.txt        # Python 后端依赖
+cd frontend && npm install && npm run build   # 前端依赖 + 构建产物 dist/（改前端后需重跑 npm run build）
+```
+
+### 2. 启动 Web
+
+```bash
+python server.py --port 8000
+# 浏览器打开 http://127.0.0.1:8000
+```
+
+> 若 8000 显示「前端未构建」提示页 = `frontend/dist` 缺失，先执行 `cd frontend && npm run build`。
+
+### 3. 前端开发模式（热更新，可选）
+
+```bash
+# 终端 A：后端
+python server.py --port 8000
+# 终端 B：前端 dev server（改代码即时生效，/api 自动代理到 8000）
+cd frontend && npm run dev
+# 浏览器打开 http://127.0.0.1:5173
+```
+
+### 4. 命令行（CLI）
+
+```bash
+python cli.py --provider deepseek   # 终端对话（默认读 config.yaml）
+```
+
+> 命令均在**本仓库根目录**下执行（`server.py`/`cli.py` 位于根目录）；首次使用需配置 LLM API Key（环境变量 `DEEPSEEK_API_KEY` 等，或启动后在界面「设置 → 模型与 API Key」填写）。
 
 ## 架构
 
@@ -79,20 +122,22 @@ audit:        # 安全审计轨迹（SQLite，keep_days 自动清理）
 
 ## 用法
 
+> 环境安装与 Web 启动见上文「快速开始」。以下为常用选项。
+
 ```bash
-# CLI（默认读 luna_agent/config.yaml，provider=deepseek）
-python luna_agent/cli.py
+# CLI（默认读 config.yaml，provider=deepseek）
+python cli.py
 
 # 覆盖配置
-python luna_agent/cli.py --provider qwen --model qwen-plus
-python luna_agent/cli.py --confirm        # run/edit 前弹确认
-python luna_agent/cli.py --phase execute  # 指定初始阶段（默认 plan）
-python luna_agent/cli.py --fresh          # 不恢复上次自动保存的会话（全新开始）
+python cli.py --provider qwen --model qwen-plus
+python cli.py --confirm        # run/edit 前弹确认
+python cli.py --phase execute  # 指定初始阶段（默认 plan）
+python cli.py --fresh          # 不恢复上次自动保存的会话（全新开始）
 
-# Web 端
-python luna_agent/server.py --port 8000 --phase execute
-python luna_agent/server.py --fresh       # 不恢复上次会话
-# 浏览器打开 http://127.0.0.1:8000（页面右上角按钮可切换阶段）
+# Web 端（前端需已构建：cd frontend && npm run build）
+python server.py --port 8000 --phase execute
+python server.py --fresh       # 不恢复上次会话
+# 浏览器打开 http://127.0.0.1:8000
 ```
 
 ## 导师人格（Persona Manifest）

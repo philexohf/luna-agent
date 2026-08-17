@@ -301,7 +301,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
       />
 
       <Divider />
-      <Typography.Title level={5}>账号与学员</Typography.Title>
+      <Typography.Title level={5}>账号设置</Typography.Title>
       {settings?.auth.has_admin === false ? (
         <Space direction="vertical" className="w-full" size="small">
           <Typography.Text type="secondary" className="text-xs">
@@ -377,14 +377,14 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
       <Divider />
       <Typography.Title level={5}>关于本项目</Typography.Title>
       <Space direction="vertical" size={1}>
-        <Typography.Link href="https://github.com/philexohf" target="_blank" rel="noopener">
-          GitHub: github.com/philexohf
+        <Typography.Link href="https://github.com/philexohf/luna_agent" target="_blank" rel="noopener">
+          GitHub: github.com/philexohf/luna_agent
         </Typography.Link>
         <Typography.Text type="secondary" className="text-xs">
           作者: Zhang Fei
         </Typography.Text>
         <Typography.Text type="secondary" className="text-xs">
-          开源协议: 引擎 Apache 2.0（可商用）· 教学素材 CC BY-NC 4.0
+          开源协议: 代码 Apache 2.0 · 教学内容 CC BY-NC 4.0
         </Typography.Text>
       </Space>
 
