@@ -65,13 +65,16 @@ describe('math 保护管道（与 tests/test_math_delims.py 规格一致）', ()
     expect(text).toBe(path)
   })
 
-  test('围栏代码块整体保护', () => {
+  test('围栏代码块原样保留、外部公式正常抽取', () => {
     const md = '上文 ```python\nprint("\\frac{1}{2}")\n``` 下文 \\(x\\)'
     const { text, tokens } = extractMath(md)
-    expect(tokens[0].kind).toBe('raw')
-    expect((tokens[0] as { payload: string }).payload).toContain('\\frac')
+    // 围栏不再 token 化：原样留在 text 里（marked 才能渲染成 <pre><code>）
+    expect(text).toContain('```python')
+    expect(text).toContain('print("\\frac{1}{2}")')
+    // 只抽取围栏外的公式
+    expect(tokens).toEqual([{ kind: 'math', payload: 'x', display: false }])
     const restored = restoreMath(text, tokens)
-    expect(restored).toContain('print("\\frac{1}{2}")')
+    expect(restored).toContain('```python')
     expect(restored).toContain('\\(x\\)')
   })
 })

@@ -18,6 +18,10 @@ dependencies = [
     "pyyaml>=6.0",
 ]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["docs", "vendor", "frontend", "node_modules"]
+
 [project.optional-dependencies]
 rag = [
     "torch>=2.0",

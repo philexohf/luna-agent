@@ -38,6 +38,7 @@ const INLINE_CMD =
   '|align|over|choose)\\b'
 
 const FENCE_RE = /```[\s\S]*?(?:```|$)/
+const FENCE_G = new RegExp(FENCE_RE.source, 'g')
 
 // JS 正则字面量里未转义括号是字面量、无法作捕获组——分隔符正则用字符串显式构造
 const BS = '\\\\'
@@ -51,28 +52,35 @@ const BARE_PAREN_RE = new RegExp(`\\(([^()]*${INLINE_CMD}[^()]*)\\)`, 'g')
 
 export function extractMath(md: string): { text: string; tokens: MathToken[] } {
   const tokens: MathToken[] = []
-  let out = md
+  // 围栏内容原样保留（marked 正常渲染 <pre><code>，KaTeX 跳过 pre/code），
+  // 围栏外才做数学抽取。旧实现把围栏当 raw token 还原到 HTML——marked 永远看不到 ```，
+  // 代码块全部退化成字面反引号文本（v2.16 修复）。
+  const extractOutside = (seg: string): string => {
+    seg = seg.replace(DELIM_RE, (m, inlineBody, bracketBody, dollarBody) => {
+      const raw = inlineBody ?? bracketBody ?? dollarBody ?? ''
+      const body = raw.replace(/\s+/g, ' ').trim()
+      if (!body) return m
+      tokens.push({ kind: 'math', payload: body, display: bracketBody !== undefined || dollarBody !== undefined })
+      return `${PH_START}${tokens.length - 1}${PH_END}`
+    })
+    seg = seg.replace(BARE_PAREN_RE, (m, body) => {
+      const b = (body ?? '').replace(/\s+/g, ' ').trim()
+      if (!b) return m
+      tokens.push({ kind: 'math', payload: b, display: false })
+      return `${PH_START}${tokens.length - 1}${PH_END}`
+    })
+    return seg
+  }
 
-  out = out.replace(FENCE_RE, (m) => {
-    tokens.push({ kind: 'raw', payload: m })
-    return `${PH_START}${tokens.length - 1}${PH_END}`
-  })
-
-  out = out.replace(DELIM_RE, (m, inlineBody, bracketBody, dollarBody) => {
-    const raw = inlineBody ?? bracketBody ?? dollarBody ?? ''
-    const body = raw.replace(/\s+/g, ' ').trim()
-    if (!body) return m
-    tokens.push({ kind: 'math', payload: body, display: bracketBody !== undefined || dollarBody !== undefined })
-    return `${PH_START}${tokens.length - 1}${PH_END}`
-  })
-
-  out = out.replace(BARE_PAREN_RE, (m, body) => {
-    const b = (body ?? '').replace(/\s+/g, ' ').trim()
-    if (!b) return m
-    tokens.push({ kind: 'math', payload: b, display: false })
-    return `${PH_START}${tokens.length - 1}${PH_END}`
-  })
-
+  let out = ''
+  let last = 0
+  for (const m of md.matchAll(FENCE_G)) {
+    const idx = m.index ?? 0
+    out += extractOutside(md.slice(last, idx))
+    out += m[0] // 围栏原样
+    last = idx + m[0].length
+  }
+  out += extractOutside(md.slice(last))
   return { text: out, tokens }
 }
 

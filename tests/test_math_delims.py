@@ -48,10 +48,23 @@ class _Pipeline:
 
     def extract(self, md: str) -> str:
         self.tokens = []
-        out = _FENCE_RE.sub(lambda m: self._push(m.group(0), raw=True), md)
-        out = _DELIM_RE.sub(self._delim, out)
-        out = _BARE_PAREN_RE.sub(self._paren, out)
-        return out
+        # v2.16：围栏内容原样保留（marked 才能渲染 <pre><code>），仅围栏外做数学抽取
+        parts = []
+        last = 0
+        for m in _FENCE_RE.finditer(md):
+            parts.append((md[last : m.start()], False))
+            parts.append((m.group(0), True))
+            last = m.end()
+        parts.append((md[last:], False))
+        out = []
+        for seg, is_fence in parts:
+            if is_fence:
+                out.append(seg)
+                continue
+            seg = _DELIM_RE.sub(self._delim, seg)
+            seg = _BARE_PAREN_RE.sub(self._paren, seg)
+            out.append(seg)
+        return "".join(out)
 
     def _push(self, payload: str, **kw) -> str:
         self.tokens.append({"payload": payload, **kw})
@@ -123,11 +136,14 @@ class TestMathProtection:
         assert p.tokens == [] and out == path  # \U 不在命令白名单
 
     def test_code_fence_protected(self):
+        # v2.16：围栏不再 token 化——围栏内容原样留在源文本里（marked 才能渲染成 <pre><code>），
+        # 只抽取围栏外的数学；围栏内的 \frac 不被当公式（KaTeX 跳过 pre/code）。
         md = '上文 ```python\nprint("\\frac{1}{2}")\n``` 下文 \\(x\\)'
         p = _Pipeline()
         out = p.extract(md)
-        assert p.tokens[0]["raw"] is True  # 代码围栏整体保护
-        assert "\\frac" in p.tokens[0]["payload"]
+        assert "```python" in out and 'print("\\frac{1}{2}")' in out  # 围栏原样保留
+        assert len(p.tokens) == 1 and not p.tokens[0].get("raw")
+        assert p.tokens[0]["payload"] == "x"
         restored = p.restore(out)
         assert 'print("\\frac{1}{2}")' in restored  # 代码块原样还原
         assert r"\(x\)" in restored  # 代码块外的公式正常

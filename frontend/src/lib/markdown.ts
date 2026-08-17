@@ -103,9 +103,16 @@ function renderDelimsInto(textNode: Text) {
   parent.replaceChild(frag, textNode)
 }
 
-/** 代码高亮（hljs 仅注册常用语言）。 */
+/** 代码高亮（hljs 仅注册常用语言）。含「中文+框线」的图解块用专用字体（CJK 双宽/框线单宽对齐），
+ *  否则竖线错位；这类块跳过 hljs（高亮无意义且可能加 span 干扰对齐）。 */
 export function highlightCode(el: HTMLElement) {
   el.querySelectorAll<HTMLElement>('pre code').forEach((block) => {
+    const text = block.textContent || ''
+    const isCjkDiagram = /[│┌┐└┘─├┤┬┴▼▲◆]/.test(text) && /[\u4e00-\u9fff]/.test(text)
+    if (isCjkDiagram) {
+      block.classList.add('code-diagram')
+      return
+    }
     try {
       hljs.highlightElement(block)
     } catch {

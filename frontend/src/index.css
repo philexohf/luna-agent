@@ -127,3 +127,12 @@ body::before {
 
 /* ── 消息正文排版（v2.16）：横线弱化（段落缩进已回退） ── */
 .break-words hr { border: none; border-top: 1px solid var(--border); opacity: 0.5; margin: 1em auto; width: 50%; }
+
+/* ── 中文框线图解（v2.16）：CJK 双宽 + 框线单宽，用 NSimSim/SimSun 才能列对齐 ── */
+.break-words pre code.code-diagram {
+  font-family: "NSimSun", "SimSun", "Noto Sans Mono CJK SC", monospace;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: pre;
+  overflow-x: auto;
+}
