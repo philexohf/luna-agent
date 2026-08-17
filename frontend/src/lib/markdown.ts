@@ -7,7 +7,7 @@ import python from 'highlight.js/lib/languages/python'
 import javascript from 'highlight.js/lib/languages/javascript'
 import json from 'highlight.js/lib/languages/json'
 import 'highlight.js/styles/github-dark.min.css'
-import { extractMath, normalizeMathBrackets, restoreMath } from './math'
+import { extractMath, normalizeMathBrackets, restoreMath, unwrapBacktickMath } from './math'
 
 hljs.registerLanguage('python', python)
 hljs.registerLanguage('javascript', javascript)
@@ -17,6 +17,7 @@ marked.setOptions({ breaks: true })
 
 /** markdown → 安全 HTML（数学保护管道 + DOMPurify）。 */
 export function renderMarkdownHtml(md: string): string {
+  md = unwrapBacktickMath(md) // 模型常用反引号包公式 → 先解包走正常管道
   const normalized = normalizeMathBrackets(md)
   const { text, tokens } = extractMath(normalized)
   let html: string

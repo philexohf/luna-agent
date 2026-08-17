@@ -15,6 +15,16 @@ export function normalizeMathBrackets(md: string): string {
     .replace(/^[ \t]*\][ \t]*$/gm, () => '$$')
 }
 
+/** 反引号包裹的公式解包（v2.16）：模型常把 `\(...\)`/`$$...$$` 塞进行内代码反引号，
+ *  marked 会渲染成 <code>，而 KaTeX walker 刻意跳过代码（防误渲染）→ 公式不显示。
+ *  仅当反引号内容本身就是数学分隔符（\( \) / \[ \] / $$ $$）才解包，普通代码不动。 */
+export function unwrapBacktickMath(md: string): string {
+  return md
+    .replace(/`\\\(([\s\S]*?)\\\)`/g, (_, g: string) => `\\(${g}\\)`)
+    .replace(/`\\\[([\s\S]*?)\\\]`/g, (_, g: string) => `$$${g}$$`)
+    .replace(/`\$\$([\s\S]*?)\$\$`/g, (_, g: string) => `$$${g}$$`)
+}
+
 type MathToken =
   | { kind: 'raw'; payload: string }
   | { kind: 'math'; payload: string; display: boolean }

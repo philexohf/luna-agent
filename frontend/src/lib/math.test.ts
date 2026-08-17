@@ -1,5 +1,27 @@
 import { describe, expect, test } from 'vitest'
-import { extractMath, normalizeMathBrackets, restoreMath } from './math'
+import { extractMath, normalizeMathBrackets, restoreMath, unwrapBacktickMath } from './math'
+
+describe('unwrapBacktickMath', () => {
+  test('反引号包裹的 \\(...\\) 解包', () => {
+    expect(unwrapBacktickMath('公式 `\\(y = \\sin x\\)` 好')).toBe('公式 \\(y = \\sin x\\) 好')
+  })
+
+  test('反引号包裹的 $$...$$ 解包', () => {
+    expect(unwrapBacktickMath('块级 `$$\\frac{\\pi}{2}$$` 结束')).toBe('块级 $$\\frac{\\pi}{2}$$ 结束')
+  })
+
+  test('反引号包裹的 \\[...\\] 解包为块级', () => {
+    expect(unwrapBacktickMath('`\\[\\sin x\\]`')).toBe('$$\\sin x$$')
+  })
+
+  test('普通行内代码不动', () => {
+    expect(unwrapBacktickMath('`print(x)` 和 `a = b`')).toBe('`print(x)` 和 `a = b`')
+  })
+
+  test('多行反引号公式解包（换行保留，extractMath 阶段再压空格）', () => {
+    expect(unwrapBacktickMath('`\\(y\n=\n\\cos x\\)`')).toBe('\\(y\n=\n\\cos x\\)')
+  })
+})
 
 describe('normalizeMathBrackets', () => {
   test('孤立 [ ] 行 → $$', () => {
