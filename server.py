@@ -682,13 +682,19 @@ if (_FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
 
 
-@app.get("/favicon.svg")
-def favicon() -> FileResponse:
-    """站点图标（v2.16）：优先 React 构建产物，回退 frontend/public（Vite 构建会复制 public/）。
+@app.get("/favicon.ico")
+def favicon_ico() -> FileResponse:
+    """站点图标 .ico（多尺寸 16/32/48，v2.16 品牌 logo 版）。"""
+    for p in (_FRONTEND_DIST / "favicon.ico", Path(__file__).resolve().parent / "frontend" / "public" / "favicon.ico"):
+        if p.is_file():
+            return FileResponse(p)
+    raise HTTPException(status_code=404)
 
-    无此路由时 /favicon.svg 会被 SPA fallback 吞成 index.html。
-    """
-    for p in (_FRONTEND_DIST / "favicon.svg", Path(__file__).resolve().parent / "frontend" / "public" / "favicon.svg"):
+
+@app.get("/favicon.png")
+def favicon_png() -> FileResponse:
+    """站点图标 png（v2.16 品牌 logo 版）。"""
+    for p in (_FRONTEND_DIST / "favicon.png", Path(__file__).resolve().parent / "frontend" / "public" / "favicon.png"):
         if p.is_file():
             return FileResponse(p)
     raise HTTPException(status_code=404)
