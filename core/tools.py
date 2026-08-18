@@ -728,16 +728,23 @@ def make_tools(
         """向学生提问（带可选答案），等待交互式作答。
 
         question: 问题文本 | options: 选项列表 | multi: 是否多选（默认 false）
+        correct: 正确选项列表（须与 options 中对应选项的完整文本一致）——提供后机械判定
+        对错并输出 outcome 信号（教学链路据此分流）；不提供则不判定（信号缺失不撒谎）。
         allow_skip: 是否允许跳过（默认 true）。
         """
         question = args.get("question", "")
         options = args.get("options", [])
+        correct = args.get("correct")
         multi = bool(args.get("multi", False))
         allow_skip = bool(args.get("allow_skip", True))
         if not question:
             return "参数错误: question 不能为空"
         if not isinstance(options, list) or len(options) == 0:
             return "参数错误: options 不能为空且必须是数组"
+        if correct is not None and (
+            not isinstance(correct, list) or not all(isinstance(c, str) for c in correct)
+        ):
+            return "参数错误: correct 应为字符串数组（与 options 中的选项文本一致）"
         if ask_callback is None:
             lines = [f"问题: {question}", ""]
             for opt in options:
@@ -748,14 +755,44 @@ def make_tools(
             return "\n".join(lines)
         result = ask_callback(question, options, multi, allow_skip)
         if result.get("skipped"):
-            return "学生选择跳过。请尊重选择，给一个简短提示后继续下一个知识点。"
+            return (
+                "[ask-result]\n"
+                "学生选择跳过。请尊重选择，给一个简短提示后继续下一个知识点。\n"
+                "[outcome:skip]"
+            )
         answer = result.get("answer", "")
+        if not correct:
+            # 未声明正确选项：不判定对错，不输出 outcome（链路不据此分流——信号缺失不撒谎）
+            return (
+                f"[ask-result]\n"
+                f"学生选择: {answer}\n"
+                f"原题: {question}\n"
+                f"（本题未声明正确选项，未判定对错）请结合学生作答给出解析并推进教学。"
+            )
+        # 机械判定（v2.16 教学链路 outcome 信号）：判定规则=数据（correct 参数），
+        # 判定机制=整串匹配——选项文本含中文逗号不再被切碎（2026-08-18 修复：
+        # 旧实现把整个 options 当正确集 + re.split 切碎答案 → outcome 与真实对错无关）。
+        # 单选=答案整串命中正确项；多选=前端按换行拼接所选选项（选项为单行文本，\n 无歧义），
+        # 逐行整串匹配且要求正确项全覆盖（部分作答判 wrong——判定必须确定，不做部分得分）。
+        correct_set = {str(c).strip().lower() for c in correct if str(c).strip()}
+        ans = str(answer).strip().lower()
+        if multi:
+            lines = [l.strip() for l in re.split(r"[\r\n]+", ans) if l.strip()]
+            outcome = "correct" if (
+                lines
+                and all(l in correct_set for l in lines)
+                and all(c in lines for c in correct_set)
+            ) else "wrong"
+        else:
+            outcome = "correct" if ans in correct_set else "wrong"
         return (
             f"[ask-result]\n"
             f"学生选择: {answer}\n"
             f"原题: {question}\n"
-            f"正确选项: {json.dumps(options, ensure_ascii=False)}\n"
-            "请判定对错、给出解析、推进教学。多选需逐个选项核查。"
+            f"正确选项: {json.dumps(correct, ensure_ascii=False)}\n"
+            f"机械判定: 学生答案{'匹配' if outcome == 'correct' else '不匹配'}正确选项。"
+            f"请给解析并推进教学。多选需逐个选项核查。\n"
+            f"[outcome:{outcome}]"
         )
 
     def todo_write(args: dict[str, Any]) -> str:
@@ -874,13 +911,22 @@ def make_tools(
             name="ask_user",
             description="【必用】向学生出选择题/判断题时调用此工具，呈现可点击的选项卡片。"
             "严禁以纯文本形式输出 A/B/C/D 选项让学生手动输入——必须用本工具。"
-            "学生点击选项后结果回传给 agent，据此判定对错、给解析。",
+            "学生点击选项后结果回传给 agent，据此判定对错、给解析。"
+            "若题目有明确正确答案，必须在 correct 参数给出正确选项的完整文本（与 options 一致）"
+            "——系统据此机械判定对错并输出 outcome 信号（教学链路靠它分流：答对/答错走不同环节）。",
             parameters={
                 "question": {"type": "string", "description": "问题文本，如「Transformer 的 Q、K、V 代表什么？」"},
                 "options": {
                     "type": "array",
                     "description": "选项列表，如 ['A. Query, Key, Value', 'B. Queue, Kernel, Vector']",
                     "items": {"type": "string"},
+                },
+                "correct": {
+                    "type": "array",
+                    "description": "正确选项列表：必须与 options 中对应选项的完整文本逐字一致。"
+                    "提供后系统机械判定学生答案对错并输出 outcome 信号；不提供则不判定（仅回传答案）。",
+                    "items": {"type": "string"},
+                    "optional": True,
                 },
                 "multi": {"type": "boolean", "description": "是否多选（默认 false）", "optional": True},
                 "allow_skip": {"type": "boolean", "description": "是否允许跳过（默认 true）", "optional": True},

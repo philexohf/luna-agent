@@ -13,6 +13,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import uuid
@@ -37,6 +38,7 @@ from luna_agent.core.auth import (
     resolve_auth_mode,
     verify_password_hash,
 )
+from luna_agent.core.chain import Chain, ChainError, load_chain_yaml, parse_chain
 from luna_agent.core.config import load_config
 from luna_agent.core.llm import LLMClient, LLMConfig
 from luna_agent.core.uploads import (
@@ -98,6 +100,9 @@ _approve_timeout = 120.0
 # 级联拒绝（v2.11）：每个 /api/chat 请求一个"拒绝组"——用户拒绝一次审批后，
 # 该请求内后续 confirm 直接拒绝、ask 直接跳过，不再连环弹窗。
 _request_groups: dict[str, dict] = {}
+# 每用户活跃聊天流（2026-08-18 卡住修复）：uid → (gid, cancel_event)。
+# 同用户新消息到达 = 旧流被放弃 → 立即解锁旧流 pending confirm/ask + 置旧 cancel。
+_user_active: dict[str, tuple[str, threading.Event]] = {}
 
 class ChatRequest(BaseModel):
     message: str
@@ -126,6 +131,18 @@ class KeyRequest(BaseModel):
 
 class ProjectRequest(BaseModel):
     path: str
+
+
+class ChainRequest(BaseModel):
+    """教学链路激活请求（v2.16 底座）：chain = 链路表 dict；name = 从 chains/{name}.yaml 加载。"""
+    chain: dict | None = None
+    name: str | None = None
+
+
+class ChainImportRequest(BaseModel):
+    """链路表导入（v2.16）：name = 模板名（文件名 stem，要求与 id 一致）；yaml = 链路表原文。"""
+    name: str
+    yaml: str
 
 
 class SaveSessionRequest(BaseModel):
@@ -387,7 +404,7 @@ def settings() -> dict:
 
     agent = get_agent()
     route = agent.llm.config.resolve_route()
-    saved_key, saved_provider = load_saved_api_key()
+    saved_keys = load_saved_api_keys()
     return {
         "llm": {
             "provider": route.id,
@@ -395,15 +412,14 @@ def settings() -> dict:
             "base_url": route.base_url,
             "context_tokens": route.context_tokens,
             # 标题栏快速切换用的 provider 目录：has_api_key 标记该 provider 是否已配置密钥。
-            # 密钥绑定 provider——保存的 Key 只对其 provider 生效（DeepSeek 的 Key 不能用于 qwen），
-            # 或该 provider 专属环境变量存在。多模型 provider（如 deepseek flash/pro）带 models 列表。
+            # Key 按 provider 多槽存储——各存各的，或该 provider 专属环境变量存在。
+            # 多模型 provider（如 deepseek flash/pro）带 models 列表。
             "providers": [
                 {
                     "id": r.id,
                     "model": r.model,
                     "context_tokens": r.context_tokens,
-                    "has_api_key": (bool(saved_key) and saved_provider == r.id)
-                    or bool(os.environ.get(r.api_key_env)),
+                    "has_api_key": bool(saved_keys.get(r.id)) or bool(os.environ.get(r.api_key_env)),
                     "models": [{"id": m, "label": lb} for m, lb in _PRESET_MODELS.get(r.id, ())],
                 }
                 for r in _PRESET_ROUTES.values()
@@ -416,6 +432,9 @@ def settings() -> dict:
             "has_admin": bool(_user_store and _user_store.has_admin()),
             "username": _request_user.get(),
             "is_admin": bool(_user_store and _user_store.is_admin(_request_user.get())),
+            # 与后端写操作门控（_is_privileged）一致的"特权"口径：
+            # default 用户（认证关闭/默认档案）可管理——前端据此启停导入/删除按钮
+            "privileged": _is_privileged(_request_user.get() or "default"),
         },
     }
 
@@ -508,29 +527,44 @@ def _key_file() -> Path:
     return root / "api_key.json"
 
 
-def load_saved_api_key() -> tuple[str, str]:
-    """读取用户通过界面保存的 API Key，返回 (key, provider)。
+def load_saved_api_keys() -> dict[str, str]:
+    """多槽读取（2026-08-18）：{provider: key}——各 provider 各存各的 Key，切 provider 自动取用，
+    互不覆盖（旧单槽设计曾覆盖掉 DeepSeek 的 Key）。
 
-    Key 绑定 provider——DeepSeek 的 Key 不能用于 qwen 等（会 401）。
-    旧格式 api_key.json 无 provider 字段时按 deepseek 兼容（历史默认 provider）。
+    兼容旧格式：{"api_key": ..., "provider": ...} 按绑定迁移；仅 {"api_key": ...} 按 deepseek 兼容。
     """
     try:
         path = _key_file()
         if path.is_file():
             data = json.loads(path.read_text(encoding="utf-8"))
+            keys = data.get("keys")
+            if isinstance(keys, dict):
+                return {
+                    str(p).strip(): str(k).strip()
+                    for p, k in keys.items()
+                    if str(k).strip()
+                }
             key = str(data.get("api_key", "")).strip()
-            provider = str(data.get("provider") or "deepseek").strip()
-            return key, provider
+            if key:
+                provider = str(data.get("provider") or "deepseek").strip()
+                return {provider: key}
     except (OSError, ValueError):
         pass
-    return "", ""
+    return {}
 
 
 def save_api_key(api_key: str, provider: str) -> None:
+    """按 provider 槽位保存/更新 Key（空串 = 移除该槽位），其余 provider 的 Key 不动。"""
+    keys = load_saved_api_keys()
+    key = api_key.strip()
+    if key:
+        keys[provider] = key
+    else:
+        keys.pop(provider, None)
     path = _key_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps({"api_key": api_key, "provider": provider}, ensure_ascii=False),
+        json.dumps({"keys": keys}, ensure_ascii=False),
         encoding="utf-8",
     )
 
@@ -620,9 +654,9 @@ def _build_agent(
 
     cfg = load_config(_config_path, overrides=_base_overrides or None)
     provider = str(cfg.get("llm").provider)
-    # 保存的 Key 绑定 provider：仅当与当前 provider 匹配才应用，否则走环境变量/缺 Key 快速失败
-    saved_key, saved_provider = load_saved_api_key()
-    key = api_key if api_key else (saved_key if saved_provider == provider else "")
+    # Key 按 provider 多槽存储：当前 provider 有槽位即用（缺省走环境变量/缺 Key 快速失败）
+    saved_keys = load_saved_api_keys()
+    key = api_key if api_key else saved_keys.get(provider, "")
     llm_cfg = LLMConfig(
         provider=provider,
         base_url=cfg.get("llm").base_url,
@@ -972,6 +1006,218 @@ def set_style(req: StyleRequest) -> dict:
     }
 
 
+@app.get("/api/chain")
+def chain_status() -> dict:
+    """当前教学链路状态（未激活返回 ok:True + active:False）。"""
+    agent = get_agent()
+    status = agent.chain_status()
+    return {"ok": True, "chain": status}
+
+
+@app.post("/api/chain")
+def activate_chain(req: ChainRequest) -> dict:
+    """激活教学链路（v2.16 底座）：接受链路表 dict 或按 name 加载（内置优先，其次用户层）。
+
+    激活即重置对话上下文（保留人格/阶段/记忆库）——链路是自足的独立教学环节，
+    步骤指令定义整堂课；旧会话历史会毒化链路（2026-08-18 实测：模型看到历史里
+    "第 1 题"已问过，就不再调用 ask_user 出题）。
+    """
+    agent = get_agent()
+    try:
+        if req.chain is not None:
+            chain = parse_chain(req.chain)
+        elif req.name:
+            located = _chain_yaml_path(req.name)
+            if located is None:
+                return {"ok": False, "error": f"链路模板 {req.name} 不存在"}
+            chain = load_chain_yaml(located[0])
+        else:
+            return {"ok": False, "error": "需要 chain dict 或 name"}
+        agent.reset()
+        agent.set_chain(chain)
+    except (ChainError, OSError, ValueError) as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "chain": agent.chain_status(), "active_tools": [t.name for t in agent.tools]}
+
+
+@app.delete("/api/chain")
+def clear_chain() -> dict:
+    """卸载教学链路（组件清零）。"""
+    agent = get_agent()
+    agent.clear_chain()
+    return {"ok": True, "chain": None}
+
+
+_CHAIN_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+def _builtin_chains_dir() -> Path:
+    return Path(_runtime_root()) / "chains"
+
+
+def _user_chains_dir() -> Path:
+    """用户私有链路表目录（data/ 已 gitignored，跟随 --project-root 实例隔离）。"""
+    return Path(_runtime_root()) / "data" / "chains"
+
+
+def _chain_yaml_path(name: str) -> tuple[Path, str] | None:
+    """按 name 定位链路表文件（内置优先，其次用户层）。返回 (路径, source) 或 None。
+
+    入口统一 name 白名单校验（2026-08-18 安全评审修复）：防止 `../config` 之类
+    路径穿越读任意 .yaml 文件——一处修复闭环 chain_template_raw（读）/
+    activate_chain（激活）两处调用点；delete 端点已有校验，此处成双保险。
+    """
+    if not _CHAIN_NAME_RE.match(name):
+        return None
+    for d, source in ((_builtin_chains_dir(), "builtin"), (_user_chains_dir(), "user")):
+        p = d / f"{name}.yaml"
+        if p.is_file():
+            return p, source
+    return None
+
+
+def _list_chain_dir(d: Path, source: str, templates: list[dict]) -> None:
+    if not d.is_dir():
+        return
+    for p in sorted(d.glob("*.yaml")):
+        try:
+            c = load_chain_yaml(p)
+            templates.append({"name": p.stem, "id": c.id, "subject": c.subject,
+                              "steps": len(c.steps), "source": source})
+        except ChainError as e:
+            templates.append({"name": p.stem, "id": None, "source": source, "error": str(e)})
+
+
+def _parse_chain_text(yaml_text: str) -> Chain:
+    """YAML 文本 → 校验后的链路表（语法/结构错误统一为 ChainError）。"""
+    import yaml
+
+    try:
+        data = yaml.safe_load(yaml_text)
+    except yaml.YAMLError as e:
+        raise ChainError(f"YAML 语法错误: {e}") from e
+    if not isinstance(data, dict):
+        raise ChainError("YAML 顶层必须是链路 object")
+    return parse_chain(data)
+
+
+@app.get("/api/chain/templates")
+def chain_templates() -> dict:
+    """可用链路模板清单（内置 chains/*.yaml + 用户 data/chains/*.yaml 合并；
+    解析失败也列出并带 error——模板永不腐化）。"""
+    templates: list[dict] = []
+    _list_chain_dir(_builtin_chains_dir(), "builtin", templates)
+    _list_chain_dir(_user_chains_dir(), "user", templates)
+    return {"ok": True, "templates": templates}
+
+
+@app.get("/api/chain/templates/{name}")
+def chain_template_raw(name: str) -> dict:
+    """单模板 YAML 原文（复制/导出用），内置或用户层。"""
+    located = _chain_yaml_path(name)
+    if located is None:
+        return {"ok": False, "error": f"模板 {name} 不存在"}
+    path, source = located
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "name": name, "yaml": text, "source": source}
+
+
+@app.post("/api/chain/import")
+def chain_import_preview(req: ChainImportRequest) -> dict:
+    """链路表导入预览（v2.16，不落盘）：YAML 校验 + 完整生效内容展开 + 工具注册表核对。
+
+    安全：链路表 prompt 段会注入 system——强制完整预览（含每步 prompt 全文）后方可确认导入。
+    """
+    if not _CHAIN_NAME_RE.match(req.name):
+        return {"ok": False, "error": "name 仅允许字母/数字/下划线/连字符"}
+    try:
+        chain = _parse_chain_text(req.yaml)
+    except ChainError as e:
+        return {"ok": False, "error": str(e)}
+    if chain.id != req.name:
+        return {"ok": False, "error": f"id「{chain.id}」与 name「{req.name}」不一致，请保持一致"}
+    known = frozenset(get_agent().tool_map)
+    missing = sorted({t for s in chain.steps.values() for t in (s.tools or [])} - known)
+    exists = (_user_chains_dir() / f"{req.name}.yaml").is_file()
+    conflict_builtin = (_builtin_chains_dir() / f"{req.name}.yaml").is_file()
+    return {
+        "ok": True,
+        "exists": exists,
+        "conflict_builtin": conflict_builtin,
+        "preview": {
+            "name": chain.name,
+            "subject": chain.subject,
+            "entry": chain.entry,
+            "warnings": chain.warnings,
+            "missing_tools": missing,
+            "steps": [
+                {
+                    "id": s.id, "step": s.step, "tools": s.tools, "prompt": s.prompt,
+                    "complete_on": s.complete_on, "on_outcome": s.on_outcome,
+                    "timeout_s": s.timeout_s, "on_timeout": s.on_timeout,
+                    "next": s.next, "on_fail": s.on_fail, "exit": s.exit,
+                    "delay_s": s.delay_s, "loop": s.loop,
+                }
+                for s in chain.ordered_steps()
+            ],
+        },
+    }
+
+
+@app.post("/api/chain/import/confirm")
+def chain_import_confirm(req: ChainImportRequest) -> dict:
+    """链路表导入确认（v2.16）：重新校验（防 TOCTOU）后落盘 data/chains/{name}.yaml。仅特权用户。"""
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可导入链路"}
+    if not _CHAIN_NAME_RE.match(req.name):
+        return {"ok": False, "error": "name 仅允许字母/数字/下划线/连字符"}
+    if (_builtin_chains_dir() / f"{req.name}.yaml").is_file():
+        return {"ok": False, "error": "与内置模板同名，请换一个 name（内置只读）"}
+    try:
+        chain = _parse_chain_text(req.yaml)
+    except ChainError as e:
+        return {"ok": False, "error": str(e)}
+    if chain.id != req.name:
+        return {"ok": False, "error": f"id「{chain.id}」与 name「{req.name}」不一致，请保持一致"}
+    chains_dir = _user_chains_dir()
+    target = chains_dir / f"{req.name}.yaml"
+    tmp = chains_dir / f"{req.name}.yaml.tmp-{uuid.uuid4().hex[:8]}"
+    try:
+        chains_dir.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(req.yaml, encoding="utf-8")
+        os.replace(tmp, target)  # 原子替换：同目录 rename，读者永远看到完整旧/新文件（2026-08-18 安全评审）
+    except OSError as e:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return {"ok": False, "error": f"写入失败: {e}"}
+    return {"ok": True, "name": req.name}
+
+
+@app.delete("/api/chain/templates/{name}")
+def chain_template_delete(name: str) -> dict:
+    """删除用户链路模板（v2.16；内置只读，仅特权用户）。"""
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可删除链路"}
+    if not _CHAIN_NAME_RE.match(name):
+        return {"ok": False, "error": "name 非法"}
+    located = _chain_yaml_path(name)
+    if located is None:
+        return {"ok": False, "error": f"模板 {name} 不存在"}
+    path, source = located
+    if source == "builtin":
+        return {"ok": False, "error": "内置模板只读，不可删除"}
+    try:
+        path.unlink()
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "name": name}
+
+
 @app.post("/api/reset")
 def reset_conversation() -> dict:
     """清空对话历史（保留人格/阶段/记忆库）。用于失败污染或重新开始。"""
@@ -1221,6 +1467,24 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     cancel = threading.Event()
     loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue()
+    # 级联拒绝组：本请求内拒绝/断开一次 → 后续 confirm/ask 全短路。
+    # 提权到 chat() 作用域——断开检测与同用户新请求都要用它解锁 pending confirm/ask
+    # （2026-08-18 修复：客户端断开只置 cancel 不解锁 → worker 在 event.wait(120s) 干等、
+    # _chat_lock 被占住，新消息全部排队，"聊天卡住进行不了"）。
+    gid = uuid.uuid4().hex
+    _request_groups[gid] = {"denied": False}
+
+    # 同用户新消息到达 = 旧流被放弃（浏览器单流排队模型）：立即解锁旧请求组的
+    # pending confirm/ask 并置旧 cancel——不依赖 is_disconnected（实测 uvicorn 在
+    # 流式期间不投递 http.disconnect，纯断连检测不可靠）。
+    uid = _request_user.get() or "default"
+    prev = _user_active.get(uid)
+    if prev is not None:
+        prev_gid, prev_cancel = prev
+        logger.info("同用户新消息到达：解锁旧请求组 %s（pending confirm/ask 跳过）", prev_gid[:8])
+        _reject_group(prev_gid)
+        prev_cancel.set()
+    _user_active[uid] = (gid, cancel)
 
     # 同步生成器迭代放独立线程，事件经 asyncio.Queue 桥接；
     # 否则 agent.stream 内部忙循环会锁死事件循环（如 RAG 首次加载模型期间无事件产出）。
@@ -1228,8 +1492,6 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
         # 线程本地变量必须注入到「执行工具的线程」——agent.stream 内部又开了一个
         # 线程跑 chat()，confirm/ask 回调在那里执行；threading.local 不跨线程传播，
         # 直接设在本线程会导致回调读不到队列、SSE 弹窗永远不出现。
-        gid = uuid.uuid4().hex  # 级联拒绝组：本请求内拒绝一次 → 后续 confirm/ask 全短路
-        _request_groups[gid] = {"denied": False}
         # contextvar 不随线程自动传播：uid 在 async 上下文取出，经 thread_setup
         # 注入执行工具的内部线程，供 confirm/ask 归属与响应者校验（v2.14）
         uid = _request_user.get() or "default"
@@ -1247,6 +1509,8 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
             loop.call_soon_threadsafe(q.put_nowait, ("error", str(e)))
         finally:
             _request_groups.pop(gid, None)
+            if _user_active.get(uid) == (gid, cancel):
+                _user_active.pop(uid, None)
             loop.call_soon_threadsafe(q.put_nowait, ("done", ""))
 
     threading.Thread(target=worker, daemon=True).start()
@@ -1254,6 +1518,10 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     async def event_stream():
         while True:
             if await request.is_disconnected():
+                # 断开即级联解锁 pending confirm/ask（跳过/拒绝）——否则 worker 在
+                # event.wait 里干等审批超时，占住 _chat_lock，后续消息全部排队
+                logger.info("SSE 客户端断开检测：级联解锁请求组 %s（pending confirm/ask 跳过）", gid[:8])
+                _reject_group(gid)
                 cancel.set()
                 break
             try:
@@ -1276,6 +1544,8 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                 yield sse_pack("todo", {"items": payload})
             elif kind == "ask":
                 yield sse_pack("ask", payload)
+            elif kind == "chain":
+                yield sse_pack("chain", payload)
             elif kind == "error":
                 yield sse_pack("error", {"message": payload})
             elif kind == "done":

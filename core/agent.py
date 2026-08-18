@@ -26,6 +26,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .chain import Chain, ChainRuntime, parse_outcome
 from .config import load_config
 from .context import agent_root, build_system_prompt, find_project_root
 from .events import Event, EventBus, EventType
@@ -47,6 +48,14 @@ from .session import create_session_manager, migrate_legacy_sessions
 
 # 规划阶段只暴露只读工具（Tool.readonly）；写工具（run/edit/write/memory_save）仅执行阶段可用
 
+# tool:{name} 步纠错循环上限（2026-08-18 监控修复）：连续纯文本/重复输出达到上限即走
+# on_fail 兜底迁移，不把 step 超时整段烧在无效纠正上（实测模型连发 10+ 轮重复文本直至 90s 超时）
+_CHAIN_MAX_TOOL_CORRECTIONS = 3
+
+# 链路停顿（delay_s）等待粒度：轮次内阻塞等 delay flag（零轮询 event.wait(timeout)，
+# 超时粒度兼顾 cancel_event 响应延迟），SSE 通道不断开，前端靠 chain 事件的 delay_until 显示倒计时
+_CHAIN_DELAY_POLL_S = 0.5
+
 # 导师 id → 记忆库命名空间：人格档案按 prompts/personas/ 发现，记忆命名空间与其一一对应
 
 
@@ -58,6 +67,11 @@ class _StepResult:
     tool_calls: dict[int, dict[str, Any]]
     run_failure: str | None
     finish_reason: str = ""
+    tool_results: list[str] = None  # type: ignore[assignment]  # 本 step 工具结果文本（链路 outcome 解析用）
+
+    def __post_init__(self):
+        if self.tool_results is None:
+            self.tool_results = []
 
 
 # 内置 hook 保留键：框架拥有（reflect/rollback 由 config 开关控制，audit 是合规路径），
@@ -269,6 +283,12 @@ class TeachingAgent:
         # 运行时开关：工具调用默认开启（CLI/库默认），RAG 默认由构造参数决定（web 传入 False 则关闭）
         self._tools_enabled = bool(tools_enabled)
         self._rag_enabled = bool(rag_enabled) and self.rag is not None
+        self._chain: ChainRuntime | None = None  # 教学链路运行时（v2.16 底座，见 core/chain.py）
+        self._chain_text_parts: list[str] = []
+        # tool:{name} 步纠错循环防护（2026-08-18 监控修复）：连续纯文本纠正计数 + 上轮文本重复检测
+        self._chain_corr_step: str | None = None
+        self._chain_corr_count = 0
+        self._chain_last_text = ""
         self.messages: list[dict[str, Any]] = []
         # 压缩状态（outbound view 分离）：canonical 历史永不裁剪，压缩只推进边界 + 折叠摘要
         self._compaction_summary = ""  # 原始摘要文本（_outbound_messages 里包装成系统块）
@@ -314,6 +334,12 @@ class TeachingAgent:
             # 工具白名单：manifest 声明 tools 时叠加过滤（阶段只读规则仍未覆盖到的那部分）
             allowed = set(manifest.tools)
             base = [t for t in base if t.name in allowed]
+        if self._chain is not None and self._chain.active:
+            # 教学链路（v2.16）：当前 step 的工具白名单再叠加过滤——
+            # 数据驱动的「已有工具可见性」，非动态建工具（与三槽 ADR 的边界，见 core/chain.py）
+            step_tools = self._chain.current_tools()
+            if step_tools is not None:
+                base = [t for t in base if t.name in step_tools]
         return base
 
     def _persona_manifest(self, style: str) -> PersonaManifest | None:
@@ -390,6 +416,106 @@ class TeachingAgent:
         self.events.emit(Event(EventType.PHASE_CHANGE, {"from": old_phase, "to": phase}))
         self.logger.info("阶段切换 → %s（状态 %s）", phase, self.state)
 
+    # ---------- 教学链路（v2.16 底座，v2 信号驱动）----------
+
+    def set_chain(self, chain: Chain) -> None:
+        """激活教学链路：校验工具名 + 挂载 step prompt hook + 进入入口 step。
+
+        组件加载语义 = 当前 step 的工具可见性（tools 属性过滤）+ 指令注入（pre-step hook）。
+        推进由主循环按 step 声明的信号完成（complete_on/on_outcome/超时），
+        链路生命周期绑定单次 chat()，任何退出路径都由 _chat_loop 的 finally 清零
+        （对齐三槽「任务结束清零」）。引擎零教学观点——只执行声明的信号与迁移。
+        """
+        if self._chain is not None and self._chain.active:
+            self.clear_chain()
+        runtime = ChainRuntime(chain, known_tools=frozenset(self.tool_map))
+        for w in chain.warnings:
+            self.logger.warning("链路 %s: %s", chain.id, w)
+        for t in runtime.unknown_tools:
+            self.logger.warning("链路 %s 声明工具 %s 不在注册表，永不暴露", chain.id, t)
+        self._chain = runtime
+        self._chain_text_parts = []
+        self._chain_corr_step = None
+        self._chain_corr_count = 0
+        self._chain_last_text = ""
+        runtime.activate()
+        self.add_step_hook("pre", self._chain_prompt_hook, name="chain-step")
+        self._audit.record("chain_start", target=chain.id, detail={"name": chain.name, "entry": chain.entry})
+        self.logger.info("教学链路激活: %s（%s）→ 入口 %s", chain.id, chain.name, chain.entry)
+
+    def clear_chain(self) -> None:
+        """卸载链路组件（工具过滤 + prompt hook + 计时器 + 当前步），链路生命周期清零。
+
+        结束前把本次执行的每步日志回写 learner_store（chain-runs.json，学情画像被驱动）
+        + audit 落库（忠实可观测）。幂等。"""
+        if self._chain is not None:
+            log = self._chain.step_log
+            if log:
+                try:
+                    self.learner.append_chain_run({
+                        "chain_id": self._chain.chain.id,
+                        "chain_name": self._chain.chain.name,
+                        "started_at": log[0].get("started_at"),
+                        "steps": log,
+                    })
+                except OSError as e:
+                    self.logger.warning("链路执行日志回写失败: %s", e)
+            self._audit.record("chain_end", target=self._chain.chain.id,
+                               detail={"steps": len(log)})
+            self._chain.deactivate()
+            self._chain = None
+        self.remove_step_hook("pre", "chain-step")
+        self._chain_corr_step = None
+        self._chain_corr_count = 0
+        self._chain_last_text = ""
+
+    def chain_status(self) -> dict[str, Any] | None:
+        """当前链路状态（未激活返回 None；含每步执行日志）。"""
+        return self._chain.status() if self._chain is not None else None
+
+    def _chain_prompt_hook(self, _turn_idx: int) -> str | None:
+        """pre-step hook：链路活跃时返回当前 step 的指令段（无则 None，不注入）。
+
+        附机械生成的白名单提示（来自 step.tools 数据，非教学观点）——阶段提示
+        （phases.md）里的工具清单不适用于链路环节，模型在 plan 阶段会被它误导、
+        只写文本不调工具（2026-08-18 实机监控：fresh 会话 plan 阶段 quiz 步从不调 ask_user）。
+        """
+        if self._chain is None or not self._chain.active:
+            return None
+        step = self._chain.current()
+        if step is None:
+            return None
+        prompt = step.prompt or ""
+        if step.tools:
+            prompt += (
+                f"\n\n【工具白名单】本环节仅可用: {', '.join(step.tools)}"
+                "（其他工具调用会被拒绝；阶段提示中的工具清单不适用于教学链路环节，以本白名单为准）。"
+            )
+        return prompt or None
+
+    def _chain_advance_after_text(self) -> bool:
+        """兼容旧 API：纯文本完成 → transition()。新主循环走 completion/transition。"""
+        if self._chain is None or not self._chain.active:
+            return False
+        return self._chain.transition()
+
+    def _chain_audit_step(self, step_id: str, reason: str, outcome: str | None = None) -> None:
+        self._audit.record("chain_step", target=step_id, outcome=outcome or "ok",
+                           detail={"reason": reason})
+
+    def _chain_notify(self, on_chain: Callable[[dict | None], None] | None) -> None:
+        """链路状态变化通知（步骤迁移 / 聊天收尾）——可选回调，自由模式零调用。
+
+        收尾时 _chat_loop 的 finally 已清零 → status 为 None，调用方据此收起状态展示。
+        """
+        if on_chain is not None:
+            on_chain(self.chain_status())
+
+    def _chain_final_text(self) -> str:
+        """链路结束时的收尾文本：已产出文本的累积；空则给中性提示（引擎不编教学话术）。"""
+        parts = [p for p in getattr(self, "_chain_text_parts", []) if p and p.strip()]
+        return "\n\n".join(parts) if parts else "（教学链路完成）"
+
     def set_style(self, style: str) -> None:
         """切换教学性格（personas 注册的导师 id），重建 system prompt。
 
@@ -403,6 +529,7 @@ class TeachingAgent:
             return
         old_style = self.style
         self.style = style
+        self.clear_chain()  # 链路绑定单次 chat()：切人格即卸载残留链路（2026-08-18 安全评审修复）
         self.memory.set_namespace(style)  # 导师层 L2 记忆切命名空间
         # tracer/profile 是用户层学情（ADR #19）——切导师不重建，画像/追踪跨导师连续
         self.system_prompt = self._build_system_prompt()
@@ -1219,6 +1346,7 @@ class TeachingAgent:
         self.state_machine.reset()
 
     def reset(self) -> None:
+        self.clear_chain()  # 链路绑定单次 chat()：重置对话即卸载残留链路（2026-08-18 安全评审修复）
         self._reset_context_state()
         # 手动重置后清除自动保存，避免下次启动把已放弃的对话又恢复回来
         if self.autosave_enabled:
@@ -1362,6 +1490,7 @@ class TeachingAgent:
         cancel_event: threading.Event | None = None,
         on_reasoning: Callable[[str], None] | None = None,
         on_image: Callable[[str, list[str]], None] | None = None,
+        on_chain: Callable[[dict | None], None] | None = None,
     ) -> str:
         """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。
 
@@ -1382,7 +1511,7 @@ class TeachingAgent:
                 user_message,
                 on_stream=on_stream, on_tool=on_tool, on_todo=on_todo,
                 on_tool_start=on_tool_start, cancel_event=cancel_event,
-                on_reasoning=on_reasoning, on_image=on_image,
+                on_reasoning=on_reasoning, on_image=on_image, on_chain=on_chain,
             )
 
     def _chat_locked(
@@ -1395,6 +1524,7 @@ class TeachingAgent:
         cancel_event: threading.Event | None = None,
         on_reasoning: Callable[[str], None] | None = None,
         on_image: Callable[[str, list[str]], None] | None = None,
+        on_chain: Callable[[dict | None], None] | None = None,
     ) -> str:
         """chat 的锁内实现（调用方请走 chat()，锁与取消语义在那里）。"""
         on_text = on_stream or (lambda _: None)
@@ -1412,11 +1542,12 @@ class TeachingAgent:
         if self.state_machine.can_transit(target):
             self.state_machine.transit(target, reason="收到用户任务")
         debug_rounds = 0
+        had_chain = self._chain is not None and self._chain.active
         try:
             result = self._chat_loop(
                 on_text, debug_rounds=debug_rounds, turn_start=0,
                 on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event,
-                on_reasoning=on_reasoning, on_image=on_image,
+                on_reasoning=on_reasoning, on_image=on_image, on_chain=on_chain,
             )
         finally:
             # 无论正常结束还是取消/异常，都落盘当前进度——重启后能接着聊
@@ -1428,6 +1559,10 @@ class TeachingAgent:
         self._maybe_synthesize_profile()
         # 纠正指令只在本轮内有效：残留会泄漏进下一条用户消息的全新上下文（v2.14 修复）
         self._pending_correction = None
+        # 链路收尾通知：_chat_loop 的 finally 已清零 → 此处 status 为 None，
+        # 前端据此收起状态徽章（链路结束直接消失）；自由模式（本轮回无链路）零调用
+        if had_chain:
+            self._chain_notify(on_chain)
         return result
 
     def _step(
@@ -1488,12 +1623,18 @@ class TeachingAgent:
                 detail={"length": len(text), "turn": turn_idx + 1},
             ))
         run_failure: str | None = None
+        tool_results: list[str] = []
         if tool_calls:
+            before = len(self.messages)
             _, run_failure = self._append_tool_results(
                 tool_calls, on_tool=on_tool, on_todo=on_todo, on_tool_start=on_tool_start,
                 cancel_event=cancel_event, on_image=on_image,
             )
-        return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure, finish_reason=finish_reason)
+            # 取本 step 落历史的 tool 消息全文（摘要会被截断，outcome 标记在尾部不能被切掉）
+            tool_results = [m["content"] for m in self.messages[before:]
+                            if m.get("role") == "tool" and isinstance(m.get("content"), str)]
+        return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure,
+                           finish_reason=finish_reason, tool_results=tool_results)
 
     @staticmethod
     def _hook_key(fn: Callable[..., Any], name: str | None, target: dict) -> str:
@@ -1654,6 +1795,7 @@ class TeachingAgent:
         cancel_event: threading.Event | None = None,
         on_reasoning: Callable[[str], None] | None = None,
         on_image: Callable[[str, list[str]], None] | None = None,
+        on_chain: Callable[[dict | None], None] | None = None,
     ) -> str:
         """工具调用循环（编排层）：多轮 step，最多 max_turns 轮。返回最终文本。
 
@@ -1661,48 +1803,130 @@ class TeachingAgent:
         机制（请求+工具）在 _step，策略细节（收尾/调试）在 _finalize_* 方法。
         """
         on_tool_cb = on_tool or (lambda _: None)
-        for turn_idx in range(turn_start, self.max_turns):
-            if cancel_event is not None and cancel_event.is_set():
-                self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
-                return ""
-            step = self._step(on_text, on_reasoning, on_tool_cb, on_todo, on_tool_start, turn_idx,
-                              cancel_event=cancel_event, on_image=on_image)
-            if not step.tool_calls:
-                return step.text
-            # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
-            if turn_idx >= self.max_turns - 2:
-                return self._finalize_turn_exhausted(
-                    step, turn_idx, on_text, on_tool_cb, on_todo, on_tool_start, on_reasoning, cancel_event,
-                )
-            run_failure = step.run_failure
-
-            # post-step hooks（P2 扩展点）：reflect 自检 / 自动回滚等策略挂在此处。
-            # 快照迭代：热插拔 API 不加锁，迭代期增删会抛 RuntimeError，list() 快照规避。
-            for hook_name, hook in list(self._step_hooks_post.items()):
-                try:
-                    hook(step, turn_idx)
-                except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
-                    self.logger.warning("post-step hook 异常（%s）", hook_name)
-
-            if run_failure and self.debug_retry_enabled:
-                debug_rounds += 1
-                if debug_rounds >= self.max_debug_rounds:
-                    # 达到上限：停止重试，注入结束指令让模型总结现状
-                    self.logger.warning("调试已达上限 %d 轮，停止重试", self.max_debug_rounds)
-                    return self._finalize_debug_limit(
-                        debug_rounds, on_text, on_tool_cb, on_todo, on_tool_start, on_reasoning, cancel_event,
+        # 教学链路（v2）：链路活跃时，主循环每轮按当前 step 加载组件（tools 过滤 + prompt
+        # hook），并按 step 声明的信号完成/迁移（complete_on / on_outcome / 超时）；
+        # 终步才返回用户。finally 保证任何退出路径都清零链路——组件无残留、无跨轮泄漏。
+        # 无链路时本循环与 v2.16 之前逐字等价（自由学习模式零影响）。
+        chain_active = self._chain is not None and self._chain.active
+        try:
+            for turn_idx in range(turn_start, self.max_turns):
+                if cancel_event is not None and cancel_event.is_set():
+                    self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
+                    return ""
+                # 链路超时检查（轮次边界）：flag 由计时器线程置位，迁移只在本线程发生
+                if chain_active and self._chain.timeout_pending():
+                    timed_out_step = self._chain.consume_timeout()
+                    if timed_out_step:
+                        moved = self._chain.transition(timeout=True)
+                        self._chain_audit_step(timed_out_step, "timeout")
+                        self._chain_notify(on_chain)
+                        if not moved:
+                            return self._chain_final_text()
+                        self._inject_correction(
+                            f"教学链路提示：环节「{timed_out_step}」时间到，已按链路表进入下一环节。"
+                        )
+                        continue
+                step = self._step(on_text, on_reasoning, on_tool_cb, on_todo, on_tool_start, turn_idx,
+                                  cancel_event=cancel_event, on_image=on_image)
+                if chain_active:
+                    produced = bool(step.text and step.text.strip())
+                    if produced:
+                        self._chain_text_parts.append(step.text)
+                    tools_called = {v["name"] for v in step.tool_calls.values()}
+                    if self._chain.completion(produced, tools_called):
+                        cur = self._chain.current()
+                        cur_id = cur.id if cur else "?"
+                        outcome = parse_outcome(step.tool_results) if step.tool_calls else None
+                        # delay_s：完成信号满足后停顿 N 秒再迁移（"讲完停 N 秒自动出题"）。
+                        # start_delay 内部先取消本步 timeout 计时器并清空其 flag——完成即预算
+                        # 使命结束，防止 delay 期间旧计时器置位被下一轮次边界误判为超时。
+                        if cur is not None and cur.delay_s is not None:
+                            self._chain.start_delay(cur.delay_s)
+                            self._chain_notify(on_chain)
+                            while not self._chain.delay_pending():
+                                if cancel_event is not None and cancel_event.is_set():
+                                    return ""
+                                self._chain.wait_delay(_CHAIN_DELAY_POLL_S)
+                            self._chain.consume_delay()
+                        moved = self._chain.transition(outcome=outcome)
+                        self._chain_audit_step(cur_id, "completed", outcome)
+                        self._chain_notify(on_chain)
+                        if not moved:
+                            # 终步：优先返回本步文本；无则返回已产出文本累积
+                            return step.text if produced else self._chain_final_text()
+                        continue
+                    # 未完成：complete_on=tool:{name} 且模型只给了文本 → 注入纠正，继续。
+                    # 纠错循环防护（2026-08-18 监控修复）：连续 N 次纯文本/重复输出后走
+                    # on_fail 兜底迁移——不再把 step 超时整段烧在无效纠正上。
+                    req = self._chain.required_tool()
+                    if req and not step.tool_calls:
+                        cur = self._chain.current()
+                        cur_id = cur.id if cur else "?"
+                        if cur_id != self._chain_corr_step:
+                            self._chain_corr_step = cur_id
+                            self._chain_corr_count = 0
+                            self._chain_last_text = ""
+                        this_text = (step.text or "").strip()
+                        repeat = bool(this_text) and this_text == self._chain_last_text
+                        self._chain_last_text = this_text
+                        self._chain_corr_count += 1
+                        if self._chain_corr_count >= _CHAIN_MAX_TOOL_CORRECTIONS:
+                            moved = self._chain.failover()
+                            self._chain_audit_step(cur_id, "failover")
+                            self._chain_corr_count = 0
+                            self._chain_last_text = ""
+                            self._chain_notify(on_chain)
+                            if not moved:
+                                return self._chain_final_text()
+                            self._inject_correction(
+                                "教学链路提示：多次提示后仍未调用要求的工具，已按链路表兜底规则进入下一环节。"
+                            )
+                            continue
+                        self._inject_correction(
+                            f"当前教学环节要求先调用工具「{req}」并等待结果，在此之前不要输出环节总结。"
+                            f"本环节工具白名单只有 {', '.join((cur.tools if cur else None) or [req])}——请立即调用它，不要用文本代替。"
+                            + ("（注意：你刚才的输出与上一轮完全相同——请立刻改用工具调用，不要重复文本。）"
+                               if repeat else "")
+                        )
+                elif not step.tool_calls:
+                    return step.text
+                # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
+                if turn_idx >= self.max_turns - 2:
+                    return self._finalize_turn_exhausted(
+                        step, turn_idx, on_text, on_tool_cb, on_todo, on_tool_start, on_reasoning, cancel_event,
                     )
-                # 换方案重试
-                self._inject_correction(
-                    f"上一步运行失败（第 {debug_rounds} 次）。失败信息：{run_failure[:500]}\n"
-                    "请分析失败原因，换一种不同的修复方案重试。"
-                    f"最多还能尝试 {self.max_debug_rounds - debug_rounds} 轮。"
-                )
-                self.logger.info("run 失败，触发调试重试 %d/%d", debug_rounds, self.max_debug_rounds)
-            continue
-        msg = "（已达到最大工具轮数，未得到文本响应）"
-        on_text(msg)
-        return msg
+                run_failure = step.run_failure
+
+                # post-step hooks（P2 扩展点）：reflect 自检 / 自动回滚等策略挂在此处。
+                # 快照迭代：热插拔 API 不加锁，迭代期增删会抛 RuntimeError，list() 快照规避。
+                for hook_name, hook in list(self._step_hooks_post.items()):
+                    try:
+                        hook(step, turn_idx)
+                    except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
+                        self.logger.warning("post-step hook 异常（%s）", hook_name)
+
+                if run_failure and self.debug_retry_enabled:
+                    debug_rounds += 1
+                    if debug_rounds >= self.max_debug_rounds:
+                        # 达到上限：停止重试，注入结束指令让模型总结现状
+                        self.logger.warning("调试已达上限 %d 轮，停止重试", self.max_debug_rounds)
+                        return self._finalize_debug_limit(
+                            debug_rounds, on_text, on_tool_cb, on_todo, on_tool_start, on_reasoning, cancel_event,
+                        )
+                    # 换方案重试
+                    self._inject_correction(
+                        f"上一步运行失败（第 {debug_rounds} 次）。失败信息：{run_failure[:500]}\n"
+                        "请分析失败原因，换一种不同的修复方案重试。"
+                        f"最多还能尝试 {self.max_debug_rounds - debug_rounds} 轮。"
+                    )
+                    self.logger.info("run 失败，触发调试重试 %d/%d", debug_rounds, self.max_debug_rounds)
+                continue
+            msg = "（已达到最大工具轮数，未得到文本响应）"
+            on_text(msg)
+            return msg
+        finally:
+            if chain_active and self._chain is not None:
+                self.clear_chain()
 
     def _finalize_turn_exhausted(
         self, step: _StepResult, turn_idx: int,
@@ -1831,6 +2055,7 @@ class TeachingAgent:
                     cancel_event=cancel_event,
                     on_reasoning=lambda _: events.put(("reason", "")),
                     on_image=lambda tcid, urls: events.put(("image", {"id": tcid, "urls": urls})),
+                    on_chain=lambda s: events.put(("chain", {"chain": s})),
                 )
             except Exception as e:  # noqa: BLE001
                 events.put(("error", str(e)))

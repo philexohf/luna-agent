@@ -1,5 +1,5 @@
-llm:
-  provider: deepseek   # 支持: deepseek / kimi / qwen / glm / minimax / openai（全部 OpenAI 兼容）
+﻿llm:
+  provider: deepseek   # 支持: deepseek / kimi / qwen / glm / minimax / openai / volcengine（全部 OpenAI 兼容）
   base_url: null       # 覆盖 provider 预设端点（如 minimax 国内站 https://api.minimaxi.com/v1）
   model: null          # 覆盖 provider 预设模型（null=deepseek 默认 deepseek-chat：快·无思考模式）
   api_key_env: DEEPSEEK_API_KEY   # 覆盖 provider 预设 env（kimi→MOONSHOT_API_KEY 等）

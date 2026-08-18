@@ -59,6 +59,9 @@ export function useChatStream() {
         multi: !!ev.multi,
         allowSkip: ev.allow_skip !== false,
       })
+    } else if (ev._ev === 'chain') {
+      // 链路状态（v2.16 状态可感知）：步骤迁移实时推送；null = 链路结束 → 徽章直接消失
+      store.setChain(ev.chain ?? null)
     } else if (ev.message) {
       store.addNote(ev.message, 'error')
     } else if (ev.info) {
@@ -129,6 +132,13 @@ export function useChatStream() {
         abortRef.current = null
         queueRef.current.shift()
         s.setQueueLength(queueRef.current.length)
+        // 兜底同步链路状态（SSE 事件为主，此处在流结束后对齐最终态——防丢包/手动 API 激活不同步）
+        void endpoints
+          .chainStatus()
+          .then((r) => {
+            if (r.ok) useChatStore.getState().setChain(r.chain ?? null)
+          })
+          .catch(() => {})
         // 队列继续
         const next = queueRef.current[0]
         if (next) void run(next)

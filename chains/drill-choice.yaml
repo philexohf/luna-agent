@@ -1,0 +1,100 @@
+﻿# 教学链路模板 —「选择题练习课」（三题，每题真循环：答对前进，答错原地重练直到答对/上限）
+# 说明：真循环 = on_outcome 自环 + loop 上限（引擎有界计数，必然终止）。
+# 答错重练次数耗尽 → 该题兜底讲解（on_fail）→ 前进下一题。
+# 加载：POST /api/chain {"name": "drill-choice"}
+# 写作纪律（2026-08-18 教案化）：环节 prompt 只做编排声明，教学实质委托 persona。
+id: drill-choice
+name: 选择题练习课
+subject: 通用
+entry: s1
+steps:
+  - id: s1
+    step: explain
+    tools: [read]
+    prompt: |-
+      当前教学环节：热身。
+      说明本次练习的主题与范围，随后开始出题。
+    next: s2
+
+  - id: s2
+    step: quiz
+    tools: [ask_user]
+    complete_on: tool:ask_user
+    timeout_s: 90
+    on_timeout: s2r
+    on_fail: s2r
+    loop: 3
+    on_outcome:
+      correct: s3
+      wrong: s2
+    prompt: |-
+      当前教学环节：第 1 题（基础）。
+      本环节的完成方式：调用 ask_user 工具出题（正确选项填在 correct 参数）。
+      题目与变式的内容按你的教学判断来；学生答错时先指出错因、换个角度重讲要点，再出同点变式题巩固，直到答对。
+    next: s3
+
+  - id: s2r
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：第 1 题讲解。
+      这道题学生多次没答对——完整讲清该知识点与正确思路，确认听懂后再继续。
+    next: s3
+
+  - id: s3
+    step: quiz
+    tools: [ask_user]
+    complete_on: tool:ask_user
+    timeout_s: 90
+    on_timeout: s3r
+    on_fail: s3r
+    loop: 3
+    on_outcome:
+      correct: s4
+      wrong: s3
+    prompt: |-
+      当前教学环节：第 2 题（进阶）。
+      本环节的完成方式：调用 ask_user 工具出题（正确选项填在 correct 参数）。
+      题目与变式的内容按你的教学判断来；学生答错时先指出错因、换个角度重讲要点，再出同点变式题巩固，直到答对。
+    next: s4
+
+  - id: s3r
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：第 2 题讲解。
+      这道题学生多次没答对——完整讲清该知识点与正确思路，确认听懂后再继续。
+    next: s4
+
+  - id: s4
+    step: quiz
+    tools: [ask_user]
+    complete_on: tool:ask_user
+    timeout_s: 90
+    on_timeout: s4r
+    on_fail: s4r
+    loop: 3
+    on_outcome:
+      correct: s5
+      wrong: s4
+    prompt: |-
+      当前教学环节：第 3 题（挑战）。
+      本环节的完成方式：调用 ask_user 工具出题（正确选项填在 correct 参数）。
+      题目与变式的内容按你的教学判断来；学生答错时先指出错因、换个角度重讲要点，再出同点变式题巩固，直到答对。
+    next: s5
+
+  - id: s4r
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：第 3 题讲解。
+      这道题学生多次没答对——完整讲清该知识点与正确思路，确认听懂后再继续。
+    next: s5
+
+  - id: s5
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：收尾。
+      按你的收尾习惯总结：三题正确率、薄弱点、课后建议。
+    exit: true

@@ -28,6 +28,7 @@ import { StatePanel, stateColor } from '../components/StatePanel'
 import { ModelMenu } from '../components/ModelMenu'
 import { AttachButton, type AttachmentChip } from '../components/AttachButton'
 import { VoiceInput } from '../components/VoiceInput'
+import { ChainStatusBadge } from '../components/ChainStatusBadge'
 import type { Persona } from '../api/types'
 
 const AVATAR = (id: string) => `/images/${id}.png`
@@ -101,6 +102,8 @@ export function LearnPage() {
   const qc = useQueryClient()
   const { style, setStyle, phase, setPhase } = useUIStore()
   const { messages, tools, notes, busy, setMessages, addNote, reset: resetChat } = useChatStore()
+  const chain = useChatStore((s) => s.chain)
+  const setChain = useChatStore((s) => s.setChain)
   const setShowLogin = useAuthStore((s) => s.setShowLogin)
   const token = useAuthStore((s) => s.token)
   const { send, stop, pendingConfirm, resolveConfirm, pendingAsk, resolveAsk } = useChatStream()
@@ -124,6 +127,12 @@ export function LearnPage() {
   const { data: info } = useQuery({ queryKey: ['info'], queryFn: endpoints.info })
   const { data: personasData } = useQuery({ queryKey: ['personas'], queryFn: endpoints.personas })
   const { data: history } = useQuery({ queryKey: ['history'], queryFn: endpoints.history })
+  const { data: chainTemplates } = useQuery({ queryKey: ['chainTemplates'], queryFn: endpoints.chainTemplates })
+  // 进页兜底同步链路状态（SSE 事件为主，此查询用于刷新后恢复徽章）
+  const { data: chainStatusData } = useQuery({ queryKey: ['chainStatus'], queryFn: endpoints.chainStatus })
+  useEffect(() => {
+    if (chainStatusData) setChain(chainStatusData.chain ?? null)
+  }, [chainStatusData, setChain])
   // 状态机当前状态：与状态面板共享缓存，3s 轮询驱动头部图标配色
   // （v2.17：后台标签页暂停轮询——不浪费限流配额）
   const { data: stateData } = useQuery({
@@ -243,6 +252,31 @@ export function LearnPage() {
     }
   }
 
+  // 教学链路激活/卸载（v2.16 状态可感知）：激活即重置上下文，前端同步清空并提示
+  const onChainSelect = (name: string | undefined) => {
+    if (!name) {
+      void endpoints
+        .deactivateChain()
+        .then(() => setChain(null))
+        .catch((e) => addNote(e.message, 'error'))
+      return
+    }
+    void endpoints
+      .activateChain(name)
+      .then((r) => {
+        if (!r.ok) {
+          addNote(r.error ?? '链路激活失败', 'error')
+          return
+        }
+        resetChat()
+        setChain(r.chain ?? null)
+        qc.invalidateQueries({ queryKey: ['history'] })
+        // toast 自动消失（antd 默认 3s）——不占聊天区，避免激活提示永久悬挂
+        message.success(`教学链路「${r.chain?.name ?? name}」已激活，对话上下文已重置，开始上课吧`, 4)
+      })
+      .catch((e) => addNote(e.message, 'error'))
+  }
+
   return (
     <div className="flex h-full flex-col">
       {/* 头部（v2.16 对齐旧版布局）：标题 → 导师 → 警告 | 项目/模型徽章 → 新对话/会话/状态 → RAG → 工具 → 管理后台 */}
@@ -260,6 +294,22 @@ export function LearnPage() {
         />
         <div className="flex-1" />
         <ProjectBadge projectRoot={info?.project_root ?? '…'} />
+        <Tooltip title="教学链路（激活即重置对话上下文）">
+          <Select
+            size="small"
+            allowClear
+            value={chain?.id ?? undefined}
+            onChange={(v) => onChainSelect(v as string | undefined)}
+            style={{ width: 158 }}
+            placeholder="教学链路"
+            aria-label="教学链路"
+            options={(chainTemplates?.templates ?? []).map((t) => ({
+              value: t.name,
+              label: t.error ? `${t.name}（解析失败）` : t.source === 'user' ? `${t.name}（用户）` : t.name,
+              disabled: !!t.error,
+            }))}
+          />
+        </Tooltip>
         <ModelMenu />
         <Tooltip title="新对话">
           <Button size="small" icon={<MessageOutlined />} aria-label="新对话" onClick={() => void newConversation()} />
@@ -335,6 +385,7 @@ export function LearnPage() {
       <main className="relative flex flex-1 overflow-hidden">
         <div ref={scrollRef} className="flex-1 overflow-y-auto px-5 py-4">
           <div className="mx-auto flex max-w-5xl flex-col gap-4">
+            <ChainStatusBadge />
             {messages.map((m, i) => (
               <ChatBubble
                 key={i}

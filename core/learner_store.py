@@ -88,6 +88,22 @@ class LearnerStore:
         with open(p, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
+    def append_chain_run(self, record: dict[str, Any]) -> str:
+        """追加一次教学链路执行记录（chain-runs.json，保留最近 50 次）。
+
+        v2.16 链路忠实可观测：每步信号/outcome/耗时/超时落盘——学情画像被链路驱动，
+        也为后续「画像驱动教学」提供数据源。
+        """
+        name = "chain-runs.json"
+        data = self.load_json(name) or {}
+        runs = data.get("runs", [])
+        if not isinstance(runs, list):
+            runs = []
+        runs.append(record)
+        data["runs"] = runs[-50:]
+        self.save_json(name, data)
+        return self._json_path(name)
+
     # 兼容旧代码的常用路径访问
     @property
     def quiz_session_path(self) -> str:

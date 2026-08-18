@@ -51,11 +51,14 @@ class TestTraceWriter:
         assert w.read_surface("quiz", "2026-08-12") == []
 
     def test_cleanup_old(self, base):
+        """保留窗口内的文件不被清理——日期动态生成（硬编码日期会随时间漂移成时间炸弹，2026-08-19 修复）。"""
+        from datetime import date, timedelta
+
         w = TraceWriter(base)
         old_dir = os.path.join(base, "traces", "chat")
         os.makedirs(old_dir, exist_ok=True)
         old = os.path.join(old_dir, "2020-01-01.jsonl")
-        new = os.path.join(old_dir, "2026-08-12.jsonl")
+        new = os.path.join(old_dir, f"{(date.today() - timedelta(days=2)).isoformat()}.jsonl")
         open(old, "w").close()
         open(new, "w").close()
         deleted = w.cleanup_old(keep_days=7)

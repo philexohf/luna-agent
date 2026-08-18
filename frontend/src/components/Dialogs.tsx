@@ -82,8 +82,8 @@ export function AskModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      <Card className="w-[440px]" title="💬 导师提问" styles={{ body: { textAlign: 'left' } }}>
+    <div className="fixed right-4 top-20 z-40">
+      <Card className="w-[380px] max-w-[calc(100vw-2rem)] shadow-2xl" title="💬 导师提问" styles={{ body: { textAlign: 'left' } }}>
         <div className="mb-3 text-sm text-text">{question}</div>
         {options.length > 0 ? (
           <div className="mb-3 flex flex-col gap-1.5">
@@ -120,7 +120,7 @@ export function AskModal({
           <Button
             type="primary"
             disabled={options.length > 0 ? picked.length === 0 : !text.trim()}
-            onClick={() => onResolve(options.length > 0 ? picked.join(',') : text.trim(), false)}
+            onClick={() => onResolve(options.length > 0 ? picked.join('\n') : text.trim(), false)}
           >
             提交
           </Button>

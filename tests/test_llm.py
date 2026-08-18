@@ -68,6 +68,7 @@ class TestRoutePresets:
             ("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY"),
             ("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY"),
             ("openai", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY"),
+            ("volcengine", "https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-2-1-pro-260628", "ARK_API_KEY"),
         ],
     )
     def test_preset_resolves(self, provider, base_url, model, env):

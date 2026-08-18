@@ -36,7 +36,7 @@ export interface UsageResponse {
 /** SSE 事件（/api/chat 流） */
 export interface StreamEvent {
   content?: string
-  _ev?: 'reason' | 'tool_start' | 'tool' | 'image' | 'confirm' | 'todo' | 'ask' | 'error'
+  _ev?: 'reason' | 'tool_start' | 'tool' | 'image' | 'confirm' | 'todo' | 'ask' | 'chain' | 'error'
   id?: string
   name?: string
   args?: string
@@ -50,6 +50,28 @@ export interface StreamEvent {
   allow_skip?: boolean
   info?: string
   message?: string
+  chain?: ChainStatus | null
+}
+
+export interface ChainStepLog {
+  id: string
+  step: string
+  started_at?: string
+  completed_at?: string | null
+  reason?: string | null
+  outcome?: string | null
+  timed_out?: boolean
+  duration_s?: number | null
+}
+
+export interface ChainStatus {
+  id: string
+  name: string
+  active: boolean
+  current: string | null
+  step: string | null
+  delay_until?: number | null
+  log: ChainStepLog[]
 }
 
 export interface TodoItem {

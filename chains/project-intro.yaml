@@ -1,0 +1,57 @@
+﻿# 教学链路模板 —「讲解一个项目」（备课 → 讲授 → 考察 → 对错分流 → 收尾）
+# 语义：主循环按 step 声明信号执行（引擎零教学观点）；老师改本文件即可调教学法。
+# 写作纪律（2026-08-18 教案化）：环节 prompt 只做编排声明，教学实质委托 persona。
+# 加载：POST /api/chain {"name": "project-intro"}
+id: project-intro
+name: 讲解一个项目
+subject: 编程
+entry: s1
+steps:
+  - id: s1
+    step: decompose
+    tools: [read, list]
+    prompt: |-
+      当前教学环节：备课。
+      用 list/read 浏览项目结构与关键文件，梳理讲解提纲：整体架构 → 核心模块 → 关键代码。
+    next: s2
+
+  - id: s2
+    step: explain
+    tools: [read, grep]
+    delay_s: 15
+    prompt: |-
+      当前教学环节：讲授。
+      按你的教学风格展开提纲，讲清分层与职责；讲完标注一句本环节必须记住的话。
+    next: s3
+
+  - id: s3
+    step: quiz
+    tools: [ask_user]
+    complete_on: tool:ask_user
+    timeout_s: 120
+    on_timeout: s5
+    on_fail: s5
+    on_outcome:
+      correct: s5
+      wrong: s4
+    prompt: |-
+      当前教学环节：考察架构理解。
+      本环节的完成方式：调用 ask_user 工具出题（正确选项填在 correct 参数）。
+      考什么点、选项怎么设计，按你的教学判断来。
+    next: s5
+
+  - id: s4
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：答错补救。
+      按你的纠错方式：温和指出，换个比喻重讲被考知识点，确认理解。
+    next: s5
+
+  - id: s5
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：收尾。
+      汇总本课重点，列出学生应记住的三句话。
+    exit: true

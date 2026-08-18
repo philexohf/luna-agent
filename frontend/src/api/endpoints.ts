@@ -1,5 +1,5 @@
 import { api, apiPost, getToken } from './client'
-import type { ChatMessage, InfoResponse, Persona, TodoItem, UsageResponse } from './types'
+import type { ChainStatus, ChatMessage, InfoResponse, Persona, TodoItem, UsageResponse } from './types'
 
 export interface SettingsResponse {
   llm: {
@@ -22,6 +22,7 @@ export interface SettingsResponse {
     has_admin: boolean
     username: string
     is_admin: boolean
+    privileged?: boolean
   }
 }
 
@@ -55,6 +56,40 @@ export interface AuditItem {
   detail?: string | object
 }
 
+export interface ChainTemplateRow {
+  name: string
+  id: string | null
+  subject: string | null
+  steps: number
+  source: 'builtin' | 'user'
+  error?: string
+}
+
+export interface ChainStepPreview {
+  id: string
+  step: string
+  tools: string[] | null
+  prompt: string | null
+  complete_on: string | null
+  on_outcome: Record<string, string> | null
+  timeout_s: number | null
+  on_timeout: string | null
+  next: string | null
+  on_fail: string | null
+  exit: boolean
+  delay_s: number | null
+  loop: number
+}
+
+export interface ChainPreview {
+  name: string
+  subject: string | null
+  entry: string
+  warnings: string[]
+  missing_tools: string[]
+  steps: ChainStepPreview[]
+}
+
 export const endpoints = {
   info: () => api<InfoResponse>('/api/info'),
   personas: () => api<{ personas: Persona[]; current: string }>('/api/personas'),
@@ -72,7 +107,11 @@ export const endpoints = {
   reset: () => apiPost<{ ok: boolean }>('/api/reset', {}),
   setModel: (overrides: { provider?: string; model?: string; base_url?: string; context_tokens?: number }) =>
     apiPost<{ ok: boolean; error?: string; provider: string; model: string; base_url: string }>('/api/model', overrides),
-  setKey: (api_key: string) => apiPost<{ ok: boolean; error?: string }>('/api/key', { api_key }),
+  setKey: (api_key: string) =>
+    apiPost<{ ok: boolean; error?: string; has_api_key?: boolean; model?: string; provider?: string }>(
+      '/api/key',
+      { api_key },
+    ),
   setProject: (path: string) => apiPost<{ ok: boolean; error?: string; project_root: string }>('/api/project', { path }),
   browseFolder: () => apiPost<{ ok: boolean; path: string | null }>('/api/browse-folder', {}),
 
@@ -108,6 +147,30 @@ export const endpoints = {
   uploads: () => api<{ uploads: UploadRow[] }>('/api/uploads'),
   deleteUpload: (file_id: string) =>
     api<{ ok: boolean }>(`/api/uploads/${encodeURIComponent(file_id)}`, { method: 'DELETE' }),
+
+  chainTemplates: () => api<{ ok: boolean; templates: ChainTemplateRow[] }>('/api/chain/templates'),
+  chainStatus: () => api<{ ok: boolean; chain: ChainStatus | null }>('/api/chain'),
+  activateChain: (name: string) =>
+    apiPost<{ ok: boolean; error?: string; chain: ChainStatus | null; active_tools?: string[] }>('/api/chain', {
+      name,
+    }),
+  deactivateChain: () => api<{ ok: boolean; chain: null }>('/api/chain', { method: 'DELETE' }),
+  chainTemplateRaw: (name: string) =>
+    api<{ ok: boolean; error?: string; name: string; yaml: string; source: string }>(
+      `/api/chain/templates/${encodeURIComponent(name)}`,
+    ),
+  chainImportPreview: (name: string, yaml: string) =>
+    apiPost<{
+      ok: boolean
+      error?: string
+      exists?: boolean
+      conflict_builtin?: boolean
+      preview?: ChainPreview
+    }>('/api/chain/import', { name, yaml }),
+  chainImportConfirm: (name: string, yaml: string) =>
+    apiPost<{ ok: boolean; error?: string; name?: string }>('/api/chain/import/confirm', { name, yaml }),
+  chainDelete: (name: string) =>
+    api<{ ok: boolean; error?: string }>(`/api/chain/templates/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 
   sessions: () => api<{ sessions: SessionSummary[]; current_style: string }>('/api/sessions'),
   saveSession: (title: string) => apiPost<{ ok: boolean; session_id: string }>('/api/sessions', { title }),

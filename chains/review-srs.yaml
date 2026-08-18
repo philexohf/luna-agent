@@ -1,0 +1,49 @@
+﻿# 教学链路模板 —「错题复习课」（到期错题 → 复测 → 对错分流 → 收尾）
+# 数据源：learner_store 错题本（quiz_review 工具按艾宾浩斯间隔推到期错题）。
+# 写作纪律（2026-08-18 教案化）：环节 prompt 只做编排声明，教学实质委托 persona。
+# 加载：POST /api/chain {"name": "review-srs"}
+id: review-srs
+name: 错题复习课
+subject: 通用
+entry: s1
+steps:
+  - id: s1
+    step: review
+    tools: [quiz_review]
+    complete_on: tool:quiz_review
+    prompt: |-
+      当前教学环节：取到期错题。
+      本环节的完成方式：调用 quiz_review 工具拉取到期的错题专题。
+    next: s2
+
+  - id: s2
+    step: quiz
+    tools: [ask_user]
+    complete_on: tool:ask_user
+    timeout_s: 90
+    on_timeout: s4
+    on_fail: s4
+    on_outcome:
+      correct: s4
+      wrong: s3
+    prompt: |-
+      当前教学环节：复测。
+      本环节的完成方式：调用 ask_user 工具出题（正确选项填在 correct 参数）。
+      从到期错题里出什么变式、怎么问，按你的教学判断来。
+    next: s4
+
+  - id: s3
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：答错补救。
+      按你的纠错方式重讲该错题的易错点，让学生复述一次正确思路。
+    next: s4
+
+  - id: s4
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：收尾。
+      汇总本次复习结果，说明错题复习间隔会重新计算。
+    exit: true

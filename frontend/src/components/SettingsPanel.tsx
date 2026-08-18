@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, ColorPicker, Divider, Drawer, Input, InputNumber, List, Popconfirm, Select, Slider, Space, Typography, message } from 'antd'
+import { Button, ColorPicker, Divider, Drawer, Input, List, Popconfirm, Select, Slider, Space, Typography, message } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
 import type { UploadRow } from '../api/endpoints'
@@ -28,17 +28,13 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
     enabled: open && !!settings?.auth.is_admin,
   })
 
-  // 模型表单
+  // 模型表单（简化 2026-08-18：仅 provider + 模型；base_url/context_tokens 走预设自动生效）
   const [provider, setProvider] = useState('')
   const [model, setModel] = useState('')
-  const [baseUrl, setBaseUrl] = useState('')
-  const [contextTokens, setContextTokens] = useState<number | null>(null)
   useEffect(() => {
     if (settings) {
       setProvider(settings.llm.provider)
       setModel(settings.llm.model)
-      setBaseUrl(settings.llm.base_url)
-      setContextTokens(settings.llm.context_tokens)
     }
   }, [settings])
 
@@ -139,18 +135,25 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
 
   const providers = settings?.llm.providers ?? []
 
-  /** 模型 + API Key 一起应用（v2.16：设置集中，一次保存） */
+  /** 模型 + API Key 一起应用（v2.16：设置集中，一次保存）。
+   *  顺序纪律（2026-08-18 修复）：先切 provider 再存 Key——Key 绑定"保存时的当前 provider"，
+   *  先存后切会把新 Key 绑到旧 provider，切到新 provider 时报"无 Key"。 */
   const saveAll = async () => {
     try {
-      if (apiKey.trim()) await endpoints.setKey(apiKey.trim())
       const d = await endpoints.setModel({
         provider: provider || undefined,
         model: model || undefined,
-        base_url: baseUrl || undefined,
-        context_tokens: contextTokens ?? undefined,
       })
-      setApiKey('')
-      message.success(`已应用: ${providerDisplayName(d.provider)} / ${d.model}`)
+      if (apiKey.trim()) {
+        const k = await endpoints.setKey(apiKey.trim())
+        setApiKey('')
+        message.success(
+          `已应用: ${providerDisplayName(d.provider)} / ${d.model}；Key 已绑定 ${providerDisplayName(k.provider ?? d.provider)}`,
+          4,
+        )
+      } else {
+        message.success(`已应用: ${providerDisplayName(d.provider)} / ${d.model}`, 4)
+      }
       qc.invalidateQueries({ queryKey: ['info'] })
       qc.invalidateQueries({ queryKey: ['settings'] })
     } catch (e) {
@@ -182,14 +185,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           }))}
           placeholder="模型（留空 = provider 预设）"
         />
-        <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="base_url（可选）" />
-        <InputNumber
-          className="w-full"
-          value={contextTokens}
-          onChange={(v) => setContextTokens(v)}
-          placeholder="上下文 token 上限（可选）"
-        />
-        <Input.Password value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key（绑定当前 provider，可选）" />
+        <Input.Password value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key（将绑定本次选择的 provider，可选）" />
         <Button type="primary" onClick={saveAll}>
           应用设置
         </Button>

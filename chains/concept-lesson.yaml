@@ -1,0 +1,57 @@
+﻿# 教学链路模板 —「概念讲解课」（备课 → 讲授 → 考察 → 对错分流 → 收尾）
+# 适用：一个知识点的完整闭环教学。加载：POST /api/chain {"name": "concept-lesson"}
+# 写作纪律（2026-08-18 教案化）：环节 prompt 只做编排声明（目标+信号），
+# 教学实质（分层讲解/类比/纠错风格）委托 persona/skills——命令式最小合规句式已移除。
+id: concept-lesson
+name: 概念讲解课
+subject: 通用
+entry: s1
+steps:
+  - id: s1
+    step: decompose
+    tools: [read, rag_search]
+    prompt: |-
+      当前教学环节：备课。
+      梳理本概念的讲授提纲（先是什么、为什么、怎么用）；有知识库时先检索，确保素材准确。
+    next: s2
+
+  - id: s2
+    step: explain
+    tools: [read, rag_search]
+    delay_s: 15
+    prompt: |-
+      当前教学环节：讲授。
+      按你的教学风格逐点展开：直觉→结构→实例，难懂处用类比；讲完标注一句学生必须记住的话。
+    next: s3
+
+  - id: s3
+    step: quiz
+    tools: [ask_user]
+    complete_on: tool:ask_user
+    timeout_s: 90
+    on_timeout: s5
+    on_fail: s5
+    on_outcome:
+      correct: s5
+      wrong: s4
+    prompt: |-
+      当前教学环节：考察理解。
+      本环节的完成方式：调用 ask_user 工具出题（正确选项填在 correct 参数）。
+      考什么点、选项怎么设计，按你的教学判断来。
+    next: s5
+
+  - id: s4
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：答错补救。
+      按你的纠错方式：指出错在哪，换一个角度重讲，确认学生真的懂了。
+    next: s5
+
+  - id: s5
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：收尾。
+      按你的收尾习惯总结本概念，留一个课后小思考。
+    exit: true

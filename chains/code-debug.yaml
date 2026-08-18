@@ -1,0 +1,65 @@
+﻿# 教学链路模板 —「编程调试辅导」（定位 → 实跑 → 讲解 → 考察 → 对错分流 → 收尾）
+# 说明：run 失败由 agent 内建调试闭环（debug_retry）处理，链路上 run 完成即推进。
+# 写作纪律（2026-08-18 教案化）：环节 prompt 只做编排声明，教学实质委托 persona。
+# 加载：POST /api/chain {"name": "code-debug"}
+id: code-debug
+name: 编程调试辅导
+subject: 编程
+entry: s1
+steps:
+  - id: s1
+    step: decompose
+    tools: [read, grep]
+    prompt: |-
+      当前教学环节：定位。
+      用 read/grep 找到可疑代码，说明排查思路（哪里可疑、为什么）。
+    next: s2
+
+  - id: s2
+    step: run
+    tools: [run]
+    complete_on: tool:run
+    prompt: |-
+      当前教学环节：实跑验证。
+      本环节的完成方式：调用 run 工具运行（复现或验证问题）。
+    next: s3
+
+  - id: s3
+    step: explain
+    tools: [read]
+    prompt: |-
+      当前教学环节：讲解。
+      结合运行结果讲清根因与修复思路（按你的教学风格），标注一句重点。
+    next: s4
+
+  - id: s4
+    step: quiz
+    tools: [ask_user]
+    complete_on: tool:ask_user
+    timeout_s: 90
+    on_timeout: s6
+    on_fail: s6
+    on_outcome:
+      correct: s6
+      wrong: s5
+    prompt: |-
+      当前教学环节：考察。
+      本环节的完成方式：调用 ask_user 工具出题（正确选项填在 correct 参数）。
+      考什么点、选项怎么设计，按你的教学判断来。
+    next: s6
+
+  - id: s5
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：答错补救。
+      按你的纠错方式重讲根因，换类比，确认理解。
+    next: s6
+
+  - id: s6
+    step: review
+    tools: [read]
+    prompt: |-
+      当前教学环节：收尾。
+      总结本次调试的排查方法论（定位→验证→修复）。
+    exit: true

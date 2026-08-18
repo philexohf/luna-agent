@@ -2,6 +2,7 @@ import { useNavigate } from 'react-router-dom'
 import { Button, Tooltip } from 'antd'
 import { CloseOutlined } from '@ant-design/icons'
 import { AuditView, ProjectSwitcher } from '../components/AuditView'
+import { ChainManager } from '../components/ChainManager'
 
 /** 管理后台（v2.16 阶段 2）：项目切换 + 审计轨迹（学员管理在设置面板）。
  *  右上角 ✕ 关闭并返回学习页（v2.16 布局优化）。 */
@@ -25,6 +26,7 @@ export function AdminPage() {
       <main className="flex-1 space-y-4 overflow-y-auto p-5">
         <div className="mx-auto max-w-4xl space-y-4">
           <ProjectSwitcher />
+          <ChainManager />
           <AuditView />
         </div>
       </main>

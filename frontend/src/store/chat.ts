@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { TodoItem } from '../api/types'
+import type { ChainStatus, TodoItem } from '../api/types'
 
 export interface UiChatMessage {
   role: 'user' | 'assistant'
@@ -18,7 +18,7 @@ export interface SystemNote {
   kind: 'info' | 'error' | 'queue'
 }
 
-/** 聊天状态（v2.16）：消息历史 / 工具记录 / todo / 系统提示 / busy。 */
+/** 聊天状态（v2.16）：消息历史 / 工具记录 / todo / 系统提示 / busy / 链路状态。 */
 interface ChatState {
   messages: UiChatMessage[]
   tools: ToolEntry[]
@@ -26,6 +26,7 @@ interface ChatState {
   notes: SystemNote[]
   busy: boolean
   queueLength: number
+  chain: ChainStatus | null
   setMessages: (m: UiChatMessage[]) => void
   addUser: (text: string) => void
   addAssistant: (text: string) => void
@@ -36,6 +37,7 @@ interface ChatState {
   clearNotes: () => void
   setBusy: (b: boolean) => void
   setQueueLength: (n: number) => void
+  setChain: (c: ChainStatus | null) => void
   interruptPendingTools: () => void
   reset: () => void
 }
@@ -52,6 +54,7 @@ export const useChatStore = create<ChatState>((set) => ({
   notes: [],
   busy: false,
   queueLength: 0,
+  chain: null,
   setMessages: (messages) => set({ messages }),
   addUser: (text) => set((s) => ({ messages: [...s.messages, { role: 'user', content: text }] })),
   addAssistant: (text) => set((s) => ({ messages: [...s.messages, { role: 'assistant', content: text }] })),
@@ -75,9 +78,10 @@ export const useChatStore = create<ChatState>((set) => ({
   clearNotes: () => set({ notes: [] }),
   setBusy: (busy) => set({ busy }),
   setQueueLength: (queueLength) => set({ queueLength }),
+  setChain: (chain) => set({ chain }),
   interruptPendingTools: () =>
     set((s) => ({
       tools: s.tools.map((t) => (t.status === 'pending' ? { ...t, status: 'interrupted' as const } : t)),
     })),
-  reset: () => set({ messages: [], tools: [], todos: [], notes: [] }),
+  reset: () => set({ messages: [], tools: [], todos: [], notes: [], chain: null }),
 }))

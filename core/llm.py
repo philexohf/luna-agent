@@ -51,6 +51,9 @@ _PRESET_ROUTES: dict[str, Route] = {
     "glm": Route("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPUAI_API_KEY", context_tokens=128_000),
     "minimax": Route("minimax", "https://api.minimax.io/v1", "MiniMax-Text-01", "MINIMAX_API_KEY", context_tokens=128_000),  # 国际站；国内站 api.minimaxi.chat/v1 可用 base_url 显式覆盖
     "openai": Route("openai", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY", usage_in_stream=True, context_tokens=128_000),
+    # 火山方舟（Ark，OpenAI 兼容 /api/v3）：模型可用 doubao-* 模型 ID 或接入点 ID（ep-*）；
+    # usage_in_stream 保守关闭（Ark 对 stream_options.include_usage 支持不稳定——计量降级 0 token，请求计数正常）
+    "volcengine": Route("volcengine", "https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-2-1-pro-260628", "ARK_API_KEY", context_tokens=256_000),
 }
 
 # 多模型 provider 的预设模型目录（(model_id, 显示标签)）——快速切换菜单展开多条目。
@@ -61,6 +64,13 @@ _PRESET_MODELS: dict[str, tuple[tuple[str, str], ...]] = {
         ("deepseek-chat", "chat（快·默认）"),
         ("deepseek-v4-flash", "v4-flash（快·省）"),
         ("deepseek-v4-pro", "v4-pro（强）"),
+    ),
+    "volcengine": (
+        ("doubao-seed-2-1-pro-260628", "豆包Seed2.1 Pro（思考·256K）"),
+        ("doubao-seed-1-6-250615", "豆包Seed1.6（思考·256K）"),
+        ("doubao-1-5-pro-32k-250115", "豆包1.5 Pro（32K）"),
+        ("doubao-1-5-pro-256k-250115", "豆包1.5 Pro（256K）"),
+        ("doubao-1-5-lite-32k-250115", "豆包1.5 Lite（32K）"),
     ),
 }
 
