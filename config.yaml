@@ -112,7 +112,8 @@ permissions:
   - __pycache__
   - data
   - node_modules
-  - core
+  - engine
+  - teaching
   - prompts
   - api_key.json
   - rag_index

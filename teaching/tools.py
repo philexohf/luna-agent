@@ -2,7 +2,7 @@
 
 领域专用工具：ask_user（交互提问+机械判定）/ quiz_start / quiz_answer / quiz_review /
 learning_path / 学科桥（math/chinese/english/code/render）/ 附件读取。
-通用工具（read/grep/run 等）在 engine/tools.py，由 core/tools.py 组合两者。
+通用工具（read/grep/run 等）在 engine/tools.py，由本模块 make_tools 组合两者。
 """
 
 import json

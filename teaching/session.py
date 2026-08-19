@@ -1,6 +1,6 @@
 """会话持久化 —— 保存/恢复/导出教学对话。
 
-双后端实现（SessionBackend ABC，见 core/storage.py）：
+双后端实现（SessionBackend ABC，见 engine/storage.py）：
   - SessionManager（文件后端，默认）：sessions/<style>/<user>/<uuid>.json（v2.14 起按用户隔离）
   - SqliteSessionBackend（SQLite 后端，多实例部署时经 create_session_manager 切换）
 

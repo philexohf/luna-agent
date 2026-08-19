@@ -23,7 +23,7 @@ class MemoryHit:
 class MemoryBackend(ABC):
     """记忆存储后端抽象。
 
-    当前参考实现：core/memory.py MemoryStore（文件后端）。
+    当前参考实现：teaching/memory.py MemoryStore（文件后端）。
     """
 
     @abstractmethod
@@ -45,7 +45,7 @@ class MemoryBackend(ABC):
 class SessionBackend(ABC):
     """会话存储后端抽象。
 
-    当前参考实现：core/session.py SessionManager（文件后端）。
+    当前参考实现：teaching/session.py SessionManager（文件后端）。
     """
 
     @abstractmethod

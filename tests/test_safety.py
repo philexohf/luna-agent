@@ -1,4 +1,4 @@
-"""命令分类验证测试 — core/safety.py 三态分类（allow/deny/ask）。"""
+"""命令分类验证测试 — engine/safety.py 三态分类（allow/deny/ask）。"""
 
 import os
 import sys
@@ -161,7 +161,7 @@ class TestWhitelist:
 
     def test_allowed_exact_allow(self, policy):
         for cmd in (
-            "findstr /s /i \"def make_tools\" core\\tools.py",
+            "findstr /s /i \"def make_tools\" teaching\\tools.py",
             "findstr init README.md",
         ):
             assert policy.classify_command(cmd) == "allow", cmd
@@ -248,6 +248,30 @@ class TestConfigInjection:
         assert sorted(DEFAULT_CONFIG["permissions"]["allowed_exact"]) == sorted(safety_mod.ALLOWED_EXACT)
         assert sorted(DEFAULT_CONFIG["permissions"]["deny_fragments"]) == sorted(safety_mod.DENY_FRAGMENTS)
         assert sorted(DEFAULT_CONFIG["permissions"]["readonly_prefixes"]) == sorted(safety_mod.READONLY_PREFIXES)
+
+    def test_protected_substrings_cover_engine_and_teaching(self):
+        """安全回归守护（2026-08-19 P7 后）：core/ 已删，"core" 死配置已替换——
+        保护清单必须覆盖分层后的核心代码目录 engine/ 与 teaching/，且不得残留 "core"。
+        同时 DEFAULT_CONFIG 与 config.yaml 两份清单逐项一致（防再漂移）。"""
+        from pathlib import Path
+
+        import yaml
+
+        from luna_agent.teaching.config import DEFAULT_CONFIG
+
+        expected = DEFAULT_CONFIG["permissions"]["protected_substrings"]
+        assert "engine" in expected and "teaching" in expected
+        assert "core" not in expected
+
+        root = Path(__file__).resolve().parent.parent
+        with open(root / "config.yaml", encoding="utf-8") as f:
+            cfg = yaml.safe_load(f)
+        actual = cfg["permissions"]["protected_substrings"]
+        assert sorted(actual) == sorted(expected), (
+            f"config.yaml 与 DEFAULT_CONFIG 的 protected_substrings 漂移:\n"
+            f"  仅 config.yaml: {sorted(set(actual) - set(expected))}\n"
+            f"  仅 DEFAULT_CONFIG: {sorted(set(expected) - set(actual))}"
+        )
 
 
 class TestRunToolDescription:

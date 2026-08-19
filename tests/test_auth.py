@@ -1,4 +1,4 @@
-"""认证与安全基础设施测试 — core/auth.py（token 签发/验签/过期、密码时序比较、限流、三态解析）。"""
+"""认证与安全基础设施测试 — engine/auth.py（token 签发/验签/过期、密码时序比较、限流、三态解析）。"""
 
 import sys
 import time

@@ -1,4 +1,4 @@
-"""审批令牌测试 — 批准一次后 ttl 内同类命令免确认（core/tools.py）。"""
+"""审批令牌测试 — 批准一次后 ttl 内同类命令免确认（teaching/tools.py）。"""
 
 import os
 import sys

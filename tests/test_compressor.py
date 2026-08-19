@@ -1,4 +1,4 @@
-"""上下文压缩测试 — core/compressor.py（LLM 摘要 + 降级截断）。"""
+"""上下文压缩测试 — teaching/compressor.py（LLM 摘要 + 降级截断）。"""
 
 import os
 import sys

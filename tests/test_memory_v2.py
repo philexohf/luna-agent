@@ -1,4 +1,4 @@
-"""三层记忆测试 — core/memory_v2.py（L1 TraceWriter + L3 LearnerProfile）。"""
+"""三层记忆测试 — teaching/memory_v2.py（L1 TraceWriter + L3 LearnerProfile）。"""
 
 import os
 import sys

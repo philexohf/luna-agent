@@ -1,7 +1,7 @@
 """引擎边界守卫测试（Phase B P0，2026-08-19）——分层契约的可执行检查。
 
 1. 词表禁令：engine/ 内任何 .py 不得出现教学领域词。
-2. import 方向：engine/ 不得 import teaching 或 core（教学应用层），
+2. import 方向：engine/ 不得 import teaching（教学应用层），
    只允许引擎内部 / 标准库 / 第三方依赖。
 """
 
@@ -48,9 +48,9 @@ def test_engine_zero_teaching_vocabulary():
 
 
 def test_engine_import_direction():
-    """import 方向：engine 不得依赖 teaching / core（教学应用层）。"""
+    """import 方向：engine 不得依赖 teaching（教学应用层）。"""
     offenders: list[tuple[str, int, str]] = []
-    pattern = re.compile(r"^\s*(?:from|import)\s+(teaching|core)\b")
+    pattern = re.compile(r"^\s*(?:from|import)\s+teaching\b")
     for f in _engine_py_files():
         for line_idx, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             m = pattern.match(line)

@@ -1,4 +1,4 @@
-"""会话自动保存/恢复测试 — core/session.py autosave 与 agent 级恢复。"""
+"""会话自动保存/恢复测试 — teaching/session.py autosave 与 agent 级恢复。"""
 
 import os
 import sys

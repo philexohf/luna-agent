@@ -1,4 +1,4 @@
-"""路径作用域验证单元测试 — core/path_scope.py 与 core/tools.py 集成。"""
+"""路径作用域验证单元测试 — engine/path_scope.py 与 teaching/tools.py 集成。"""
 
 import os
 import sys
@@ -45,10 +45,10 @@ class TestExtractPathCandidates:
         assert extract_path_candidates("FOO=bar dir") == ()
 
     def test_windows_slash_flags_excluded(self):
-        cands = extract_path_candidates('findstr /s /i "def make_tools" core\\tools.py')
+        cands = extract_path_candidates('findstr /s /i "def make_tools" teaching\\tools.py')
         assert "/s" not in cands
         assert "/i" not in cands
-        assert "core\\tools.py" in cands
+        assert "teaching\\tools.py" in cands
 
 
 class TestValidatePathScope:
@@ -158,7 +158,7 @@ class TestValidateCommandPaths:
 
 
 class TestToolsIntegration:
-    """core/tools.py 的 _resolve_path 与 run 工具路径拦截。"""
+    """engine/tools.py 的 _resolve_path 与 run 工具路径拦截。"""
 
     def test_resolve_path_traversal_rejected(self, tmp_path):
         from luna_agent.teaching.tools import _resolve_path

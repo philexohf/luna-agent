@@ -1,4 +1,4 @@
-"""RAG 测试 — core/rag.py（CJK 分词 / BM25 / 分块 / 纯 BM25 检索路径，不加载 embedding 模型）。"""
+"""RAG 测试 — engine/rag.py（CJK 分词 / BM25 / 分块 / 纯 BM25 检索路径，不加载 embedding 模型）。"""
 
 import os
 import sys

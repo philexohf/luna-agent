@@ -1,4 +1,4 @@
-"""快照回滚测试 — core/snapshot.py（备份/检查点/回滚/双根）。"""
+"""快照回滚测试 — engine/snapshot.py（备份/检查点/回滚/双根）。"""
 
 import os
 import sys

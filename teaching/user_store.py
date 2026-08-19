@@ -2,7 +2,7 @@
 
 通用认证基础设施（密码哈希 / TokenSigner / RateLimiter / resolve_auth_mode）在
 engine/auth.py；UserStore 是应用角色模型（管理员/学员，多账户档案），属教学应用层。
-此处同时 re-export 通用认证（core/auth.py 兼容层按名聚合）。
+此处同时 re-export 通用认证（engine/auth.py）。
 """
 
 from __future__ import annotations

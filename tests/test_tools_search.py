@@ -103,7 +103,7 @@ class TestGrepSkipsVendorDirs:
         """扫描文件数超预算 → 停止并提示收窄（防大目录无限扫）。
 
         Phase B P3（2026-08-19）：实现已迁 engine/tools.py——monkeypatch 须打实现层
-        （core 是兼容层，改它不影响 handler 闭包读取的全局）。
+        （re-export 层修改不影响 handler 闭包读取的全局）。
         """
         import luna_agent.engine.tools as engine_tools_mod
 

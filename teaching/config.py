@@ -72,7 +72,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "approve_timeout": 120,
         "approve_token_ttl": 60,  # 批准一次后同类命令免确认时长（秒），0=每次逐条确认
         "editable_exts": [".py", ".yaml", ".yml", ".md", ".txt", ".json"],
-        "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules", "core", "prompts", "api_key.json", "rag_index", "config.yaml", "memory", "snapshots", "RAG", "server.py", "cli.py", "scripts", "docs", "logs", "luna_agent.egg-info", ".pytest_cache", ".vscode", "math-bench.json", "README.md"],
+        "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules", "engine", "teaching", "prompts", "api_key.json", "rag_index", "config.yaml", "memory", "snapshots", "RAG", "server.py", "cli.py", "scripts", "docs", "logs", "luna_agent.egg-info", ".pytest_cache", ".vscode", "math-bench.json", "README.md"],
         "deny_fragments": [
             "rm -rf", "del /s", "format", "shutdown", "taskkill",
             ">", ">>", "|", "&&", "||", "&",
@@ -83,7 +83,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "pip show", "where",
         ],
         # 只收录默认只读的整条命令。python -c/-v 是任意代码执行通道，
-        # 2026-08-14 事故后移出（须与 core/safety.py ALLOWED_EXACT、config.yaml 三处同步；
+        # 2026-08-14 事故后移出（须与 engine/safety.py ALLOWED_EXACT、config.yaml 三处同步；
         # tests/test_safety.py 有一致性断言锁定，新增白名单项需同时改三处）
         "allowed_exact": ["findstr"],
     },
