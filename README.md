@@ -62,9 +62,11 @@ luna_agent/
 ├── config.yaml             # 单一 YAML 配置（模型/权限/快照/记忆/日志/认证/安全）
 ├── auth_users.json         # 多学员账号（运行时生成；首个注册用户=管理员）
 ├── imported_personas/      # 自定义导师模板（导入生成，仅管理员；热刷新免重启）
-├── frontend/                # React 18 + Vite + TS 前端（v2.16 重写；npm run build → dist/ 由 server 托管）
+├── chains/                 # 教学链路模板（YAML 声明式：decompose/explain/quiz/review 阶段流转 + 信号驱动迁移；5 内置模板）
+├── frontend/                # React 18 + Vite + TS 前端（v2.17 重写；npm run build → dist/ 由 server 托管）
 ├── data/
 │   └── chinese_words.json  # 语文字词受控题库（多音字/形近字/易错成语，人工核对；知识库不随代码分发，实际使用请放置/替换自有题库）
+├── RAG/                    # 教学教材知识库（md/txt；索引缓存 rag_index/）
 ├── prompts/
 │   ├── system.md           # 教学人设总纲（角色/原则/知识边界/人格纪律）
 │   ├── personas/           # 导师人格清单（前端注册表自动发现；manifest 带 subject 学科 + tools 白名单）
@@ -100,7 +102,12 @@ luna_agent/
 │   ├── learner_store.py    # 用户层学情（memory/learner/{user}/：画像/错题本/学习路径/测验会话）
 │   ├── memory.py           # 长记忆沉淀（高频报错/新手坑/案例，导师×学员 learner/ 隔离）
 │   ├── memory_v2.py        # 三层记忆体系（L1 事件追踪 + L2 记忆库 + L3 学习者画像）
-│   └── user_store.py       # 多学员账号（auth_users.json；首个注册用户=管理员）
+│   ├── user_store.py       # 多学员账号（auth_users.json；首个注册用户=管理员）
+│   ├── math.py             # 数学分科（sympy 精确计算/验证/模板出题）
+│   ├── chinese.py          # 语文分科（受控题库出题/程序化判题）
+│   ├── english.py          # 英语分科（课标出题 + 参数校验）
+│   ├── code.py             # 编程分科（出题 + 代码运行判题）
+│   └── render.py           # 绘图速写（matplotlib/cv2 → PNG）
 tests/                     # 单元测试（验收映射，见 docs/验收映射.md）
 ```
 
