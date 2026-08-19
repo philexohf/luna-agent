@@ -71,30 +71,36 @@ luna_agent/
 │   ├── styles.md           # 旧人格文件（仅作缺失 personas/ 时的兼容回退）
 │   ├── phases.md           # 规划/执行双阶段指令（plan 只读 / execute 全部工具）
 │   └── skills/             # 教学方法 25+ 个（讲解/逐行/诊断/出题/数学/语文字词/测验间隔重复）
-└── core/
-    ├── config.py           # 配置加载（extends 继承 + 深度合并 + CLI 覆盖）
-    ├── llm.py              # LLM 后端抽象（Route 协议/端点分离，6 provider + 连接重试 + 用量计量）
-    ├── agent.py            # 主循环（对话 + Function Calling + 流式 + 调试闭环 + 上下文压缩 + Reflect 自检 + 会话自动恢复）
-    ├── tools.py            # 工具 21 个（read/grep/list/run/edit/memory_*/rag_search/quiz_*/ask_user/todo_write/math_*/chinese_*/render）+ 路径越界保护 + 审批令牌
-    ├── path_scope.py       # 路径作用域验证（命令路径候选提取 + realpath 规范化 + Windows 盘符/UNC）
-    ├── safety.py           # SafetyPolicy 命令族分类 + token 级危险模式 + 审批（allow/deny/ask 三态）
-    ├── auth.py             # 认证（HMAC token 签发/验签 + PBKDF2 密码哈希 + 速率限制 + 三态解析）
-    ├── compressor.py       # 上下文压缩（LLM 摘要 + 锚定摘要更新式合并）
-    ├── session.py          # 会话持久化（文件/SQLite 双后端 + autosave 滚动）
-    ├── storage.py          # 存储后端 ABC（MemoryBackend / SessionBackend 协议）
-    ├── events.py           # EventBus 事件总线（工具/阶段/人格/审批事件发射订阅）
-    ├── meter.py            # 流量计量（LLM 用量落 SQLite，商业计费打底）
-    ├── audit.py            # 审计日志（工具/审批/错误轨迹落 SQLite，自动清理）
-    ├── db.py               # SQLite 基础设施（WAL + schema 幂等初始化）
-    ├── persona.py          # 导师注册表（PersonaManifest 校验 + 官方/导入双目录自动发现）
-    ├── state.py            # 显式任务状态机（idle/planning/executing/pending_confirm/rollback）
-    ├── rag.py              # RAG 知识库（结构分块 + BM25 + bge 向量 + RRF 融合 + 索引持久化）
-    ├── snapshot.py         # 快照回滚（修改前备份 + 检查点 + 一键回滚）
-    ├── learner_store.py    # 用户层学情（memory/learner/{user}/：画像/错题本/学习路径/测验会话，跨导师共享 + 旧数据迁移）
-    ├── memory.py           # 长记忆沉淀（高频报错/新手坑/案例，导师×学员 learner/ 隔离）
-    ├── memory_v2.py        # 三层记忆体系（L1 事件追踪 + L2 记忆库 + L3 学习者画像）
-    ├── context.py          # 上下文装配（CONTEXT.md + docs/ 索引 + 记忆索引）
-    └── logging_setup.py    # 操作日志（按天轮转）
+├── engine/                 # 露娜引擎（领域无关，零教学词；Phase B 分层，2026-08-19）
+│   ├── agent.py            # AgentCore 主循环（对话 + Function Calling + 流式 + 调试闭环 + 压缩 + 流程编排集成）
+│   ├── orchestration.py    # 声明式流程编排（链路表：complete_on/on_outcome/超时/delay/loop）
+│   ├── tools.py            # 通用工具框架（read/grep/list/run/edit/write/memory_*/todo_write/rag_search）
+│   ├── llm.py              # LLM 后端抽象（Route 协议/端点分离，7 provider + 连接重试 + 用量计量）
+│   ├── path_scope.py       # 路径作用域验证（命令路径候选提取 + realpath 规范化 + Windows 盘符/UNC）
+│   ├── safety.py           # SafetyPolicy 命令族分类 + token 级危险模式 + 审批（allow/deny/ask 三态）
+│   ├── auth.py             # 通用认证（HMAC token + PBKDF2 密码哈希 + 速率限制 + 三态解析）
+│   ├── db.py               # SQLite 基础设施（WAL + schema 幂等初始化）
+│   ├── events.py           # EventBus 事件总线（工具/阶段/人格/审批事件发射订阅）
+│   ├── meter.py            # 流量计量（LLM 用量落 SQLite，商业计费打底）
+│   ├── audit.py            # 审计日志（工具/审批/错误轨迹落 SQLite，自动清理）
+│   ├── storage.py          # 存储后端 ABC（MemoryBackend / SessionBackend 协议）
+│   ├── snapshot.py         # 快照回滚（修改前备份 + 检查点 + 一键回滚）
+│   ├── rag.py              # RAG 知识库（结构分块 + BM25 + bge 向量 + RRF 融合 + 索引持久化）
+│   ├── context.py          # 上下文装配通用骨架（CONTEXT.md + docs/ 索引）
+│   ├── state.py            # 显式任务状态机（idle/planning/executing/pending_confirm/rollback）
+│   ├── uploads.py          # 附件上传
+│   └── logging_setup.py    # 操作日志（按天轮转）
+├── teaching/               # 教学应用层（全部教学逻辑正典位置）
+│   ├── agent.py            # TeachingAgent = AgentCore + 教学装配（人格/学情/阶段/会话）
+│   ├── tools.py            # 教学工具（ask_user/quiz_*/learning_path/math_*/chinese_*/english_*/code_*/render）+ make_tools 组合工厂
+│   ├── config.py           # 教学应用配置（mentors/quiz/english 等教学段数据）
+│   ├── compressor.py       # 上下文压缩（LLM 摘要 + 锚定摘要更新式合并，教学提示词）
+│   ├── session.py          # 会话持久化（文件/SQLite 双后端 + autosave 滚动）
+│   ├── persona.py          # 导师注册表（PersonaManifest 校验 + 官方/导入双目录自动发现）
+│   ├── learner_store.py    # 用户层学情（memory/learner/{user}/：画像/错题本/学习路径/测验会话）
+│   ├── memory.py           # 长记忆沉淀（高频报错/新手坑/案例，导师×学员 learner/ 隔离）
+│   ├── memory_v2.py        # 三层记忆体系（L1 事件追踪 + L2 记忆库 + L3 学习者画像）
+│   └── user_store.py       # 多学员账号（auth_users.json；首个注册用户=管理员）
 tests/                     # 单元测试（验收映射，见 docs/验收映射.md）
 ```
 
@@ -203,7 +209,7 @@ Web 顶栏圆形人形按钮打开左侧设置面板，四分区；标题栏**�
 | minimax | https://api.minimax.io/v1 | MiniMax-Text-01 | 128K |
 | openai | https://api.openai.com/v1 | gpt-4o-mini | 128K |
 
-全部 OpenAI 兼容协议，新增 provider = `core/llm.py` 的 `_PRESET_ROUTES` 加一行。
+全部 OpenAI 兼容协议，新增 provider = `engine/llm.py` 的 `_PRESET_ROUTES` 加一行。
 
 ## CLI 内置命令
 
@@ -224,8 +230,8 @@ Web 顶栏圆形人形按钮打开左侧设置面板，四分区；标题栏**�
 
 ## 工具安全（五层防线）
 
-1. **路径作用域验证**（`core/path_scope.py`）：read/grep/list/edit 与 run 命令引用的路径全部 realpath 规范化校验——`..` 穿越、symlink/junction 逃逸、Windows 盘符/UNC 越界一律拦截；run 命令的路径越界即使审批通过也不放行（硬边界）。
-2. **命令三态分类**（`core/safety.py`）：`allow`（git 只读子命令表 / 白名单前缀 / 精确命令）直接执行 / `deny`（token 级危险模式：`rm -rf`、重定向、管道、`&&` 等，**永不可审批**）/ `ask`（其余一切，含 git 写子命令与写类命令）走审批。token 级匹配消除误伤（`format` 不拦 `git format-patch`，`echo "a>b"` 不触发 `>`）；stash 仅 list/show 只读（裸 `git stash`=push 是写）。
+1. **路径作用域验证**（`engine/path_scope.py`）：read/grep/list/edit 与 run 命令引用的路径全部 realpath 规范化校验——`..` 穿越、symlink/junction 逃逸、Windows 盘符/UNC 越界一律拦截；run 命令的路径越界即使审批通过也不放行（硬边界）。
+2. **命令三态分类**（`engine/safety.py`）：`allow`（git 只读子命令表 / 白名单前缀 / 精确命令）直接执行 / `deny`（token 级危险模式：`rm -rf`、重定向、管道、`&&` 等，**永不可审批**）/ `ask`（其余一切，含 git 写子命令与写类命令）走审批。token 级匹配消除误伤（`format` 不拦 `git format-patch`，`echo "a>b"` 不触发 `>`）；stash 仅 list/show 只读（裸 `git stash`=push 是写）。
 3. **命令审批 + 审批令牌**：ask 级命令在执行阶段弹窗确认（120s 超时默认拒绝）；批准后 **60 秒内同类命令免确认**（`permissions.approve_token_ttl`，0=逐条确认；git 精确到子命令，`git commit` 的授权不连累 `git reset`）。
 4. **编辑权限分级 + 快照**：`edit` 只允许 `permissions.editable_exts` 内类型，受保护目录（checkpoints/data/.git…）禁止修改；**每次修改前自动快照备份**，可一键回滚。
 5. **前端 XSS 消毒**：聊天内容经 DOMPurify 白名单过滤（降级正则 + 文本转义兜底），会话标题 escHtml 转义——学生粘贴的 HTML/payload 不会被执行。
