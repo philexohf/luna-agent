@@ -11,8 +11,8 @@ from openai import APIConnectionError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import luna_agent.core.llm as llm_mod  # noqa: E402
-from luna_agent.core.llm import LLMClient, LLMConfig, _build_chat_request  # noqa: E402
+import luna_agent.engine.llm as llm_mod  # noqa: E402
+from luna_agent.engine.llm import LLMClient, LLMConfig, _build_chat_request  # noqa: E402
 
 
 class FakeCompletions:

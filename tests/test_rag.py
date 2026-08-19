@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from luna_agent.core.rag import SimpleRetriever, _tokenize, chunk_by_sections  # noqa: E402
+from luna_agent.engine.rag import SimpleRetriever, _tokenize, chunk_by_sections  # noqa: E402
 
 
 class TestTokenize:
@@ -76,7 +76,7 @@ class TestChunkBySections:
 class TestKnowledgeBaseBM25Only:
     def test_search_without_embedding(self, tmp_path):
         """encoder 缺失时回退纯 BM25（_EmptyVector），检索仍可用。"""
-        from luna_agent.core.rag import KnowledgeBase
+        from luna_agent.engine.rag import KnowledgeBase
 
         rag_dir = tmp_path / "RAG"
         rag_dir.mkdir()
@@ -91,7 +91,7 @@ class TestKnowledgeBaseBM25Only:
         assert "注意力" in hits[0].text or "Transformer" in hits[0].text
 
     def test_as_index_lists_files(self, tmp_path):
-        from luna_agent.core.rag import KnowledgeBase
+        from luna_agent.engine.rag import KnowledgeBase
 
         rag_dir = tmp_path / "RAG"
         rag_dir.mkdir()
@@ -101,7 +101,7 @@ class TestKnowledgeBaseBM25Only:
         assert "doc.md" in idx
 
     def test_empty_rag_dir(self, tmp_path):
-        from luna_agent.core.rag import KnowledgeBase
+        from luna_agent.engine.rag import KnowledgeBase
 
         kb = KnowledgeBase(str(tmp_path), rag_dir="RAG", model_name="", encoder=None)
         assert kb.search("任意查询") == []

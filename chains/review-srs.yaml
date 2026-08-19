@@ -11,6 +11,7 @@ steps:
     step: review
     tools: [quiz_review]
     complete_on: tool:quiz_review
+    on_fail: s2
     prompt: |-
       当前教学环节：取到期错题。
       本环节的完成方式：调用 quiz_review 工具拉取到期的错题专题。
@@ -45,5 +46,6 @@ steps:
     tools: [read]
     prompt: |-
       当前教学环节：收尾。
-      汇总本次复习结果，说明错题复习间隔会重新计算。
+      汇总本次复习：复习了哪些专题、对错情况；说明错题复习间隔会重新计算，
+      并给出下次复习建议（哪个专题最需要巩固）。
     exit: true

@@ -181,7 +181,7 @@ def test_delete_user_purge_uses_package_root(monkeypatch, tmp_path):
     monkeypatch.setattr(server_mod, "_request_user", Mock(get=lambda: "admin"))
     # 学员曾切换项目：池中实例的 project_root 指向教学项目（旧代码会误用它）
     server_mod._agents["victim"] = Mock(project_root=str(tmp_path / "other_project"))
-    monkeypatch.setattr("luna_agent.core.learner_store.purge_user_profile", fake_purge)
+    monkeypatch.setattr("luna_agent.teaching.learner_store.purge_user_profile", fake_purge)
     resp = server_mod.delete_user("victim", purge=1)
     assert resp["ok"] is True
     assert captured["user_id"] == "victim"
@@ -192,7 +192,7 @@ def test_delete_user_purge_uses_package_root(monkeypatch, tmp_path):
 
 def test_delete_user_purge_failure_reported(monkeypatch):
     """P3-2：账号已删但档案清除异常 → 如实告知（warning），不静默。"""
-    import luna_agent.core.learner_store as ls
+    import luna_agent.teaching.learner_store as ls
 
     def fake_purge_boom(root, user_id):
         raise OSError("disk gone")

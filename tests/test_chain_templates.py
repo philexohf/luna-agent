@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.chain import load_chain_yaml  # noqa: E402
+from luna_agent.engine.orchestration import load_chain_yaml  # noqa: E402
 
 _CHAINS_DIR = Path(__file__).resolve().parent.parent / "chains"
 
@@ -56,6 +56,16 @@ def test_steps_mentioning_ask_user_declare_tool():
         for s in chain.ordered_steps():
             if "ask_user" in (s.prompt or "") and "ask_user" not in (s.tools or []):
                 assert False, f"{p.name}/{s.id}: prompt 提到 ask_user 但 tools 未声明"
+
+
+def test_tool_completion_steps_declare_on_fail():
+    """tool:{name} 完成步必须声明 on_fail（2026-08-19 验收修复）：
+    模型不配合时走纠正上限 failover——无 on_fail 会终止整课（实测 code-debug s2 零提问即断）。"""
+    for p in _templates():
+        chain = load_chain_yaml(p)
+        for s in chain.ordered_steps():
+            if (s.complete_on or "").startswith("tool:") and not s.on_fail:
+                assert False, f"{p.name}/{s.id}: tool 完成步必须声明 on_fail（兜底防整课终止）"
 
 
 def test_step_types_within_teaching_vocabulary():

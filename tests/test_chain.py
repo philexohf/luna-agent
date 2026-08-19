@@ -8,10 +8,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import luna_agent.core.agent as agent_mod  # noqa: E402
-import luna_agent.core.chain as chain_mod  # noqa: E402
-from luna_agent.core.chain import ChainError, ChainRuntime, parse_chain, parse_outcome  # noqa: E402
-from luna_agent.core.tools import Tool  # noqa: E402
+import luna_agent.teaching.agent as agent_mod  # noqa: E402
+import luna_agent.engine.orchestration as chain_mod  # noqa: E402
+from luna_agent.engine.orchestration import ChainError, ChainRuntime, parse_chain, parse_outcome  # noqa: E402
+from luna_agent.teaching.tools import Tool  # noqa: E402
 
 
 def _chain():
@@ -86,7 +86,7 @@ def _isolate_agent_root(tmp_path, monkeypatch):
 
 
 def _mk_agent(tmp_path, monkeypatch, **kwargs):
-    from luna_agent.core.agent import TeachingAgent
+    from luna_agent.teaching.agent import TeachingAgent
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     return TeachingAgent(
@@ -285,7 +285,10 @@ class TestAgentChainHotPlug:
     def test_execute_tool_rejects_outside_step_whitelist(self, tmp_path, monkeypatch):
         agent = _mk_chain_agent(tmp_path, monkeypatch, phase="execute")
         agent.set_chain(_chain())
-        assert "当前不可用" in agent._execute_tool("run", {"command": "x"})  # s1 阶段 run 不可用
+        # 链路激活时的拒绝文案为诚实版（2026-08-19 验收修复；P4 后措辞中性化为「流程环节」）
+        out = agent._execute_tool("run", {"command": "x"})  # s1 阶段 run 不可用
+        assert "不在当前流程环节的白名单内" in out
+        assert "s1" in out and "read" in out
         assert "内容" in agent._execute_tool("read", {"path": "a.py"})
 
     def test_chat_advances_steps_and_returns_terminal_text(self, tmp_path, monkeypatch):
@@ -620,7 +623,7 @@ class TestAskUserJudge:
     CORRECT = [OPTIONS[1]]
 
     def _ask(self, tmp_path, answer, correct=_MISSING, multi=False):
-        from luna_agent.core import tools as tools_mod
+        from luna_agent.teaching import tools as tools_mod
 
         tools = tools_mod.make_tools(
             str(tmp_path), ask_callback=lambda q, o, m, s: {"answer": answer, "skipped": False}
@@ -748,7 +751,7 @@ class TestAgentChainV2:
         assert any("要求先调用工具「ask_user」" in str(m.get("content", "")) for m in llm.sent[1])
         assert any("要求先调用工具「ask_user」" in str(m.get("content", "")) for m in llm.sent[2])
         assert any("要求先调用工具「ask_user」" in str(m.get("content", "")) for m in llm.sent[3])
-        assert any("已按链路表兜底规则" in str(m.get("content", "")) for m in llm.sent[3])
+        assert any("已按流程表兜底规则" in str(m.get("content", "")) for m in llm.sent[3])
         # audit 记录 failover 兜底
         items = agent._audit.query(event_type="chain_step", days=1)
         assert any("failover" in str(it.get("detail")) for it in items)
@@ -834,7 +837,9 @@ class TestAgentChainV2:
 
     def test_delay_s_waits_then_transitions(self, tmp_path, monkeypatch):
         """delay_s（A1）：完成信号满足后主循环阻塞等 flag，到期自动迁移下一轮——同 chat 内自动出题。"""
-        monkeypatch.setattr(agent_mod, "_CHAIN_DELAY_POLL_S", 0.01)
+        import luna_agent.engine.agent as engine_agent_mod
+
+        monkeypatch.setattr(engine_agent_mod, "_CHAIN_DELAY_POLL_S", 0.01)
         agent = self._mk_ask_agent(tmp_path, monkeypatch, ask_result="[outcome:correct]")
         agent.set_chain(self._mk_delay_chain(0.1))
         llm = ScriptedLLM([
@@ -855,7 +860,9 @@ class TestAgentChainV2:
         import threading
         import time
 
-        monkeypatch.setattr(agent_mod, "_CHAIN_DELAY_POLL_S", 0.01)
+        import luna_agent.engine.agent as engine_agent_mod
+
+        monkeypatch.setattr(engine_agent_mod, "_CHAIN_DELAY_POLL_S", 0.01)
         agent = self._mk_ask_agent(tmp_path, monkeypatch, ask_result="[outcome:correct]")
         agent.set_chain(self._mk_delay_chain(30))
         llm = ScriptedLLM([

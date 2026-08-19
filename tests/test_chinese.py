@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import luna_agent.teaching.chinese as chinese_mod  # noqa: E402
 from luna_agent.teaching.chinese import chinese_quiz, chinese_verify  # noqa: E402
-from luna_agent.core.tools import make_tools  # noqa: E402
+from luna_agent.teaching.tools import make_tools  # noqa: E402
 
 
 class TestBankIntegrity:

@@ -7,8 +7,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import luna_agent.core.agent as agent_mod  # noqa: E402
-import luna_agent.core.tools as tools_mod  # noqa: E402
+import luna_agent.teaching.agent as agent_mod  # noqa: E402
+import luna_agent.teaching.tools as tools_mod  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -17,7 +17,7 @@ def _isolate_agent_root(tmp_path, monkeypatch):
 
 
 def _mk_agent(tmp_path, monkeypatch, **kwargs):
-    from luna_agent.core.agent import TeachingAgent
+    from luna_agent.teaching.agent import TeachingAgent
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     return TeachingAgent(
@@ -62,14 +62,14 @@ class TestQuizReviewStateKey:
     """complete 带前缀主题的状态键归一化——复习间隔必须可推进。"""
 
     def _mk_ctx(self, tmp_path):
-        from luna_agent.core.learner_store import LearnerStore
+        from luna_agent.teaching.learner_store import LearnerStore
 
         store = LearnerStore(str(tmp_path), user_id="alice")
         store.append_wrong("英语-时态", "题目……")
         return store
 
     def test_complete_with_quiz_wrong_prefix_normalizes(self, tmp_path):
-        from luna_agent.core.tools import make_tools
+        from luna_agent.teaching.tools import make_tools
 
         store = self._mk_ctx(tmp_path)
         tools = {t.name: t for t in make_tools(str(tmp_path), learner_store=store)}
@@ -82,7 +82,7 @@ class TestQuizReviewStateKey:
         assert state["英语-时态"]["review_count"] == 1
 
     def test_complete_plain_topic_unchanged(self, tmp_path):
-        from luna_agent.core.tools import make_tools
+        from luna_agent.teaching.tools import make_tools
 
         store = self._mk_ctx(tmp_path)
         tools = {t.name: t for t in make_tools(str(tmp_path), learner_store=store)}

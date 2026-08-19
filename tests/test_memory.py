@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.memory import MemoryStore  # noqa: E402
+from luna_agent.teaching.memory import MemoryStore  # noqa: E402
 
 
 def _norm(p):

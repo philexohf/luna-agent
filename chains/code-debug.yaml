@@ -19,6 +19,7 @@ steps:
     step: run
     tools: [run]
     complete_on: tool:run
+    on_fail: s3
     prompt: |-
       当前教学环节：实跑验证。
       本环节的完成方式：调用 run 工具运行（复现或验证问题）。
@@ -45,7 +46,7 @@ steps:
     prompt: |-
       当前教学环节：考察。
       本环节的完成方式：调用 ask_user 工具出题（正确选项填在 correct 参数）。
-      考什么点、选项怎么设计，按你的教学判断来。
+      直接出题即可，本环节不需要再读代码；考什么点、选项怎么设计，按你的教学判断来。
     next: s6
 
   - id: s5

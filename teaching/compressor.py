@@ -49,8 +49,11 @@ class ContextCompressor:
     读 .llm 做压缩调用；不依赖外部摘要模型。
     """
 
-    def __init__(self, llm_client: Any):
+    def __init__(self, llm_client: Any, prompt: str | None = None):
         self.llm = llm_client
+        # 提示词参数化（Phase B P5，2026-08-19）：默认用教学版提示词（本模块为
+        # 教学装配层数据）；引擎复用压缩器时可注入通用提示词
+        self.prompt = prompt or COMPRESSION_PROMPT
 
     # -----------------------------------------------------------------
     # Public API
@@ -126,7 +129,7 @@ class ContextCompressor:
         compressed = self._build_compression_text(messages)
         if not compressed:
             return ""
-        system = COMPRESSION_PROMPT
+        system = self.prompt
         if prior_summary:
             system += f"\n\n<previous-summary>\n{prior_summary[:2000]}\n</previous-summary>" + COMPRESSION_UPDATE_SUFFIX
         llm_messages = [

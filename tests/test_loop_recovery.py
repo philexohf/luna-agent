@@ -8,8 +8,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import luna_agent.core.agent as agent_mod  # noqa: E402
-from luna_agent.core.tools import Tool  # noqa: E402
+import luna_agent.teaching.agent as agent_mod  # noqa: E402
+from luna_agent.teaching.tools import Tool  # noqa: E402
 
 
 def _delta(**kw):
@@ -54,7 +54,7 @@ def _isolate_agent_root(tmp_path, monkeypatch):
 
 
 def _mk_agent(tmp_path, monkeypatch, **kwargs):
-    from luna_agent.core.agent import TeachingAgent
+    from luna_agent.teaching.agent import TeachingAgent
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     return TeachingAgent(
@@ -123,7 +123,7 @@ class TestToolTerminalStatus:
     """v2.13 轻量工具终态化：TOOL_DONE 带 status + 停止路径补中断结果（OpenWorker 模式）。"""
 
     def test_success_status_emitted(self, tmp_path, monkeypatch):
-        from luna_agent.core.events import EventType
+        from luna_agent.engine.events import EventType
 
         agent = _fake_read_agent(tmp_path, monkeypatch, [])
         done_events = []
@@ -136,8 +136,8 @@ class TestToolTerminalStatus:
         assert done_events[0].data["status"] == "success"
 
     def test_failed_status_emitted(self, tmp_path, monkeypatch):
-        from luna_agent.core.events import EventType
-        from luna_agent.core.tools import Tool
+        from luna_agent.engine.events import EventType
+        from luna_agent.teaching.tools import Tool
 
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         run_tool = Tool(name="run", description="d",
@@ -154,7 +154,7 @@ class TestToolTerminalStatus:
         """停止路径：未执行工具补 interrupted 结果消息，handler 不执行，杜绝孤儿。"""
         import threading
 
-        from luna_agent.core.events import EventType
+        from luna_agent.engine.events import EventType
 
         agent = _fake_read_agent(tmp_path, monkeypatch, [])
         done_events = []
@@ -173,7 +173,7 @@ class TestToolTerminalStatus:
             counter.calls += 1
             return "ok"
 
-        from luna_agent.core.tools import Tool
+        from luna_agent.teaching.tools import Tool
 
         agent.tool_map["read"] = Tool(name="read", description="d",
                                       parameters={"path": {"type": "string"}},
@@ -222,7 +222,7 @@ class TestDebugRetryToggle:
     """debug_retry 配置开关：关闭时 run 失败不再注入纠正重试（策略控制走配置，ADR #18）。"""
 
     def _mk_run_agent(self, tmp_path, monkeypatch):
-        from luna_agent.core.tools import Tool
+        from luna_agent.teaching.tools import Tool
 
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         run_tool = Tool(name="run", description="d",

@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.config import DEFAULT_CONFIG, load_config  # noqa: E402
+from luna_agent.teaching.config import DEFAULT_CONFIG, load_config  # noqa: E402
 from luna_agent.teaching.english import build_instruction_block, validate_request  # noqa: E402
 
 GRADES = DEFAULT_CONFIG["english"]["grades"]
@@ -49,7 +49,7 @@ class TestInstructionBlock:
 
 class TestEnglishQuizTool:
     def test_tool_validates_and_returns_block(self, tmp_path):
-        from luna_agent.core.tools import make_tools
+        from luna_agent.teaching.tools import make_tools
 
         tools = {t.name: t for t in make_tools(str(tmp_path), english_grades=GRADES)}
         assert "english_quiz" in tools
@@ -63,7 +63,7 @@ class TestEnglishQuizTool:
         assert "travel" in out
 
     def test_tool_rejects_out_of_scope_knowledge_point(self, tmp_path):
-        from luna_agent.core.tools import make_tools
+        from luna_agent.teaching.tools import make_tools
 
         tools = {t.name: t for t in make_tools(str(tmp_path), english_grades=GRADES)}
         out = tools["english_quiz"].handler({"grade": 3, "knowledge_points": ["现在进行时"]})
@@ -71,7 +71,7 @@ class TestEnglishQuizTool:
         assert "超出小学英语范围" in out
 
     def test_tool_rejects_bad_grade(self, tmp_path):
-        from luna_agent.core.tools import make_tools
+        from luna_agent.teaching.tools import make_tools
 
         tools = {t.name: t for t in make_tools(str(tmp_path), english_grades=GRADES)}
         out = tools["english_quiz"].handler({"grade": 7, "knowledge_points": ["一般现在时"]})
@@ -79,11 +79,11 @@ class TestEnglishQuizTool:
 
     def test_agent_injects_config_grades(self, tmp_path, monkeypatch):
         """agent 从配置 english.grades 注入工具（与 config.yaml 同步的默认路径）。"""
-        import luna_agent.core.agent as agent_mod
+        import luna_agent.teaching.agent as agent_mod
 
         monkeypatch.setattr(agent_mod, "agent_root", lambda: str(tmp_path / "agent_root"))
         monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
-        from luna_agent.core.agent import TeachingAgent
+        from luna_agent.teaching.agent import TeachingAgent
 
         agent = TeachingAgent(
             project_root=str(tmp_path / "proj"),

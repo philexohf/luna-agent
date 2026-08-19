@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from luna_agent.core.memory_v2 import LearnerProfile, TraceEvent, TraceWriter  # noqa: E402
+from luna_agent.teaching.memory_v2 import LearnerProfile, TraceEvent, TraceWriter  # noqa: E402
 
 
 @pytest.fixture()

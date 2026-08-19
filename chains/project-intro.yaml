@@ -10,9 +10,12 @@ steps:
   - id: s1
     step: decompose
     tools: [read, list]
+    complete_on: tool:read
+    on_fail: s2
     prompt: |-
       当前教学环节：备课。
-      用 list/read 浏览项目结构与关键文件，梳理讲解提纲：整体架构 → 核心模块 → 关键代码。
+      本环节的完成方式：调用 read 工具读取 README/核心文件（至少要读一次真实素材）。
+      梳理讲解提纲：整体架构 → 核心模块 → 关键代码。
     next: s2
 
   - id: s2
@@ -37,7 +40,7 @@ steps:
     prompt: |-
       当前教学环节：考察架构理解。
       本环节的完成方式：调用 ask_user 工具出题（正确选项填在 correct 参数）。
-      考什么点、选项怎么设计，按你的教学判断来。
+      直接出题即可，本环节不需要再读文件；考什么点、选项怎么设计，按你的教学判断来。
     next: s5
 
   - id: s4

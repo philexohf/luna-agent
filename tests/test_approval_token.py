@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from luna_agent.core.tools import make_tools  # noqa: E402
+from luna_agent.teaching.tools import make_tools  # noqa: E402
 
 
 @pytest.fixture()
@@ -111,7 +111,7 @@ class TestApprovalToken:
 
 class TestApprovalFamily:
     def test_family_keys(self):
-        from luna_agent.core.tools import _approval_family
+        from luna_agent.teaching.tools import _approval_family
 
         assert _approval_family("del 1.csv") == "del"
         assert _approval_family("del old.txt") == "del"

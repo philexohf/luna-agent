@@ -9,7 +9,7 @@
   - 状态类事件：订阅 EventBus 的 phase_change / style_change /
     confirm_required / error / tool_veto
 
-审计写入失败静默跳过（教学对话优先）；每天首次写入时清理 keep_days 前的
+审计写入失败静默跳过（主流程优先）；每天首次写入时清理 keep_days 前的
 旧记录，防止长期运行表无限膨胀。
 """
 
@@ -77,13 +77,13 @@ class AuditLogger:
                 )
                 conn.commit()
         except sqlite3.Error:
-            pass  # 审计失败不影响教学主流程
+            pass  # 审计失败不影响主流程
 
     def query(self, days: int = 7, limit: int = 200, event_type: str = "", user_id: str | None = None) -> list[dict[str, Any]]:
         """查询审计记录，最新在前；event_type 可选过滤。
 
         user_id：None = 不过滤（管理员全量视图）；非 None 只返回该用户的记录
-        （v2.14 多账户隔离——审计 detail 含工具参数/命令全文，学员不得互相可见）。
+        （v2.14 多账户隔离——审计 detail 含工具参数/命令全文，普通账户不得互相可见）。
         """
         since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
         sql = "SELECT ts, user_id, event_type, target, outcome, detail FROM audit_log WHERE ts >= ?"

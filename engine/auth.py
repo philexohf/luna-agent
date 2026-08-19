@@ -1,0 +1,173 @@
+"""认证与安全基础设施（引擎层）——密码登录 + HMAC 签名 token + 速率限制（纯 stdlib，零依赖）。
+
+设计（对齐商业自托管工具的最低闭环）：
+  - TokenSigner：token = base64(payload).签名，HMAC-SHA256 以密码派生密钥签名。
+    密码变更即全部旧 token 失效；token 带过期时间（TTL 可配）。
+  - check_password / hash_password / verify_password_hash：PBKDF2 哈希 + 恒定时间比较。
+  - RateLimiter：内存滑动窗口（每 key 每分钟 N 次），单进程部署够用；
+    多实例部署时换 Redis（接口不变）。
+  - resolve_auth_mode：三态解析——auto（有密码则启用，无则禁用+警告）
+    / true（强制，无密码 fail-fast 拒绝启动）/ false（显式关闭）。
+
+多用户存储（UserStore，含应用角色模型）在应用层——本模块不含领域角色语义。
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import secrets
+import threading
+import time
+
+
+def check_password(provided: str, expected: str) -> bool:
+    """恒定时间比较（防时序攻击）。"""
+    return hmac.compare_digest(
+        (provided or "").encode("utf-8"), (expected or "").encode("utf-8")
+    )
+
+
+# PBKDF2 密码哈希（对齐 CLI 工具哲学：哈希文件落盘，明文不落盘）。
+# 格式: pbkdf2$<iterations>$<salt_b64>$<digest_b64>，verify 恒定时间比较。
+_PBKDF2_ITERATIONS = 100_000
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", (password or "").encode("utf-8"), salt, _PBKDF2_ITERATIONS
+    )
+    return "pbkdf2${}${}${}".format(
+        _PBKDF2_ITERATIONS,
+        base64.urlsafe_b64encode(salt).decode("ascii"),
+        base64.urlsafe_b64encode(digest).decode("ascii"),
+    )
+
+
+def verify_password_hash(password: str, stored: str) -> bool:
+    try:
+        algo, iterations_s, salt_b64, digest_b64 = stored.split("$")
+        if algo != "pbkdf2":
+            return False
+        salt = base64.urlsafe_b64decode(salt_b64.encode("ascii"))
+        expected = base64.urlsafe_b64decode(digest_b64.encode("ascii"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    try:
+        iterations = int(iterations_s)
+    except ValueError:
+        return False
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", (password or "").encode("utf-8"), salt, iterations
+    )
+    return hmac.compare_digest(digest, expected)
+
+
+# token 签名密钥派生：PBKDF2 慢 KDF（10 万次迭代）。
+# 单次 SHA256 派生在 token 被捕获后可被 GPU 高速离线爆破弱密码；
+# PBKDF2 把每次猜测成本放大 10 万倍。盐固定为应用常量（非每实例随机），
+# 保证同一密码重启后旧 token 仍可验签（否则每次重启全部登录失效）。
+_TOKEN_KEY_SALT = b"luna-agent-token-key-v1"
+_TOKEN_KEY_ITERATIONS = 100_000
+
+
+class TokenSigner:
+    """HMAC 签名 token：payload（exp + uid）+ 签名，密钥由密码 PBKDF2 派生。"""
+
+    def __init__(self, secret: str):
+        self._key = hashlib.pbkdf2_hmac(
+            "sha256",
+            (secret or "").encode("utf-8"),
+            _TOKEN_KEY_SALT,
+            _TOKEN_KEY_ITERATIONS,
+        )
+
+    def issue(self, ttl_seconds: int, user_id: str = "default") -> str:
+        exp = int(time.time()) + int(ttl_seconds)
+        payload = f"exp={exp};uid={user_id}".encode("utf-8")
+        sig = hmac.new(self._key, payload, hashlib.sha256).hexdigest()
+        return base64.urlsafe_b64encode(payload).decode("ascii") + "." + sig
+
+    def _parse(self, token: str) -> tuple[int, str] | None:
+        """验签并解析 (exp, uid)；非法/过期返回 None。"""
+        if not token or "." not in token:
+            return None
+        try:
+            payload_b64, sig = token.rsplit(".", 1)
+            payload = base64.urlsafe_b64decode(payload_b64.encode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        expected = hmac.new(self._key, payload, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, sig):
+            return None
+        text = payload.decode("utf-8", errors="replace")
+        parts = dict(
+            kv.split("=", 1) for kv in text.split(";") if "=" in kv
+        )
+        if "exp" not in parts:
+            return None
+        try:
+            exp = int(parts["exp"])
+        except ValueError:
+            return None
+        if exp <= time.time():
+            return None
+        return exp, parts.get("uid", "default")
+
+    def verify(self, token: str) -> bool:
+        return self._parse(token) is not None
+
+    def verify_user(self, token: str) -> str | None:
+        """验签并返回 user_id（非法/过期返回 None）。"""
+        parsed = self._parse(token)
+        return parsed[1] if parsed else None
+
+
+class RateLimiter:
+    """内存滑动窗口限流：每 key 每 60 秒最多 per_minute 次。"""
+
+    def __init__(self, per_minute: int):
+        self.per_minute = int(per_minute)
+        self._hits: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        if self.per_minute <= 0:
+            return True
+        with self._lock:
+            now = time.monotonic()
+            hits = [t for t in self._hits.get(key, []) if now - t < 60]
+            if len(hits) >= self.per_minute:
+                self._hits[key] = hits
+                return False
+            hits.append(now)
+            self._hits[key] = hits
+            if len(self._hits) > 1000:  # 防 key 无限增长
+                # 只剔除已过期（>60s 无新请求）的 key——全量 clear() 会把正常用户的
+                # 限流记录一并清掉：攻击者用大量伪造来源 IP 撑破阈值即可触发全清、
+                # 让所有人的限流记录归零实现绕过。
+                stale = [k for k, v in self._hits.items() if not v or now - v[-1] >= 60]
+                for k in stale:
+                    self._hits.pop(k, None)
+            return True
+
+
+class AuthModeError(ValueError):
+    """认证配置非法（如 enabled=true 但未设密码）。"""
+
+
+def resolve_auth_mode(enabled, password: str | None) -> str:
+    """三态解析 → enabled / disabled。enabled=true 无密码时抛 AuthModeError（fail-fast）。"""
+    password = (password or "").strip()
+    if enabled is True or enabled == "true":
+        if not password:
+            raise AuthModeError(
+                "auth.enabled=true 但未设置环境变量 LUNA_AGENT_PASSWORD——"
+                "强制认证模式下拒绝无密码启动（不做静默回退）。"
+            )
+        return "enabled"
+    if enabled in (None, "auto"):
+        return "enabled" if password else "disabled"
+    return "disabled"  # false / "false"

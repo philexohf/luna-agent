@@ -8,16 +8,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.auth import (  # noqa: E402
+from luna_agent.engine.auth import (  # noqa: E402
     AuthModeError,
     RateLimiter,
     TokenSigner,
-    UserStore,
     check_password,
     hash_password,
     resolve_auth_mode,
     verify_password_hash,
 )
+from luna_agent.teaching.user_store import UserStore  # noqa: E402
 
 
 class TestPasswordHash:

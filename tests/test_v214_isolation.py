@@ -16,11 +16,11 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import luna_agent.core.tools as tools_mod  # noqa: E402
+import luna_agent.teaching.tools as tools_mod  # noqa: E402
 import luna_agent.server as server_mod  # noqa: E402
-from luna_agent.core.audit import AuditLogger  # noqa: E402
-from luna_agent.core.auth import UserStore  # noqa: E402
-from luna_agent.core.meter import Meter, UsageRecord  # noqa: E402
+from luna_agent.engine.audit import AuditLogger  # noqa: E402
+from luna_agent.teaching.user_store import UserStore  # noqa: E402
+from luna_agent.engine.meter import Meter, UsageRecord  # noqa: E402
 
 
 # ── 审计：写入归属实例用户 + 查询按用户隔离 ────────────────────────────
@@ -157,6 +157,9 @@ def test_answer_allows_owner(monkeypatch):
 
 
 def test_run_timeout_clamped_to_upper_bound(tmp_path, monkeypatch):
+    # Phase B P3（2026-08-19）：run 实现已迁 engine/tools.py——monkeypatch 须打实现层
+    import luna_agent.engine.tools as engine_tools_mod
+
     # 注入恒 allow 的策略：默认 SafetyPolicy 会把 echo 判为 ask，审批分支提前返回
     policy = Mock()
     policy.classify_command.return_value = "allow"
@@ -167,7 +170,7 @@ def test_run_timeout_clamped_to_upper_bound(tmp_path, monkeypatch):
         captured["timeout"] = timeout
         return SimpleNamespace(ok=True, output="ok", error="")
 
-    monkeypatch.setattr(tools_mod, "run_command", fake_run)
+    monkeypatch.setattr(engine_tools_mod, "run_command", fake_run)
     tools["run"].handler({"command": "echo hi", "timeout": 99999})
     assert captured["timeout"] == 300
     tools["run"].handler({"command": "echo hi", "timeout": 1})

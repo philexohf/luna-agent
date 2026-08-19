@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import luna_agent.core.agent as agent_mod  # noqa: E402
+import luna_agent.teaching.agent as agent_mod  # noqa: E402
 
 
 def _delta(**kw):
@@ -54,7 +54,7 @@ def _isolate_agent_root(tmp_path, monkeypatch):
 
 
 def _mk_agent(tmp_path, monkeypatch, **kwargs):
-    from luna_agent.core.agent import TeachingAgent
+    from luna_agent.teaching.agent import TeachingAgent
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     return TeachingAgent(
@@ -165,7 +165,7 @@ class TestFinishReasonTermination:
 
     def test_tool_calls_finish_continues_loop(self, tmp_path, monkeypatch):
         """finish=tool_calls + 完整工具 → 照常执行并继续循环到文本终止。"""
-        from luna_agent.core.tools import Tool
+        from luna_agent.teaching.tools import Tool
 
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         tool = Tool(name="read", description="d", parameters={"path": {"type": "string"}},
@@ -232,7 +232,7 @@ class TestFinalizeTurnExhausted:
     """收尾策略回归：无工具时文本恰好落一次历史；cancel 后不浪费纯文本请求。"""
 
     def _mk_step(self):
-        from luna_agent.core.agent import _StepResult
+        from luna_agent.teaching.agent import _StepResult
 
         return _StepResult(text="上一步文本", tool_calls={}, run_failure=None, finish_reason="tool_calls")
 
@@ -252,8 +252,8 @@ class TestFinalizeTurnExhausted:
         """收尾轮执行完工具后已取消 → 不再发起纯文本第二次请求。"""
         import threading
 
-        from luna_agent.core.agent import _StepResult
-        from luna_agent.core.tools import Tool
+        from luna_agent.teaching.agent import _StepResult
+        from luna_agent.teaching.tools import Tool
 
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         ev = threading.Event()

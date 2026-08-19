@@ -112,7 +112,7 @@ class TestMathProblem:
 
 class TestToolsRegistration:
     def test_math_tools_registered_and_readonly(self, tmp_path):
-        from luna_agent.core.tools import make_tools
+        from luna_agent.teaching.tools import make_tools
 
         tools = {t.name: t for t in make_tools(str(tmp_path))}
         for name in ("math_calc", "math_verify", "math_problem"):

@@ -1,0 +1,1196 @@
+"""Agent 核心（引擎层）——领域无关的主循环与工具执行。
+
+机制清单：
+  - 消息循环：chat / _chat_locked / _chat_loop / _step（1 请求 + 其工具）
+  - 流式生成与恢复：_stream_turn / _stream_turn_recover（上下文超限 prune+压缩重试）
+  - 消息一致性：_repair_* / _purge_orphan_tools / _strip_orphan_calls
+  - 上下文管理：_outbound_messages / _prune_tool_outputs / _trim_history（LLM 压缩对象由装配层注入）
+  - 工具执行：_execute_tool（白名单防线 / doom-loop veto / 审批状态经钩子外接）
+  - 流程编排（声明式流程表）：set_chain / clear_chain / _chain_* 集成
+  - hook 热插拔注册表：add/remove_step_hook / add/remove_tool_hook
+
+领域装配由子类（应用层）完成，经接缝注入：
+  - tools 属性（抽象）、system_prompt 属性
+  - _persist_turn / _on_turn_start / _on_turn_end / _on_context_reset / _on_chain_end
+  - _on_confirm_enter / _on_confirm_exit / _trace_event / _phase_denied_message
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from .audit import AuditLogger
+from .events import Event, EventBus, EventType
+from .logging_setup import setup_logger
+from .meter import Meter
+from .orchestration import Chain, ChainRuntime, parse_outcome
+from .tools import TodoList, set_tool_cancel
+
+# 内置 hook 保留键：框架拥有（reflect/rollback/audit），外部覆盖/移除会与配置双通道漂移
+_PROTECTED_HOOK_NAMES = ("reflect", "rollback", "audit")
+
+# tool:{name} 步纠错循环上限：连续纯文本/重复输出达到上限即走 on_fail 兜底迁移，
+# 不把 step 超时整段烧在无效纠正上（实测模型连发 10+ 轮重复文本直至 90s 超时）
+_CHAIN_MAX_TOOL_CORRECTIONS = 3
+
+# 流程停顿（delay_s）等待粒度：轮次内阻塞等 delay flag（零轮询 event.wait(timeout)，
+# 超时粒度兼顾 cancel_event 响应延迟），SSE 通道不断开，前端靠 chain 事件的 delay_until 显示倒计时
+_CHAIN_DELAY_POLL_S = 0.5
+
+
+@dataclass
+class _StepResult:
+    """单个 step（1 次 LLM 请求 + 其工具执行）的结果。"""
+
+    text: str
+    tool_calls: dict[int, dict[str, Any]]
+    run_failure: str | None
+    finish_reason: str = ""
+    tool_results: list[str] = None  # type: ignore[assignment]  # 本 step 工具结果文本（流程 outcome 解析用）
+
+    def __post_init__(self):
+        if self.tool_results is None:
+            self.tool_results = []
+
+
+class AgentCore:
+    """领域无关的 Agent 主循环核心（Phase B P4，2026-08-19）。
+
+    应用层子类负责：工具装配与可见性（tools 属性）、系统提示（system_prompt）、
+    以及全部接缝钩子的领域实现。本类不含任何领域专属词汇与逻辑。
+    """
+
+    def __init__(
+        self,
+        *,
+        llm,
+        agent_root: str,
+        user_id: str = "default",
+        max_turns: int = 6,
+        max_debug_rounds: int = 3,
+        debug_retry_enabled: bool = True,
+        doom_loop_threshold: int = 3,
+        max_history_chars: int = 0,
+        compression_enabled: bool = True,
+        compression_keep_recent: int = 6,
+        tools_enabled: bool = True,
+        meter_db: str = "meter.db",
+        meter_enabled: bool = True,
+        audit_db: str = "meter.db",
+        audit_enabled: bool = True,
+        audit_keep_days: int = 30,
+        log_dir: str = "logs",
+        log_file: str = "luna_agent.log",
+        log_level: str = "INFO",
+        log_enabled: bool = True,
+    ) -> None:
+        self.llm = llm
+        self.agent_root = agent_root
+        self.user_id = user_id
+        self.events = EventBus()
+
+        # 工具级 hook（热插拔）：pre 返回非空文本 = veto（工具不执行）；post 观察/记录。
+        # 安全关键机制（doom-loop / 路径拦截）内联不可拔；策略机制走 hooks。
+        self._tool_hooks_pre: dict[str, Callable[[str, dict[str, Any]], str | None]] = {}
+        self._tool_hooks_post: dict[str, Callable[[str, dict[str, Any], str], None]] = {}
+
+        self.max_turns = int(max_turns)
+        self.max_debug_rounds = int(max_debug_rounds)
+        self.debug_retry_enabled = bool(debug_retry_enabled)
+        self.doom_loop_threshold = int(doom_loop_threshold)
+        # doom-loop 检测：最近工具调用历史，连续 threshold 次同工具同参数 → veto
+        self._tool_call_history: deque[tuple[str, str]] = deque(maxlen=10)
+        # veto 前置纠正：doom-loop 拦截后，下一次 LLM 请求前注入的 system 纠正指令
+        self._pending_correction: str | None = None
+        # 输入排队：chat() 全程持锁——并发/排队请求串行化，消息顺序 = 到达顺序
+        self._chat_lock = threading.Lock()
+        # 主循环 hook + 热插拔（命名注册表）：pre = 请求前（返回纠正文本则注入）；post = step 完成后
+        self._step_hooks_pre: dict[str, Callable[[int], str | None]] = {}
+        self._step_hooks_post: dict[str, Callable[[_StepResult, int], None]] = {}
+
+        self.max_history_chars = int(max_history_chars)
+        self.compression_enabled = bool(compression_enabled)
+        self._compression_keep_recent = int(compression_keep_recent)
+        # 压缩对象由装配层注入（duck-typed：summarize(to_summarize, prior_summary=...) -> str）
+        self._compressor: Any = None
+
+        # 流量计量与审计（引擎通用基础设施）
+        self._meter = Meter(os.path.join(self.agent_root, meter_db), enabled=meter_enabled)
+        self.llm.usage_callback = lambda rec: self._meter.record(rec, user_id=self.user_id)
+        self._audit = AuditLogger(
+            os.path.join(self.agent_root, audit_db),
+            enabled=audit_enabled,
+            keep_days=int(audit_keep_days),
+            user_id=self.user_id,
+        )
+        self._tool_hooks_post["audit"] = self._audit.post_tool_hook  # 框架直挂（保留键）
+        self._audit.subscribe(self.events)
+
+        self.logger = setup_logger(
+            self.agent_root,
+            log_dir=log_dir,
+            log_file=log_file,
+            level=log_level,
+            enabled=log_enabled,
+        )
+
+        self.todo_list = TodoList()
+        self._tools_enabled = bool(tools_enabled)
+
+        self._chain: ChainRuntime | None = None  # 流程编排运行时（声明式流程表）
+        self._chain_text_parts: list[str] = []
+        self._chain_corr_step: str | None = None
+        self._chain_corr_count = 0
+        self._chain_last_text = ""
+
+        self.messages: list[dict[str, Any]] = []
+        # 压缩状态（outbound view 分离）：canonical 历史永不裁剪，压缩只推进边界 + 折叠摘要
+        self._compaction_summary = ""
+        self._compaction_boundary = 0
+        self._pruned_tools: set[int] = set()
+
+        # 领域装配由子类完成：tools 属性 / system_prompt / 接缝钩子
+        self.system_prompt: str = ""
+        self._all_tools: list = []
+        self.tool_map: dict = {}
+
+    # ---------- 接缝钩子（子类覆写；默认 no-op）----------
+
+    @property
+    def tools(self) -> list:
+        """当前暴露的工具集（抽象：由装配层实现可见性规则）。"""
+        raise NotImplementedError
+
+    def _persist_turn(self) -> None:
+        """每轮 chat 结束落盘（会话持久化由装配层实现）。"""
+
+    def _on_turn_start(self) -> None:
+        """收到用户消息后的装配钩子（工作状态迁移/事件追踪等）。"""
+
+    def _on_turn_end(self) -> None:
+        """本轮结束的装配钩子（回到空闲态/事件发布/画像合成等）。"""
+
+    def _on_context_reset(self) -> None:
+        """对话上下文重置的装配钩子（状态机等外置状态同步）。"""
+
+    def _on_chain_end(self, log: list[dict[str, Any]]) -> None:
+        """流程结束回写钩子（执行日志落应用层学情存储，默认不落）。"""
+
+    def _on_confirm_enter(self, name: str) -> None:
+        """交互确认工具进入待确认态的装配钩子。"""
+
+    def _on_confirm_exit(self, name: str) -> None:
+        """交互确认工具执行完毕的装配钩子。"""
+
+    def _trace_event(self, event_type: str, summary: str, detail: dict[str, Any] | None = None, surface: str = "") -> None:
+        """事件追踪钩子（应用层追踪器，默认不追踪）。"""
+
+    def _phase_denied_message(self, name: str) -> str:
+        """非流程场景下工具被拒的文案（装配层可覆盖为带模式的版本）。"""
+        return f"工具 {name} 当前不可用。请改用当前可用的工具。"
+
+    def _tool_surface(self, name: str) -> str:
+        """工具调用的表面归类（供事件追踪；装配层可覆盖为领域化分类）。"""
+        if name in ("read", "grep", "list", "run", "edit", "write"):
+            return "code"
+        if name.startswith("memory_"):
+            return "memory"
+        return "chat"
+
+    # ---------- 流程编排（声明式流程表集成）----------
+
+    def set_chain(self, chain: Chain) -> None:
+        """激活流程表：校验工具名 + 挂载 step prompt hook + 进入入口 step。
+
+        组件加载语义 = 当前 step 的工具可见性（tools 属性过滤）+ 指令注入（pre-step hook）。
+        推进由主循环按 step 声明的信号完成（complete_on/on_outcome/超时），
+        流程生命周期绑定单次 chat()，任何退出路径都由 _chat_loop 的 finally 清零。
+        """
+        if self._chain is not None and self._chain.active:
+            self.clear_chain()
+        runtime = ChainRuntime(chain, known_tools=frozenset(self.tool_map))
+        for w in chain.warnings:
+            self.logger.warning("流程 %s: %s", chain.id, w)
+        for t in runtime.unknown_tools:
+            self.logger.warning("流程 %s 声明工具 %s 不在注册表，永不暴露", chain.id, t)
+        self._chain = runtime
+        self._chain_text_parts = []
+        self._chain_corr_step = None
+        self._chain_corr_count = 0
+        self._chain_last_text = ""
+        runtime.activate()
+        self.add_step_hook("pre", self._chain_prompt_hook, name="chain-step")
+        self._audit.record("chain_start", target=chain.id, detail={"name": chain.name, "entry": chain.entry})
+        self.logger.info("流程激活: %s（%s）→ 入口 %s", chain.id, chain.name, chain.entry)
+
+    def clear_chain(self) -> None:
+        """卸载流程组件（工具过滤 + prompt hook + 计时器 + 当前步），生命周期清零。
+
+        结束前把执行日志经 _on_chain_end 回写（应用层学情）+ audit 落库。幂等。"""
+        if self._chain is not None:
+            log = self._chain.step_log
+            if log:
+                try:
+                    self._on_chain_end(log)
+                except OSError as e:
+                    self.logger.warning("流程执行日志回写失败: %s", e)
+            self._audit.record("chain_end", target=self._chain.chain.id,
+                               detail={"steps": len(log)})
+            self._chain.deactivate()
+            self._chain = None
+        self.remove_step_hook("pre", "chain-step")
+        self._chain_corr_step = None
+        self._chain_corr_count = 0
+        self._chain_last_text = ""
+
+    def chain_status(self) -> dict[str, Any] | None:
+        """当前流程状态（未激活返回 None；含每步执行日志）。"""
+        return self._chain.status() if self._chain is not None else None
+
+    def _chain_prompt_hook(self, _turn_idx: int) -> str | None:
+        """pre-step hook：流程活跃时返回当前 step 的指令段（无则 None，不注入）。
+
+        附机械生成的白名单提示（来自 step.tools 数据）——模式提示里的工具清单不适用于
+        流程环节，模型在只读模式下会被它误导、只写文本不调工具（实测教训）。
+        """
+        if self._chain is None or not self._chain.active:
+            return None
+        step = self._chain.current()
+        if step is None:
+            return None
+        prompt = step.prompt or ""
+        if step.tools:
+            prompt += (
+                f"\n\n【工具白名单】本环节仅可用: {', '.join(step.tools)}"
+                "（其他工具调用会被拒绝；模式提示中的工具清单不适用于当前流程环节，以本白名单为准）。"
+            )
+        return prompt or None
+
+    def _chain_advance_after_text(self) -> bool:
+        """兼容旧 API：纯文本完成 → transition()。新主循环走 completion/transition。"""
+        if self._chain is None or not self._chain.active:
+            return False
+        return self._chain.transition()
+
+    def _chain_audit_step(self, step_id: str, reason: str, outcome: str | None = None) -> None:
+        self._audit.record("chain_step", target=step_id, outcome=outcome or "ok",
+                           detail={"reason": reason})
+
+    def _chain_notify(self, on_chain: Callable[[dict | None], None] | None) -> None:
+        """流程状态变化通知（步骤迁移 / 聊天收尾）——可选回调，无流程时零调用。"""
+        if on_chain is not None:
+            on_chain(self.chain_status())
+
+    def _chain_final_text(self) -> str:
+        """流程结束时的收尾文本：已产出文本的累积；空则给中性提示。"""
+        parts = [p for p in getattr(self, "_chain_text_parts", []) if p and p.strip()]
+        return "\n\n".join(parts) if parts else "（流程完成）"
+
+    # ---------- hook 热插拔注册表 ----------
+
+    @staticmethod
+    def _hook_key(fn: Callable[..., Any], name: str | None, target: dict) -> str:
+        """hook 身份：显式 name 优先；否则用函数名；匿名函数自动编号。"""
+        if name:
+            return name
+        fn_name = getattr(fn, "__name__", "")
+        if fn_name and fn_name != "<lambda>":
+            return fn_name
+        return f"hook-{len(target)}"
+
+    def add_step_hook(self, when: str, fn: Callable[..., Any], name: str | None = None) -> Callable[[], bool]:
+        """注册主循环 hook。返回 disposer（调用即卸载，幂等）。内置名受保护。"""
+        if name in _PROTECTED_HOOK_NAMES:
+            raise ValueError(f"内置 hook 名称受保护（{name}）——框架拥有，不可热插拔覆盖")
+        if when == "pre":
+            target = self._step_hooks_pre
+        elif when == "post":
+            target = self._step_hooks_post
+        else:
+            raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
+        key = self._hook_key(fn, name, target)
+        target[key] = fn
+        return lambda: (target.pop(key, None) is not None) if target.get(key) is fn else False
+
+    def remove_step_hook(self, when: str, name: str) -> bool:
+        """运行时卸载 step hook。内置名受保护。"""
+        if name in _PROTECTED_HOOK_NAMES:
+            raise ValueError(f"内置 hook 名称受保护（{name}）——框架拥有，不可热插拔移除")
+        if when == "pre":
+            return self._step_hooks_pre.pop(name, None) is not None
+        if when == "post":
+            return self._step_hooks_post.pop(name, None) is not None
+        raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
+
+    def add_tool_hook(self, when: str, fn: Callable[..., Any], name: str | None = None) -> Callable[[], bool]:
+        """注册工具级 hook：pre 返回非空文本 = veto；post 观察/记录。内置名受保护。"""
+        if name in _PROTECTED_HOOK_NAMES:
+            raise ValueError(f"内置 hook 名称受保护（{name}）——框架拥有，不可热插拔覆盖")
+        if when == "pre":
+            target = self._tool_hooks_pre
+        elif when == "post":
+            target = self._tool_hooks_post
+        else:
+            raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
+        key = self._hook_key(fn, name, target)
+        target[key] = fn
+        return lambda: (target.pop(key, None) is not None) if target.get(key) is fn else False
+
+    def remove_tool_hook(self, when: str, name: str) -> bool:
+        """运行时卸载工具级 hook。内置名受保护。"""
+        if name in _PROTECTED_HOOK_NAMES:
+            raise ValueError(f"内置 hook 名称受保护（{name}）——框架拥有，不可热插拔移除")
+        if when == "pre":
+            return self._tool_hooks_pre.pop(name, None) is not None
+        if when == "post":
+            return self._tool_hooks_post.pop(name, None) is not None
+        raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
+
+    # ---------- 流式生成 ----------
+
+    def _stream_turn(
+        self, on_text: Callable[[str], None], allow_tools: bool = True,
+        on_reason: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[dict[int, dict[str, Any]], str, str]:
+        """发起一次 LLM 调用，流式收集文本、tool_calls 与 finish_reason。"""
+        self._repair_messages()
+        outbound = self._repair_list(list(self._outbound_messages()))
+        messages = [{"role": "system", "content": self.system_prompt}, *outbound]
+        tools = [t.schema() for t in self.tools] if (allow_tools and self._tools_enabled) else None
+        response = self.llm.chat_stream(messages, tools=tools)
+        tool_calls: dict[int, dict[str, Any]] = {}
+        text_parts: list[str] = []
+        finish_reason = ""
+        for chunk in response:
+            if cancel_event is not None and cancel_event.is_set():
+                self.logger.info("对话已取消（流式响应中断）")
+                break
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            if getattr(choice, "finish_reason", None):
+                finish_reason = str(choice.finish_reason)
+            delta = choice.delta
+            if delta.content:
+                text_parts.append(delta.content)
+                on_text(delta.content)
+            elif getattr(delta, "reasoning_content", None) and on_reason is not None:
+                on_reason(delta.reasoning_content)
+            if getattr(delta, "tool_calls", None):
+                for tc in delta.tool_calls:
+                    slot = tc.index
+                    entry = tool_calls.setdefault(slot, {"id": "", "name": "", "arguments": ""})
+                    if tc.id and not entry["id"]:
+                        entry["id"] = tc.id
+                    if tc.function and tc.function.name and not entry["name"]:
+                        entry["name"] = tc.function.name
+                    if tc.function and tc.function.arguments:
+                        entry["arguments"] += tc.function.arguments
+        if finish_reason == "length":
+            self.logger.warning("LLM 输出被 max_tokens 截断（finish_reason=length）")
+        return tool_calls, "".join(text_parts), finish_reason
+
+    def _is_context_overflow_error(self, exc: Exception) -> bool:
+        """判定 provider 错误是否为上下文超限类（可恢复：prune+压缩后重试）。"""
+        text = f"{type(exc).__name__} {exc}".lower()
+        return any(k in text for k in (
+            "context_length_exceeded",
+            "maximum context",
+            "context length",
+            "too many tokens",
+            "exceeds token",
+            "insufficient context",
+        ))
+
+    def _stream_turn_recover(
+        self, on_text: Callable[[str], None], allow_tools: bool = True,
+        on_reason: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[dict[int, dict[str, Any]], str, str]:
+        """_stream_turn + 上下文超限恢复闭环。"""
+        try:
+            return self._stream_turn(on_text, allow_tools=allow_tools, on_reason=on_reason, cancel_event=cancel_event)
+        except Exception as exc:  # noqa: BLE001 - 恢复闭环：超限类重试，其余上抛
+            if not self._is_context_overflow_error(exc):
+                raise
+            if cancel_event is not None and cancel_event.is_set():
+                raise  # 已取消：不再为恢复消耗请求
+            self.logger.warning("上下文超限错误（%s），尝试 prune+压缩后重试一次", type(exc).__name__)
+            before_boundary = self._compaction_boundary
+            summary_before = self._compaction_summary
+            freed = self._prune_tool_outputs()
+            self._trim_history(on_text, allow_llm=True, force=True)
+            advanced = (
+                freed > 0
+                or self._compaction_boundary > before_boundary
+                or self._compaction_summary != summary_before
+            )
+            if not advanced:
+                self.logger.warning("恢复未推进（无可清理内容），原错误上抛")
+                raise
+            return self._stream_turn(on_text, allow_tools=allow_tools, on_reason=on_reason, cancel_event=cancel_event)
+
+    def _inject_correction(self, text: str) -> None:
+        """注入 system 纠正/引导消息（统一入口：doom-loop 纠正 / 强制收尾 / 调试重试）。"""
+        self.messages.append({"role": "system", "content": text})
+
+    def _append_assistant(self, text: str, tool_calls: dict[int, dict[str, Any]]) -> None:
+        valid = [tc for tc in tool_calls.values() if tc["id"] and tc["name"]]
+        if not (text and text.strip()) and not valid:
+            self.logger.warning("跳过空 assistant 消息（无文本且无有效 tool_calls）")
+            return
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": text or None}
+        if valid:
+            assistant_msg["tool_calls"] = [
+                {
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {"name": tc["name"], "arguments": tc["arguments"]},
+                }
+                for tc in valid
+            ]
+        self.messages.append(assistant_msg)
+
+    def _append_tool_results(
+        self,
+        tool_calls: dict[int, dict[str, Any]],
+        on_tool: Callable[[str, str, str, str], None] | None = None,
+        on_todo: Callable[[list[dict]], None] | None = None,
+        on_tool_start: Callable[[str, str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_image: Callable[[str, list[str]], None] | None = None,
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        """执行工具并把结果追加进消息历史。返回 (结果摘要列表, run_失败错误信息)。"""
+        results: list[tuple[str, str]] = []
+        run_failure: str | None = None
+        for tc in tool_calls.values():
+            if not tc["id"] or not tc["name"]:
+                continue
+            tcid = tc["id"]
+            name = tc["name"]
+            try:
+                arguments = json.loads(tc["arguments"]) if tc["arguments"] else {}
+            except json.JSONDecodeError:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                arguments = {}
+            args_str = json.dumps(arguments, ensure_ascii=False) if arguments else "{}"
+
+            if cancel_event is not None and cancel_event.is_set():
+                # 停止路径：不执行，补中断结果保持历史结构完整
+                self.messages.append({"role": "tool", "tool_call_id": tcid, "content": "interrupted by user"})
+                if on_tool:
+                    on_tool(tcid, name, args_str, "interrupted")
+                self.events.emit(Event(EventType.TOOL_DONE, {
+                    "id": tcid, "name": name, "args": args_str, "result": "", "status": "interrupted",
+                }))
+                results.append((name, "interrupted by user"))
+                self.logger.info("工具 %s 未执行（已停止，补中断结果）", name)
+                continue
+
+            if on_tool_start:
+                on_tool_start(tcid, name, args_str)
+            self.events.emit(Event(EventType.TOOL_START, {"id": tcid, "name": name, "args": args_str}))
+
+            result = self._execute_tool(name, arguments, cancel_event=cancel_event)
+            status = self._tool_status(result)
+
+            if on_tool:
+                on_tool(tcid, name, args_str, status)
+            # 绘图产物：结果里的 /data/generated/ 图像直接推送前端渲染
+            if on_image:
+                urls = re.findall(r"!\[[^\]]*\]\((/data/generated/[^)\s]+)\)", result)
+                if urls:
+                    on_image(tcid, urls)
+            self.events.emit(Event(EventType.TOOL_DONE, {
+                "id": tcid, "name": name, "args": args_str, "result": result[:300], "status": status,
+            }))
+
+            self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+            results.append((name, result[:300]))
+            if tc["name"] == "todo_write" and on_todo:
+                on_todo(self.todo_list.items)
+                self.events.emit(Event(EventType.TODO_CHANGE, {"items": self.todo_list.items}))
+            if name == "run" and self._is_run_failure(result):
+                run_failure = run_failure or result
+        return results, run_failure
+
+    @staticmethod
+    def _tool_status(result: str) -> str:
+        """工具结果终态判定：失败前缀标记 → failed，其余 success。"""
+        failed_markers = (
+            "[run-failed]", "工具执行异常", "参数错误", "参数校验失败",
+            "该命令包含被禁止", "用户拒绝了命令审批", "安全拒绝",
+            "[doom-loop]", "路径越出", "受保护区域", "禁止修改此类型文件",
+        )
+        if any(result.startswith(m) for m in failed_markers):
+            return "failed"
+        return "success"
+
+    @staticmethod
+    def _is_run_failure(result: str) -> bool:
+        """判断 run 工具结果是否失败（用于调试闭环）。"""
+        if result.startswith("[run-failed] "):
+            return True
+        markers = ("安全拒绝", "超时", "命令执行失败", "执行出错", "命令不存在", "Traceback", "Error", "error:")
+        return any(m in result for m in markers)
+
+    # ---------- 工具执行 ----------
+
+    def _execute_tool(self, name: str, arguments: dict[str, Any], cancel_event: threading.Event | None = None) -> str:
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        if name == "rag_search" and not getattr(self, "_rag_enabled", True):
+            return "RAG 知识库已关闭，无法检索。"
+        # 执行层白名单校验：暴露层过滤之外的最后防线
+        allowed = {t.name for t in self.tools} if getattr(self, "_tools_enabled", None) else set()
+        if allowed and name not in allowed:
+            if self._chain is not None and self._chain.active:
+                cur = self._chain.current()
+                whitelist = "、".join(cur.tools) if cur is not None and cur.tools else "（空）"
+                step_label = f"{cur.id}（{cur.step}）" if cur is not None else "?"
+                self.logger.warning("工具 %s 不在流程环节白名单内，已拒绝", name)
+                return (
+                    f"工具 {name} 不在当前流程环节的白名单内，已被拒绝。"
+                    f"当前环节: {step_label}，本环节仅可用: {whitelist}。"
+                    f"请改用白名单内的工具完成本环节。"
+                )
+            self.logger.warning("工具 %s 不在当前暴露集内，已拒绝", name)
+            return self._phase_denied_message(name)
+        self._trace_event(
+            "tool_call",
+            f"{name} {json.dumps(arguments, ensure_ascii=False)[:120]}",
+            {"tool": name, "args": {k: str(v)[:200] for k, v in arguments.items()}},
+            self._tool_surface(name),
+        )
+        tool = self.tool_map.get(name)
+        if not tool:
+            return f"未知工具: {name}"
+        if not isinstance(arguments, dict):
+            return f"参数应为 object，收到 {type(arguments).__name__}"
+        err = tool.validate(arguments)
+        if err:
+            self.logger.warning("工具 %s 参数校验失败: %s", name, err)
+            self.events.emit(Event(EventType.ERROR, {"source": name, "message": f"参数校验失败: {err}"}))
+            return f"参数校验失败: {err}"
+        # doom-loop 检测：连续 threshold 次同工具同参数 → veto
+        args_json = json.dumps(arguments, sort_keys=True, ensure_ascii=False)
+        if self.doom_loop_threshold > 0:
+            recent = list(self._tool_call_history)[-(self.doom_loop_threshold - 1):]
+            if len(recent) == self.doom_loop_threshold - 1 and all(call == (name, args_json) for call in recent):
+                veto = (
+                    f"[doom-loop] 已连续 {self.doom_loop_threshold} 次以相同参数调用 {name}，"
+                    "重复执行不会得到不同结果。请停止重复调用，改用其他方案，"
+                    "或向使用者说明当前卡点并给出下一步建议。"
+                )
+                self.logger.warning("doom-loop veto: %s（连续 %d 次同参数）", name, self.doom_loop_threshold)
+                self.events.emit(Event(EventType.TOOL_VETO, {"name": name, "arguments": arguments, "reason": veto}))
+                self._pending_correction = (
+                    f"你刚才对 {name} 的重复调用已被拦截（相同参数连续 {self.doom_loop_threshold} 次）。"
+                    "禁止再次调用同一工具同一参数。请改用其他方案，或直接向使用者说明当前卡点、给出建议的下一步。"
+                )
+                return veto
+        self._tool_call_history.append((name, args_json))
+        interactive = getattr(self, "interactive_confirm", False) or (getattr(self, "approve_commands", False) and name == "run")
+        if interactive and name in {"run", "edit", "write"}:
+            self._on_confirm_enter(name)
+            self.events.emit(Event(EventType.CONFIRM_REQUIRED, {"tool": name, "arguments": arguments}))
+        for hook_name, hook in list(self._tool_hooks_pre.items()):
+            try:
+                veto = hook(name, arguments)
+                if veto is not None:
+                    self.events.emit(Event(EventType.TOOL_VETO, {"name": name, "arguments": arguments, "reason": veto}))
+                    return veto
+            except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
+                self.logger.warning("PreToolUse hook 异常（%s）: %s", hook_name, hook)
+        set_tool_cancel(cancel_event)
+        if cancel_event is not None and cancel_event.is_set():
+            return "已中断（用户停止）"
+        try:
+            result = tool.handler(arguments)
+        except ValueError as e:
+            self.logger.warning("工具 %s 参数错误: %s", name, e)
+            self.events.emit(Event(EventType.ERROR, {"source": name, "message": f"参数错误: {e}"}))
+            return f"参数错误: {e}"
+        except Exception as e:  # noqa: BLE001 - 工具异常注入上下文而非中断
+            self.logger.error("工具 %s 执行异常: %s", name, e)
+            self.events.emit(Event(EventType.ERROR, {"source": name, "message": f"工具执行异常: {e}"}))
+            return f"工具执行异常: {e}"
+        finally:
+            set_tool_cancel(None)
+            if interactive and name in {"run", "edit", "write"}:
+                self._on_confirm_exit(name)
+        if name in {"edit", "run", "memory_save"}:
+            self.logger.info("工具 %s args=%s", name, json.dumps(arguments, ensure_ascii=False)[:500])
+        for hook_name, hook in list(self._tool_hooks_post.items()):
+            try:
+                hook(name, arguments, result)
+            except Exception:  # noqa: BLE001
+                self.logger.warning("PostToolUse hook 异常（%s）: %s", hook_name, hook)
+        return result
+
+    # ---------- 主循环 ----------
+
+    def _build_outbound_view(
+        self,
+        messages: list[dict[str, Any]],
+        boundary: int,
+        summary: str,
+        pruned: set[int],
+    ) -> list[dict[str, Any]]:
+        """发送视图的纯实现：head = 压缩摘要块；tail = 边界后原文（prune 过的工具结果替换占位）。"""
+        head: list[dict[str, Any]] = []
+        if summary:
+            head.append({
+                "role": "system",
+                "content": (
+                    "[上下文摘要 — 早期对话已压缩]\n\n"
+                    + summary
+                    + "\n\n[摘要结束 — 以下为最近的实时对话]"
+                ),
+            })
+        tail = messages[boundary:]
+        if pruned:
+            tail = [
+                m if m.get("role") != "tool" or id(m) not in pruned
+                else {**m, "content": "[旧工具结果已清理]"}
+                for m in tail
+            ]
+        return head + tail
+
+    def _outbound_messages(self) -> list[dict[str, Any]]:
+        """发送视图：canonical 历史永不被裁剪，裁剪只影响发给模型的部分。"""
+        return self._build_outbound_view(
+            self.messages, self._compaction_boundary, self._compaction_summary, self._pruned_tools,
+        )
+
+    def _prune_tool_outputs(self, protect_turns: int = 2) -> int:
+        """压缩前免费释放：清空最近 protect_turns 轮之外的旧工具结果（仅发送视图）。"""
+        msgs = self.messages
+        boundary_idx = 0  # 默认全保护：user 轮数不足时不剪任何东西
+        turns = 0
+        for i in range(len(msgs) - 1, -1, -1):
+            if msgs[i].get("role") == "user":
+                turns += 1
+                if turns >= protect_turns:
+                    boundary_idx = i
+                    break
+        freed = 0
+        for i in range(0, boundary_idx):
+            m = msgs[i]
+            if m.get("role") == "tool" and m.get("content"):
+                if id(m) not in self._pruned_tools:
+                    freed += len(str(m["content"]))
+                self._pruned_tools.add(id(m))
+        if freed:
+            self.logger.info("prune：清空 %d 字符旧工具输出（canonical 不动）", freed)
+        return freed
+
+    def _token_budget_exceeded(self) -> bool:
+        """实测 token 触发：上次请求的 prompt_tokens 达到输入预算时也压缩。"""
+        usage = getattr(self.llm, "last_usage", None)
+        if usage is None or usage.prompt_tokens <= 0:
+            return False
+        budget = int(self.llm.config.resolve_route().context_tokens * 0.8)
+        return usage.prompt_tokens >= budget
+
+    @staticmethod
+    def _chars(messages: list[dict[str, Any]]) -> int:
+        return sum(len(str(m.get("content", ""))) for m in messages)
+
+    def _trim_history(
+        self, on_text: Callable[[str], None] | None = None, allow_llm: bool = True,
+        force: bool = False,
+    ) -> None:
+        """对话历史管理：超限检测 → prune 免费清理 → LLM 压缩 → 边界推进兜底。"""
+        if self.max_history_chars <= 0:
+            return
+        self._repair_messages()
+
+        over_chars = self._chars(self._outbound_messages()) > self.max_history_chars
+        over_tokens = self._token_budget_exceeded()
+        if not force and not over_chars and not over_tokens:
+            return
+
+        self._prune_tool_outputs()
+        over_chars = self._chars(self._outbound_messages()) > self.max_history_chars
+        over_tokens = self._token_budget_exceeded()
+        if not force and not over_chars and not over_tokens:
+            return
+
+        if allow_llm and self._compressor is not None:
+            if on_text is not None:
+                on_text("\n\n（上下文较长，正在整理历史记录…）\n\n")
+            try:
+                span = self.messages[self._compaction_boundary:]
+                keep = max(1, self._compression_keep_recent)
+                if len(span) > keep:
+                    to_summarize = span[: len(span) - keep]
+                    summary = self._compressor.summarize(
+                        to_summarize, prior_summary=self._compaction_summary
+                    )
+                    if summary:
+                        self._compaction_summary = summary
+                        self._compaction_boundary += len(to_summarize)
+                        if self._chars(self._outbound_messages()) <= self.max_history_chars:
+                            self.logger.info("对话历史已压缩（%d 字符 → %d 字符）",
+                                             self.max_history_chars, self._chars(self._outbound_messages()))
+                            return
+            except Exception as e:  # noqa: BLE001
+                self.logger.warning("上下文压缩失败，回退到边界推进: %s", e)
+                self._compressor = None  # 后续不再尝试
+
+        msgs = self.messages
+        boundary = self._compaction_boundary
+        while boundary < len(msgs) - 1:
+            if len(self._compaction_summary) + self._chars(msgs[boundary:]) <= self.max_history_chars:
+                break
+            i = boundary
+            while i < len(msgs) and msgs[i].get("role") == "system":
+                i += 1
+            if i >= len(msgs) - 1:
+                break
+            n = 1
+            while i + n < len(msgs) and msgs[i + n].get("role") == "tool":
+                n += 1
+            boundary = i + n
+        self._compaction_boundary = boundary
+        self.logger.info("对话历史已修剪（上限 %d 字符）", self.max_history_chars)
+
+    def _repair_messages(self) -> None:
+        """发送给 LLM 前保证消息历史一致（双向修复，循环至不动点）。"""
+        self._repair_list(self.messages)
+
+    def _repair_list(self, msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """对任意消息列表执行一致性修复（原地），返回该列表。"""
+        for _ in range(4):
+            removed = self._strip_orphan_calls(msgs)
+            purged = self._purge_orphan_tools_once(msgs)
+            if not removed and not purged:
+                break
+        for i in range(len(msgs) - 1, -1, -1):
+            m = msgs[i]
+            if m.get("role") == "assistant" and not m.get("content") and not m.get("tool_calls"):
+                self.logger.warning("移除空 assistant 消息（assistant #%d）", i)
+                del msgs[i]
+        return msgs
+
+    def _strip_orphan_calls(self, msgs: list[dict[str, Any]]) -> int:
+        """摘除 assistant 消息中无 tool 响应配对的 tool_calls；空壳整条删除。"""
+        removed = 0
+        to_delete: list[int] = []
+        for i, m in enumerate(msgs):
+            if m.get("role") != "assistant" or not m.get("tool_calls"):
+                continue
+            responded: set[str] = set()
+            for j in range(i + 1, len(msgs)):
+                nxt = msgs[j]
+                if nxt.get("role") in ("assistant", "user"):
+                    break
+                if nxt.get("role") == "tool" and nxt.get("tool_call_id"):
+                    responded.add(nxt["tool_call_id"])
+            kept = [tc for tc in m["tool_calls"] if tc.get("id") in responded]
+            if len(kept) != len(m["tool_calls"]):
+                self.logger.warning(
+                    "摘除 %d 个无响应的 tool_calls（assistant #%d）",
+                    len(m["tool_calls"]) - len(kept), i,
+                )
+                removed += len(m["tool_calls"]) - len(kept)
+            if kept:
+                m["tool_calls"] = kept
+            else:
+                m.pop("tool_calls", None)
+                if not m.get("content"):
+                    to_delete.append(i)
+        for i in reversed(to_delete):
+            del msgs[i]
+        return removed
+
+    def _purge_orphan_tools_once(self, msgs: list[dict[str, Any]]) -> int:
+        """删除前无 assistant(tool_calls) 配对的孤儿 tool 消息。返回删除数。"""
+        purged = 0
+        i = 0
+        while i < len(msgs):
+            if msgs[i].get("role") != "tool":
+                i += 1
+                continue
+            orphaned = True
+            tc_id = msgs[i].get("tool_call_id", "")
+            for j in range(i - 1, -1, -1):
+                prev = msgs[j]
+                if prev.get("role") == "assistant" and prev.get("tool_calls"):
+                    for tc in prev["tool_calls"]:
+                        if tc.get("id") == tc_id:
+                            orphaned = False
+                            break
+                if prev.get("role") == "assistant":
+                    break
+            if orphaned:
+                self.logger.warning("移除孤儿 tool 消息（tool_call_id=%s）", tc_id)
+                del msgs[i]
+                purged += 1
+            else:
+                i += 1
+        return purged
+
+    # ---------- 主循环 ----------
+
+    def chat(
+        self,
+        user_message: str,
+        on_stream: Callable[[str], None] | None = None,
+        on_tool: Callable[[str, str, str, str], None] | None = None,
+        on_todo: Callable[[list[dict]], None] | None = None,
+        on_tool_start: Callable[[str, str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
+        on_image: Callable[[str, list[str]], None] | None = None,
+        on_chain: Callable[[dict | None], None] | None = None,
+    ) -> str:
+        """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。全程持 _chat_lock。"""
+        with self._chat_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                self.logger.info("对话已取消（排队消息在开始前被取消），跳过")
+                return ""
+            return self._chat_locked(
+                user_message,
+                on_stream=on_stream, on_tool=on_tool, on_todo=on_todo,
+                on_tool_start=on_tool_start, cancel_event=cancel_event,
+                on_reasoning=on_reasoning, on_image=on_image, on_chain=on_chain,
+            )
+
+    def _chat_locked(
+        self,
+        user_message: str,
+        on_stream: Callable[[str], None] | None = None,
+        on_tool: Callable[[str, str, str, str], None] | None = None,
+        on_todo: Callable[[list[dict]], None] | None = None,
+        on_tool_start: Callable[[str, str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
+        on_image: Callable[[str, list[str]], None] | None = None,
+        on_chain: Callable[[dict | None], None] | None = None,
+    ) -> str:
+        """chat 的锁内实现（调用方请走 chat()，锁与取消语义在那里）。"""
+        on_text = on_stream or (lambda _: None)
+        on_tool_cb = on_tool or (lambda *_: None)
+        self.messages.append({"role": "user", "content": user_message})
+        self._trace_event(
+            "user_msg",
+            user_message[:200],
+            {"length": len(user_message)},
+        )
+        self._trim_history(on_text)
+        self._on_turn_start()
+        debug_rounds = 0
+        had_chain = self._chain is not None and self._chain.active
+        try:
+            result = self._chat_loop(
+                on_text, debug_rounds=debug_rounds, turn_start=0,
+                on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event,
+                on_reasoning=on_reasoning, on_image=on_image, on_chain=on_chain,
+            )
+        finally:
+            # 无论正常结束还是取消/异常，都落盘当前进度——重启后能接着聊
+            self._persist_turn()
+        self._on_turn_end()
+        # 纠正指令只在本轮内有效：残留会泄漏进下一条用户消息的全新上下文
+        self._pending_correction = None
+        # 流程收尾通知：_chat_loop 的 finally 已清零 → 此处 status 为 None；
+        # 无流程时（本轮回无链路）零调用
+        if had_chain:
+            self._chain_notify(on_chain)
+        return result
+
+    def _step(
+        self,
+        on_text: Callable[[str], None],
+        on_reasoning: Callable[[str], None] | None,
+        on_tool: Callable[[str, str, str, str], None],
+        on_todo: Callable[[list[dict]], None] | None,
+        on_tool_start: Callable[[str, str, str], None] | None,
+        turn_idx: int,
+        cancel_event: threading.Event | None = None,
+        on_image: Callable[[str, list[str]], None] | None = None,
+    ) -> "_StepResult":
+        """一个 step = 纠正 claim + 一次 LLM 请求 + assistant 落历史 + 工具执行（若有）。"""
+        if self._pending_correction:
+            self._inject_correction(self._pending_correction)
+            self._pending_correction = None
+        corrections: list[str] = []
+        for hook_name, hook in list(self._step_hooks_pre.items()):
+            try:
+                correction = hook(turn_idx)
+                if correction:
+                    corrections.append(correction)
+            except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
+                self.logger.warning("pre-step hook 异常（%s）", hook_name)
+        if corrections:
+            self._inject_correction("\n".join(corrections))
+        tool_calls, text, finish_reason = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+        if cancel_event is not None and cancel_event.is_set():
+            return _StepResult(text="", tool_calls={}, run_failure=None)
+        incomplete = [k for k, v in tool_calls.items() if not (v["id"] and v["name"])]
+        if incomplete:
+            self.logger.warning(
+                "丢弃 %d 个不完整 tool_calls（finish_reason=%s）",
+                len(incomplete), finish_reason or "无",
+            )
+            tool_calls = {k: v for k, v in tool_calls.items() if v["id"] and v["name"]}
+        self._append_assistant(text, tool_calls)
+        if text and text.strip():
+            self._trace_event(
+                "assistant_msg",
+                text[:200].replace("\n", " "),
+                {"length": len(text), "turn": turn_idx + 1},
+            )
+        run_failure: str | None = None
+        tool_results: list[str] = []
+        if tool_calls:
+            before = len(self.messages)
+            _, run_failure = self._append_tool_results(
+                tool_calls, on_tool=on_tool, on_todo=on_todo, on_tool_start=on_tool_start,
+                cancel_event=cancel_event, on_image=on_image,
+            )
+            # 取本 step 落历史的 tool 消息全文（摘要会被截断，outcome 标记在尾部不能被切掉）
+            tool_results = [m["content"] for m in self.messages[before:]
+                            if m.get("role") == "tool" and isinstance(m.get("content"), str)]
+        return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure,
+                           finish_reason=finish_reason, tool_results=tool_results)
+
+    def _chat_loop(
+        self,
+        on_text: Callable[[str], None],
+        debug_rounds: int,
+        turn_start: int,
+        on_tool: Callable[[str, str, str, str], None] | None = None,
+        on_todo: Callable[[list[dict]], None] | None = None,
+        on_tool_start: Callable[[str, str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
+        on_image: Callable[[str, list[str]], None] | None = None,
+        on_chain: Callable[[dict | None], None] | None = None,
+    ) -> str:
+        """工具调用循环（编排层）：多轮 step，最多 max_turns 轮。返回最终文本。"""
+        on_tool_cb = on_tool or (lambda _: None)
+        # 流程编排（v2）：流程活跃时，主循环每轮按当前 step 加载组件（tools 过滤 + prompt
+        # hook），并按 step 声明的信号完成/迁移（complete_on / on_outcome / 超时）；
+        # 终步才返回用户。finally 保证任何退出路径都清零流程——组件无残留、无跨轮泄漏。
+        # 无流程时本循环与引入前逐字等价（自由模式零影响）。
+        chain_active = self._chain is not None and self._chain.active
+        try:
+            for turn_idx in range(turn_start, self.max_turns):
+                if cancel_event is not None and cancel_event.is_set():
+                    self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
+                    return ""
+                # 流程超时检查（轮次边界）：flag 由计时器线程置位，迁移只在本线程发生
+                if chain_active and self._chain.timeout_pending():
+                    timed_out_step = self._chain.consume_timeout()
+                    if timed_out_step:
+                        moved = self._chain.transition(timeout=True)
+                        self._chain_audit_step(timed_out_step, "timeout")
+                        self._chain_notify(on_chain)
+                        if not moved:
+                            return self._chain_final_text()
+                        self._inject_correction(
+                            f"流程提示：环节「{timed_out_step}」时间到，已按流程表进入下一环节。"
+                        )
+                        continue
+                step = self._step(on_text, on_reasoning, on_tool_cb, on_todo, on_tool_start, turn_idx,
+                                  cancel_event=cancel_event, on_image=on_image)
+                if chain_active:
+                    produced = bool(step.text and step.text.strip())
+                    if produced:
+                        self._chain_text_parts.append(step.text)
+                    tools_called = {v["name"] for v in step.tool_calls.values()}
+                    if self._chain.completion(produced, tools_called):
+                        cur = self._chain.current()
+                        cur_id = cur.id if cur else "?"
+                        outcome = parse_outcome(step.tool_results) if step.tool_calls else None
+                        # delay_s：完成信号满足后停顿 N 秒再迁移。start_delay 内部先取消
+                        # 本步 timeout 计时器并清空其 flag——完成即预算使命结束。
+                        if cur is not None and cur.delay_s is not None:
+                            self._chain.start_delay(cur.delay_s)
+                            self._chain_notify(on_chain)
+                            while not self._chain.delay_pending():
+                                if cancel_event is not None and cancel_event.is_set():
+                                    return ""
+                                self._chain.wait_delay(_CHAIN_DELAY_POLL_S)
+                            self._chain.consume_delay()
+                        moved = self._chain.transition(outcome=outcome)
+                        self._chain_audit_step(cur_id, "completed", outcome)
+                        self._chain_notify(on_chain)
+                        if not moved:
+                            # 终步：优先返回本步文本；无则返回已产出文本累积
+                            return step.text if produced else self._chain_final_text()
+                        continue
+                    # 未完成：complete_on=tool:{name} 且模型只给了文本 → 注入纠正，继续。
+                    req = self._chain.required_tool()
+                    if req and not step.tool_calls:
+                        cur = self._chain.current()
+                        cur_id = cur.id if cur else "?"
+                        if cur_id != self._chain_corr_step:
+                            self._chain_corr_step = cur_id
+                            self._chain_corr_count = 0
+                            self._chain_last_text = ""
+                        this_text = (step.text or "").strip()
+                        repeat = bool(this_text) and this_text == self._chain_last_text
+                        self._chain_last_text = this_text
+                        self._chain_corr_count += 1
+                        if self._chain_corr_count >= _CHAIN_MAX_TOOL_CORRECTIONS:
+                            moved = self._chain.failover()
+                            self._chain_audit_step(cur_id, "failover")
+                            self._chain_corr_count = 0
+                            self._chain_last_text = ""
+                            self._chain_notify(on_chain)
+                            if not moved:
+                                return self._chain_final_text()
+                            self._inject_correction(
+                                "流程提示：多次提示后仍未调用要求的工具，已按流程表兜底规则进入下一环节。"
+                            )
+                            continue
+                        self._inject_correction(
+                            f"当前流程环节要求先调用工具「{req}」并等待结果，在此之前不要输出环节总结。"
+                            f"本环节工具白名单只有 {', '.join((cur.tools if cur else None) or [req])}——请立即调用它，不要用文本代替。"
+                            + ("（注意：你刚才的输出与上一轮完全相同——请立刻改用工具调用，不要重复文本。）"
+                               if repeat else "")
+                        )
+                elif not step.tool_calls:
+                    return step.text
+                # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
+                if turn_idx >= self.max_turns - 2:
+                    return self._finalize_turn_exhausted(
+                        step, turn_idx, on_text, on_tool_cb, on_todo, on_tool_start, on_reasoning, cancel_event,
+                    )
+                run_failure = step.run_failure
+
+                for hook_name, hook in list(self._step_hooks_post.items()):
+                    try:
+                        hook(step, turn_idx)
+                    except Exception:  # noqa: BLE001 — 单个 hook 异常不阻断执行
+                        self.logger.warning("post-step hook 异常（%s）", hook_name)
+
+                if run_failure and self.debug_retry_enabled:
+                    debug_rounds += 1
+                    if debug_rounds >= self.max_debug_rounds:
+                        self.logger.warning("调试已达上限 %d 轮，停止重试", self.max_debug_rounds)
+                        return self._finalize_debug_limit(
+                            debug_rounds, on_text, on_tool_cb, on_todo, on_tool_start, on_reasoning, cancel_event,
+                        )
+                    self._inject_correction(
+                        f"上一步运行失败（第 {debug_rounds} 次）。失败信息：{run_failure[:500]}\n"
+                        "请分析失败原因，换一种不同的修复方案重试。"
+                        f"最多还能尝试 {self.max_debug_rounds - debug_rounds} 轮。"
+                    )
+                    self.logger.info("run 失败，触发调试重试 %d/%d", debug_rounds, self.max_debug_rounds)
+                continue
+            msg = "（已达到最大工具轮数，未得到文本响应）"
+            on_text(msg)
+            return msg
+        finally:
+            if chain_active and self._chain is not None:
+                self.clear_chain()
+
+    def _finalize_turn_exhausted(
+        self, step: _StepResult, turn_idx: int,
+        on_text: Callable[[str], None],
+        on_tool_cb: Callable[[str, str, str, str], None],
+        on_todo: Callable[[list[dict]], None] | None,
+        on_tool_start: Callable[[str, str, str], None] | None,
+        on_reasoning: Callable[[str], None] | None,
+        cancel_event: threading.Event | None,
+    ) -> str:
+        """策略：轮次将尽强制收尾（含额外一轮 LLM 流）。"""
+        self._inject_correction(
+            f"工具轮次即将耗尽（已用 {turn_idx + 1}/{self.max_turns} 轮）。"
+            "这是最后的机会，请基于目前掌握的信息，直接输出完整的最终回答，"
+            "不要再调用任何工具。给出结论、依据（引用已读到的代码/文档位置）、"
+            "以及建议的下一步。"
+        )
+        self.logger.warning("轮次将尽，强制收尾（第 %d/%d 轮）", turn_idx + 1, self.max_turns)
+        final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+        self._append_assistant(final_text, final_tool_calls)
+        if final_tool_calls:
+            self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event)
+            if cancel_event is not None and cancel_event.is_set():
+                return final_text or step.text
+            final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning, cancel_event=cancel_event)
+            self._append_assistant(final_text, final_tool_calls)
+            if not final_tool_calls:
+                return final_text or step.text
+            self.logger.warning("收尾轮仍请求工具，强制以文本兜底")
+            return final_text or step.text or "（已达到最大工具轮数，未得到文本响应）"
+        return final_text or step.text
+
+    def _finalize_debug_limit(
+        self, debug_rounds: int,
+        on_text: Callable[[str], None],
+        on_tool_cb: Callable[[str, str, str, str], None],
+        on_todo: Callable[[list[dict]], None] | None,
+        on_tool_start: Callable[[str, str, str], None] | None,
+        on_reasoning: Callable[[str], None] | None,
+        cancel_event: threading.Event | None,
+    ) -> str:
+        """策略：调试重试达上限（含总结轮 LLM 流）。"""
+        self._inject_correction(
+            f"调试已重试 {debug_rounds} 次仍失败。"
+            "现在必须停止重试。总结：1) 已尝试的方案 2) 失败原因 "
+            "3) 建议下一步（可留给使用者手动执行）。"
+        )
+        final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+        self._append_assistant(final_text, final_tool_calls)
+        if final_tool_calls:
+            self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event)
+            return "（调试已达上限，已请模型总结现状）"
+        return final_text
+
+    def stream(self, user_message: str, cancel_event=None, timeout: float | None = None, thread_setup=None):
+        """生成器版流式响应，供 Web SSE 使用。"""
+        import queue
+        import threading
+
+        events: queue.Queue = queue.Queue()
+
+        def worker() -> None:
+            if thread_setup is not None:
+                thread_setup()
+            try:
+                self.chat(
+                    user_message,
+                    on_stream=lambda t: events.put(("text", t)),
+                    on_tool=lambda tcid, name, args, status: events.put(("tool", {"id": tcid, "name": name, "args": args, "status": status})),
+                    on_tool_start=lambda tcid, name, args: events.put(("tool_start", {"id": tcid, "name": name, "args": args})),
+                    on_todo=lambda t: events.put(("todo", t)),
+                    cancel_event=cancel_event,
+                    on_reasoning=lambda _: events.put(("reason", "")),
+                    on_image=lambda tcid, urls: events.put(("image", {"id": tcid, "urls": urls})),
+                    on_chain=lambda s: events.put(("chain", {"chain": s})),
+                )
+            except Exception as e:  # noqa: BLE001
+                events.put(("error", str(e)))
+            finally:
+                events.put(("done", ""))
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + timeout if timeout else None
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                yield ("error", "timeout")
+                break
+            try:
+                kind, payload = events.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if kind == "done":
+                break
+            yield kind, payload

@@ -17,7 +17,7 @@ import time
 import uuid
 from typing import Any
 
-from luna_agent.core.path_scope import validate_path_scope
+from luna_agent.engine.path_scope import validate_path_scope
 
 MAX_CODE_CHARS = 4000
 DEFAULT_TIMEOUT = 15

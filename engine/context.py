@@ -1,4 +1,4 @@
-"""上下文装配 — 构建教学 system prompt 与项目知识索引。
+"""上下文装配（引擎层）— 构建 system prompt 骨架与项目知识索引。
 
 在系统提示中注入:
   - 项目根路径（工具相对路径的基准）
@@ -18,15 +18,15 @@ MAX_CONTEXT_SNIPPET = 4000  # CONTEXT.md 注入上限（字符）
 
 
 def agent_root() -> str:
-    """智能体包根（luna_agent/）：所有自带资源与运行时数据均以它为准，随包移动。"""
+    """智能体包根：所有自带资源与运行时数据均以它为准，随包移动。"""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def find_project_root(start: str | None = None) -> str:
-    """确定教学目标项目根。
+    """确定目标项目根。
 
-    默认（start=None）返回智能体包根（完全自包含：教学素材 CONTEXT.md/docs 已随包携带）；
-    显式传 start 时保留旧逻辑——向上查找含 CONTEXT.md 的目录（兼容外部教学项目）。
+    默认（start=None）返回智能体包根（完全自包含：素材 CONTEXT.md/docs 已随包携带）；
+    显式传 start 时保留旧逻辑——向上查找含 CONTEXT.md 的目录（兼容外部项目）。
     """
     if start is None:
         return agent_root()
@@ -50,7 +50,7 @@ def load_context_snippet(project_root: str) -> str:
 
 
 def build_docs_index(project_root: str) -> str:
-    """列出 docs/ 目录下的知识体系文档，作为教学索引。"""
+    """列出 docs/ 目录下的知识体系文档，作为知识索引。"""
     docs = Path(project_root) / DOCS_DIR
     if not docs.is_dir():
         return "（无 docs/ 目录）"
@@ -65,11 +65,11 @@ def build_docs_index(project_root: str) -> str:
     return "\n".join(lines) if lines else "（docs/ 无文档）"
 
 
-def build_system_prompt(project_root: str, persona: str, extra_skills: str = "") -> str:
-    """组装最终 system prompt。"""
+def build_system_prompt(project_root: str, identity: str, extra_skills: str = "") -> str:
+    """组装最终 system prompt（通用骨架：身份段与技能段由装配层注入）。"""
     snippet = load_context_snippet(project_root)
     docs_index = build_docs_index(project_root)
-    return f"""{persona}
+    return f"""{identity}
 
 # 项目知识索引（来自 CONTEXT.md 摘要）
 

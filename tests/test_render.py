@@ -290,9 +290,9 @@ class TestImageEvent:
     def _stub_agent(self):
         import collections
 
-        from luna_agent.core.agent import TeachingAgent
-        from luna_agent.core.events import EventBus
-        from luna_agent.core.tools import Tool
+        from luna_agent.teaching.agent import TeachingAgent
+        from luna_agent.engine.events import EventBus
+        from luna_agent.teaching.tools import Tool
 
         agent = TeachingAgent.__new__(TeachingAgent)
         agent.events = EventBus()
@@ -326,7 +326,7 @@ class TestImageEvent:
         assert captured == [("t1", ["/data/generated/abc.png"])]
 
     def test_non_render_result_no_image_event(self):
-        from luna_agent.core.tools import Tool
+        from luna_agent.teaching.tools import Tool
 
         agent = self._stub_agent()
         agent.tool_map["render"] = Tool(

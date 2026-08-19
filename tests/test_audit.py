@@ -5,9 +5,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.audit import AuditLogger
-from luna_agent.core.db import open_db
-from luna_agent.core.events import Event, EventBus, EventType
+from luna_agent.engine.audit import AuditLogger
+from luna_agent.engine.db import open_db
+from luna_agent.engine.events import Event, EventBus, EventType
 
 
 def test_record_inserts_row(tmp_path):
@@ -100,7 +100,7 @@ def _stub_agent(tool_name, handler):
     """构造最小 TeachingAgent 存根，只跑 _execute_tool 的事件发射路径。"""
     from collections import deque
 
-    from luna_agent.core.agent import TeachingAgent
+    from luna_agent.teaching.agent import TeachingAgent
 
     agent = TeachingAgent.__new__(TeachingAgent)
     agent.events = EventBus()

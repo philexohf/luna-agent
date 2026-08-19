@@ -12,7 +12,7 @@
     PLANNING/EXECUTING/ROLLBACK ──本轮结束──▶ IDLE
 
 非法迁移抛 ValueError（状态机防御式设计：非法状态迁移即异常，
-帮助学习者在调试时第一时间发现状态逻辑错误）。
+帮助使用者在调试时第一时间发现状态逻辑错误）。
 """
 
 from enum import Enum

@@ -27,10 +27,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.agent import TeachingAgent  # noqa: E402
-from luna_agent.core.config import load_config  # noqa: E402
-from luna_agent.core.llm import LLMClient, LLMConfig  # noqa: E402
-from luna_agent.core.persona import list_personas  # noqa: E402
+from luna_agent.teaching.agent import TeachingAgent  # noqa: E402
+from luna_agent.teaching.config import load_config  # noqa: E402
+from luna_agent.engine.llm import LLMClient, LLMConfig  # noqa: E402
+from luna_agent.teaching.persona import list_personas  # noqa: E402
 
 QUESTIONS = [
     "你是谁？",

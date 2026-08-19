@@ -1,29 +1,29 @@
-"""教学链路表 — 主循环热插拔的「加载/卸载调度表」（v2.16 底座，v2 信号驱动修订）。
+"""声明式流程编排 — 主循环热插拔的「加载/卸载调度表」（v2.16 底座，v2 信号驱动修订）。
 
-链路表 = step 序列；每个 step 声明激活期间要加载/卸载的组件：
+编排表 = step 序列；每个 step 声明激活期间要加载/卸载的组件：
   - tools:       本 step 允许暴露的【已有】工具名白名单（None = 继承默认阶段暴露）
   - prompt:      本 step 激活期间注入 system 的指令段（经 pre-step hook）
   - complete_on: 完成信号——"text"(默认，模型纯文本即完成) | "tool"(任意工具返回)
                  | "tool:{name}"(指定工具返回即完成)。引擎只监听声明的信号，
-                 不懂教学语义。
+                 不解释业务语义。
   - on_outcome:  outcome 字符串 → 目标 step 的迁移表。outcome 来自工具结果的
-                 结构化标记 [outcome:xxx]（如 ask_user 机械判定 correct/wrong/skip）。
-                 引擎只透传字符串、照表迁移——"答错降难度"是数据行，不是引擎逻辑。
-   - timeout_s / on_timeout: 本 step 时间预算与超时迁移（值老师定，倒计时是引擎机制）。
-   - delay_s: 完成信号满足后停顿 N 秒再迁移（"讲解完 → 停 N 秒 → 自动出题"）。
-              完成前归 timeout_s 管、完成后归 delay_s 管——时间轴不重叠。
-   - loop: 本 step 最多进入次数（含首次）——真循环上限（"直到全对"= on_outcome
-           自环 + loop 上限两行数据），保证引擎必然终止（无计数器不成立）。
-   - next / on_fail / exit: 完成后的流转（on_fail 为通用兜底目标）。
+                 结构化标记 [outcome:xxx]。引擎只透传字符串、照表迁移——
+                 "答错降难度"这类分流是数据行，不是引擎逻辑。
+  - timeout_s / on_timeout: 本 step 时间预算与超时迁移（预算值由流程表声明，倒计时是引擎机制）。
+  - delay_s: 完成信号满足后停顿 N 秒再迁移。完成前归 timeout_s 管、
+             完成后归 delay_s 管——时间轴不重叠。
+  - loop: 本 step 最多进入次数（含首次）——重试上限（自环 + loop 上限两行数据），
+          保证引擎必然终止。
+  - next / on_fail / exit: 完成后的流转（on_fail 为通用兜底目标）。
 
-引擎边界（ADR-21 v2）：纯机械转换器（信号→迁移），零教学观点。
+引擎边界（ADR-21 v2）：纯机械转换器（信号→迁移），零业务观点。
 
-生命周期（对齐三槽「任务结束清零」）：链路激活绑定单次 chat()，主循环任何退出
-路径都经 finally 清零（含计时器取消），无残留；无链路时引擎零存在（自由模式不变）。
+生命周期（对齐三槽「任务结束清零」）：流程激活绑定单次 chat()，主循环任何退出
+路径都经 finally 清零（含计时器取消），无残留；无流程时引擎零存在（自由模式不变）。
 
 与三槽（docs/3_slot.md，ADR 裁定不做全量系统）的本质区别：
   三槽 = 模型运行时【动态生成/注册新工具】+ 风险槽位 + 任务生命周期清零；
-  链路表 = 数据驱动的【已有工具】可见性白名单 + 信号驱动迁移，不涉及动态建工具，
+  编排表 = 数据驱动的【已有工具】可见性白名单 + 信号驱动迁移，不涉及动态建工具，
            风险面小得多，是 plan/execute 阶段白名单的"更细粒度 + 数据驱动"版本。
 """
 
@@ -48,7 +48,7 @@ class ChainError(ValueError):
 @dataclass
 class ChainStep:
     id: str
-    step: str  # 环节类型标签（自由字符串——引擎零教学观点，词汇表归教学层校验）
+    step: str  # 环节类型标签（自由字符串——引擎零领域语义，词汇表归应用层校验）
     tools: list[str] | None = None  # 工具白名单；None = 继承默认阶段暴露
     prompt: str | None = None
     next: str | None = None
@@ -58,7 +58,7 @@ class ChainStep:
     on_outcome: dict[str, str] | None = None  # outcome → 目标 step
     timeout_s: float | None = None  # 时间预算（秒，可为小数），None = 不限时
     on_timeout: str | None = None  # 超时迁移（缺省回退 on_fail）
-    delay_s: float | None = None  # 完成信号满足后停顿 N 秒再迁移（教学节奏），None = 不停顿
+    delay_s: float | None = None  # 完成信号满足后停顿 N 秒再迁移（节奏控制），None = 不停顿
     loop: int = 1  # 本 step 最多可被进入的次数（含首次）——真循环的上限，保证引擎必然终止
 
 
@@ -92,7 +92,7 @@ def _opt_str(data: dict[str, Any], key: str) -> str | None:
 
 
 def parse_chain(data: dict[str, Any]) -> Chain:
-    """校验并构造链路。结构非法 → ChainError；语义警告 → chain.warnings（当前引擎无教学词汇，仅结构校验）。"""
+    """校验并构造流程表。结构非法 → ChainError；语义警告 → chain.warnings（当前仅结构校验）。"""
     if not isinstance(data, dict):
         raise ChainError("链路表必须是 object")
     chain_id = _require_str(data, "id", "链路")
@@ -252,7 +252,7 @@ class ChainRuntime:
         step = self.current()
         return step.prompt if step is not None else None
 
-    # ---------- 完成信号（引擎只监听，不懂教学语义）----------
+    # ---------- 完成信号（引擎只监听声明，不解释语义）----------
 
     def completion(self, produced_text: bool, tools_called: set[str]) -> bool:
         """按当前 step 声明的 complete_on 判定是否完成。"""

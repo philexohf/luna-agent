@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.tools import make_tools, set_tool_cancel  # noqa: E402
+from luna_agent.teaching.tools import make_tools, set_tool_cancel  # noqa: E402
 
 
 @pytest.fixture()
@@ -100,18 +100,22 @@ class TestGrepSkipsVendorDirs:
             assert f"{d}\\x" not in out and f"{d}/x" not in out
 
     def test_scan_budget_halts(self, tmp_path, tools):
-        """扫描文件数超预算 → 停止并提示收窄（防大目录无限扫）。"""
-        import luna_agent.core.tools as tools_mod
+        """扫描文件数超预算 → 停止并提示收窄（防大目录无限扫）。
+
+        Phase B P3（2026-08-19）：实现已迁 engine/tools.py——monkeypatch 须打实现层
+        （core 是兼容层，改它不影响 handler 闭包读取的全局）。
+        """
+        import luna_agent.engine.tools as engine_tools_mod
 
         big = tmp_path / "big"
         big.mkdir()
         for i in range(30):
             (big / f"f{i}.txt").write_text("haystack\n", encoding="utf-8")
-        tools_mod.MAX_GREP_FILES = 10  # 临时压预算触发
+        engine_tools_mod.MAX_GREP_FILES = 10  # 临时压预算触发
         try:
             out = tools["grep"].handler({"pattern": "needle"})
         finally:
-            tools_mod.MAX_GREP_FILES = 20000
+            engine_tools_mod.MAX_GREP_FILES = 20000
         assert "已停止" in out and "收窄范围" in out
 
 

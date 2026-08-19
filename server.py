@@ -27,21 +27,21 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from luna_agent.core.agent import TeachingAgent
-from luna_agent.core.auth import (
+from luna_agent.teaching.agent import TeachingAgent
+from luna_agent.engine.auth import (
     AuthModeError,
     RateLimiter,
     TokenSigner,
-    UserStore,
     check_password,
     hash_password,
     resolve_auth_mode,
     verify_password_hash,
 )
-from luna_agent.core.chain import Chain, ChainError, load_chain_yaml, parse_chain
-from luna_agent.core.config import load_config
-from luna_agent.core.llm import LLMClient, LLMConfig
-from luna_agent.core.uploads import (
+from luna_agent.teaching.user_store import UserStore
+from luna_agent.engine.orchestration import Chain, ChainError, load_chain_yaml, parse_chain
+from luna_agent.teaching.config import load_config
+from luna_agent.engine.llm import LLMClient, LLMConfig
+from luna_agent.engine.uploads import (
     build_attachment_block,
     delete_upload,
     list_uploads,
@@ -383,7 +383,7 @@ def delete_user(username: str, purge: int = 0) -> dict:
     purged = None
     purge_error = ""
     if purge:
-        from luna_agent.core.learner_store import purge_user_profile
+        from luna_agent.teaching.learner_store import purge_user_profile
         # 档案永远在包根（agent_root），不随教学项目切换移动
         root = str(Path(__file__).resolve().parent)
         try:
@@ -400,7 +400,7 @@ def delete_user(username: str, purge: int = 0) -> dict:
 @app.get("/api/settings")
 def settings() -> dict:
     """设置页汇总：模型生效配置 / provider 目录 / API Key 状态 / 认证状态。外观设置走前端 localStorage。"""
-    from luna_agent.core.llm import _PRESET_MODELS, _PRESET_ROUTES
+    from luna_agent.engine.llm import _PRESET_MODELS, _PRESET_ROUTES
 
     agent = get_agent()
     route = agent.llm.config.resolve_route()
@@ -572,7 +572,7 @@ def save_api_key(api_key: str, provider: str) -> None:
 def init_agent(args: argparse.Namespace) -> None:
     global _config_path, _base_overrides, _approve_timeout, _user_store, _project_root
     global _auth_mode, _auth_password, _stored_password_hash, _auth_signer, _auth_token_ttl, _rate_limiter, _csp
-    from luna_agent.core.config import load_config
+    from luna_agent.teaching.config import load_config
 
     _config_path = args.config or str(Path(__file__).resolve().parent / "config.yaml")
     _base_overrides = {}
@@ -650,7 +650,7 @@ def _build_agent(
     Web 入口默认开启工具调用（read/grep/memory_search 等检索能力），
     仅默认关闭 RAG（避免页面加载即触发 embedding 模型加载），均由用户在界面手动开关。
     """
-    from luna_agent.core.config import load_config
+    from luna_agent.teaching.config import load_config
 
     cfg = load_config(_config_path, overrides=_base_overrides or None)
     provider = str(cfg.get("llm").provider)
@@ -893,7 +893,7 @@ def import_persona(req: PersonaImportRequest) -> dict:
     skills 只允许文件名格式（存在性不强制，缺失技能静默跳过）；写入后需刷新注册表。
     权限：仅管理员（写入全局导入目录 + 热刷新所有用户实例——多账号体系下必须限权，v2.16 加固）。
     """
-    from luna_agent.core.persona import KNOWN_TOOL_NAMES, parse_persona
+    from luna_agent.teaching.persona import KNOWN_TOOL_NAMES, parse_persona
 
     if _user_store is None or not _user_store.is_admin(_request_user.get()):
         return JSONResponse({"ok": False, "error": "仅管理员可导入导师模板"}, status_code=403)
@@ -944,7 +944,7 @@ def import_persona(req: PersonaImportRequest) -> dict:
     target = imported_dir / f"{manifest.id}.md"
     target.write_text(md_text + "\n", encoding="utf-8")
     # 热刷新：已存在的 agent 实例同步更新注册表（无需重启）；目录只扫一次
-    from luna_agent.core.persona import list_personas as _list
+    from luna_agent.teaching.persona import list_personas as _list
     prompts_dir = str(Path(__file__).resolve().parent / "prompts")
     reg, errs = _list(prompts_dir)
     for a in _agents.values():
@@ -962,7 +962,7 @@ def import_persona(req: PersonaImportRequest) -> dict:
 @app.get("/api/personas/export/{pid}")
 def export_persona(pid: str) -> dict:
     """导出导师模板（官方或已导入的均可）：返回 persona md 全文，供二次修改再导入。"""
-    from luna_agent.core.persona import _ID_RE
+    from luna_agent.teaching.persona import _ID_RE
     if not _ID_RE.match(pid):
         return {"ok": False, "error": f"导师 id 非法: {pid!r}"}
     agent = get_agent()

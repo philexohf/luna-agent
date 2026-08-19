@@ -2,7 +2,7 @@
 
 商业计费 / 用量分析的基础：每次 LLM 请求一条记录（含 token 统计）。
 provider 未上报 usage 时也记录一条请求（tokens=0），保证请求计数完整；
-计量失败（磁盘/SQLite 异常）静默跳过，不阻断教学对话主流程。
+计量失败（磁盘/SQLite 异常）静默跳过，不阻断主对话流程。
 
 使用方式:
     meter = Meter(db_path)
@@ -61,7 +61,7 @@ class Meter:
                 )
                 conn.commit()
         except sqlite3.Error:
-            pass  # 计量失败不影响教学主流程
+            pass  # 计量失败不影响主流程
 
     def summary(self, days: int = 7, user_id: str | None = None) -> dict[str, Any]:
         """按日聚合：请求数 / prompt / completion / total token，最新在前。

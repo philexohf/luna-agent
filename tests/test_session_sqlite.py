@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.session import (
+from luna_agent.teaching.session import (
     SessionManager,
     SqliteSessionBackend,
     create_session_manager,

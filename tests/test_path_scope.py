@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from luna_agent.core.path_scope import (  # noqa: E402
+from luna_agent.engine.path_scope import (  # noqa: E402
     PathScopeDecision,
     extract_path_candidates,
     validate_command_paths,
@@ -161,7 +161,7 @@ class TestToolsIntegration:
     """core/tools.py 的 _resolve_path 与 run 工具路径拦截。"""
 
     def test_resolve_path_traversal_rejected(self, tmp_path):
-        from luna_agent.core.tools import _resolve_path
+        from luna_agent.teaching.tools import _resolve_path
 
         root = str(tmp_path / "workspace")
         os.makedirs(root, exist_ok=True)
@@ -169,7 +169,7 @@ class TestToolsIntegration:
             _resolve_path(root, "../outside.txt")
 
     def test_resolve_path_symlink_escape_rejected(self, tmp_path):
-        from luna_agent.core.tools import _resolve_path
+        from luna_agent.teaching.tools import _resolve_path
 
         root = tmp_path / "workspace"
         root.mkdir()
@@ -184,7 +184,7 @@ class TestToolsIntegration:
             _resolve_path(str(root), "link.txt")
 
     def test_run_rejects_outside_path(self, tmp_path):
-        from luna_agent.core.tools import make_tools
+        from luna_agent.teaching.tools import make_tools
 
         root = tmp_path / "workspace"
         root.mkdir()
@@ -193,7 +193,7 @@ class TestToolsIntegration:
         assert "路径越出工作区" in out
 
     def test_run_allows_inside_path(self, tmp_path):
-        from luna_agent.core.tools import make_tools
+        from luna_agent.teaching.tools import make_tools
 
         root = tmp_path / "workspace"
         root.mkdir()

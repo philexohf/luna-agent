@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.uploads import (  # noqa: E402
+from luna_agent.engine.uploads import (  # noqa: E402
     build_attachment_block,
     delete_upload,
     list_uploads,

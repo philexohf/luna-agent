@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.persona import ManifestError, list_personas, parse_persona  # noqa: E402
+from luna_agent.teaching.persona import ManifestError, list_personas, parse_persona  # noqa: E402
 
 MD = """---
 id: historian
@@ -72,7 +72,7 @@ class TestImportedPersonaRuntime:
     def test_persona_manifest_prefers_registry(self):
         """P1-1 修复：导入导师必须命中注册表（旧版只读 prompts/personas/，人格/工具/技能全失效）。"""
         import types
-        from luna_agent.core.agent import TeachingAgent
+        from luna_agent.teaching.agent import TeachingAgent
 
         m = parse_persona(MD, source="<import>")
         stub = types.SimpleNamespace(
@@ -88,7 +88,7 @@ class TestImportedPersonaRuntime:
     def test_persona_manifest_falls_back_to_file(self):
         """未注册风格仍走文件回退（旧路径兼容）。"""
         import types
-        from luna_agent.core.agent import TeachingAgent
+        from luna_agent.teaching.agent import TeachingAgent
 
         stub = types.SimpleNamespace(
             _persona_registry={},

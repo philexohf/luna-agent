@@ -5,8 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.db import open_db
-from luna_agent.core.meter import Meter, UsageRecord
+from luna_agent.engine.db import open_db
+from luna_agent.engine.meter import Meter, UsageRecord
 
 
 def test_record_inserts_row(tmp_path):

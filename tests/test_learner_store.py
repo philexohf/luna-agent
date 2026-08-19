@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.learner_store import (  # noqa: E402
+from luna_agent.teaching.learner_store import (  # noqa: E402
     LearnerStore,
     migrate_legacy_memory,
     purge_user_profile,

@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from luna_agent.core.session import SessionManager, migrate_legacy_sessions  # noqa: E402
+from luna_agent.teaching.session import SessionManager, migrate_legacy_sessions  # noqa: E402
 
 
 @pytest.fixture()
@@ -144,8 +144,8 @@ class TestAgentAutosave:
     @pytest.fixture(autouse=True)
     def _isolate_agent_root(self, tmp_path, monkeypatch):
         """agent_root() 默认是全局包根——隔离到临时目录，避免测试污染真实数据。"""
-        import luna_agent.core.agent as agent_mod
-        from luna_agent.core.persona import PersonaManifest
+        import luna_agent.teaching.agent as agent_mod
+        from luna_agent.teaching.persona import PersonaManifest
 
         fake_root = str(tmp_path / "agent_root")
         monkeypatch.setattr(agent_mod, "agent_root", lambda: fake_root)
@@ -160,7 +160,7 @@ class TestAgentAutosave:
         monkeypatch.setattr(agent_mod, "list_personas", _fake_list_personas)
 
     def _mk_agent(self, tmp_path, monkeypatch, **kwargs):
-        from luna_agent.core.agent import TeachingAgent
+        from luna_agent.teaching.agent import TeachingAgent
 
         monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
         # 不真正发 LLM 请求：直接构造后手动调用 _autosave/_autorestore
@@ -395,7 +395,7 @@ class TestAgentAutosave:
         assert fresh_agent.phase == "execute"
 
     def test_autosave_disabled_via_config(self, tmp_path, monkeypatch):
-        from luna_agent.core.agent import TeachingAgent
+        from luna_agent.teaching.agent import TeachingAgent
 
         monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
         # 直接构造后验证开关关闭时不恢复
@@ -416,7 +416,7 @@ class TestAgentAutosave:
 
     def test_restore_switches_style_and_tracer_profile(self, tmp_path, monkeypatch):
         """autosave 中 style 与构造时不同：跨 style 恢复；tracer/profile 留在用户层（ADR #19）。"""
-        from luna_agent.core.agent import TeachingAgent
+        from luna_agent.teaching.agent import TeachingAgent
 
         monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
         base_kwargs = dict(
@@ -440,7 +440,7 @@ class TestAgentAutosave:
 
     def test_restore_injects_capability_hint(self, tmp_path, monkeypatch):
         """恢复后注入「能力以当前系统提示为准」指令，破除历史自我锚定。"""
-        from luna_agent.core.agent import TeachingAgent
+        from luna_agent.teaching.agent import TeachingAgent
 
         monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
         base_kwargs = dict(
@@ -460,7 +460,7 @@ class TestAgentAutosave:
 
     def test_restore_repairs_orphan_tools(self, tmp_path, monkeypatch):
         """恢复的消息含孤儿 tool 消息时被 _repair_messages 清理。"""
-        from luna_agent.core.agent import TeachingAgent
+        from luna_agent.teaching.agent import TeachingAgent
 
         monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
         base_kwargs = dict(
@@ -484,8 +484,8 @@ class TestStyleResetSymmetry:
 
     @pytest.fixture(autouse=True)
     def _isolate(self, tmp_path, monkeypatch):
-        import luna_agent.core.agent as agent_mod
-        from luna_agent.core.persona import PersonaManifest
+        import luna_agent.teaching.agent as agent_mod
+        from luna_agent.teaching.persona import PersonaManifest
 
         fake_root = str(tmp_path / "agent_root")
         monkeypatch.setattr(agent_mod, "agent_root", lambda: fake_root)
@@ -496,7 +496,7 @@ class TestStyleResetSymmetry:
         ))
 
     def _mk_agent(self, tmp_path, monkeypatch, **kwargs):
-        from luna_agent.core.agent import TeachingAgent
+        from luna_agent.teaching.agent import TeachingAgent
 
         monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
         return TeachingAgent(
@@ -507,7 +507,7 @@ class TestStyleResetSymmetry:
 
     def test_set_style_resets_state_machine(self, tmp_path, monkeypatch):
         """缺陷 A：审批挂起（PENDING_CONFIRM）时切导师 → 状态机归 IDLE。"""
-        from luna_agent.core.state import AgentState
+        from luna_agent.engine.state import AgentState
 
         agent = self._mk_agent(tmp_path, monkeypatch, fresh=True)
         agent.state_machine.transit(AgentState.EXECUTING, reason="test")

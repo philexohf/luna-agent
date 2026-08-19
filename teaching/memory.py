@@ -13,7 +13,7 @@
 import os
 import re
 
-from .storage import MemoryBackend, MemoryHit
+from luna_agent.engine.storage import MemoryBackend, MemoryHit
 
 
 class MemoryStore(MemoryBackend):

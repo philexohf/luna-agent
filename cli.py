@@ -25,8 +25,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from luna_agent.core.agent import TeachingAgent
-from luna_agent.core.llm import LLMClient, LLMConfig
+from luna_agent.teaching.agent import TeachingAgent
+from luna_agent.engine.llm import LLMClient, LLMConfig
 
 
 def parse_args() -> argparse.Namespace:
@@ -60,7 +60,7 @@ def build_agent(args: argparse.Namespace) -> TeachingAgent:
     if args.api_key_env:
         overrides.setdefault("llm", {})["api_key_env"] = args.api_key_env
 
-    from luna_agent.core.config import load_config
+    from luna_agent.teaching.config import load_config
 
     cfg = load_config(config_path, overrides=overrides or None)
     llm_cfg = LLMConfig(

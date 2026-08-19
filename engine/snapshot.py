@@ -38,7 +38,7 @@ class SnapshotManager:
         watch_root: str | None = None,
     ):
         # root=快照数据存储根（智能体自身目录）；watch=被追踪修改的项目根
-        # 教学外部项目时两者分离：文件备份落智能体目录，恢复落学习者项目根
+        # 外部项目时两者分离：文件备份落智能体目录，恢复落被追踪的项目根
         self.root = os.path.abspath(project_root)
         self.watch = os.path.abspath(watch_root) if watch_root else self.root
         self.base = os.path.join(self.root, snapshot_dir)

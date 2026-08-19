@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from luna_agent.core.safety import SafetyPolicy  # noqa: E402
+from luna_agent.engine.safety import SafetyPolicy  # noqa: E402
 
 
 @pytest.fixture()
@@ -227,7 +227,7 @@ class TestConfigInjection:
         事故：safety.py 与 config.yaml 已移除 python -c/-v，但 DEFAULT_CONFIG 残留——
         config.yaml 缺失或 write_default_config 生成的配置会让危险通道绕过审批静默执行。
         """
-        from luna_agent.core.config import DEFAULT_CONFIG, load_config, write_default_config
+        from luna_agent.teaching.config import DEFAULT_CONFIG, load_config, write_default_config
 
         # 场景 1：无 config.yaml（path=None）→ DEFAULT_CONFIG
         policy = SafetyPolicy.from_config(load_config(path=None))
@@ -242,8 +242,8 @@ class TestConfigInjection:
 
     def test_config_lists_synced_with_safety_defaults(self):
         """防漂移：DEFAULT_CONFIG 的安全清单必须与 safety.py 默认一致（三处同步可执行化）。"""
-        import luna_agent.core.safety as safety_mod
-        from luna_agent.core.config import DEFAULT_CONFIG
+        import luna_agent.engine.safety as safety_mod
+        from luna_agent.teaching.config import DEFAULT_CONFIG
 
         assert sorted(DEFAULT_CONFIG["permissions"]["allowed_exact"]) == sorted(safety_mod.ALLOWED_EXACT)
         assert sorted(DEFAULT_CONFIG["permissions"]["deny_fragments"]) == sorted(safety_mod.DENY_FRAGMENTS)
@@ -256,7 +256,7 @@ class TestRunToolDescription:
 
         事故：描述仍写「python -c 等直接执行」，误导模型走已改走审批的通道。
         """
-        from luna_agent.core.tools import make_tools
+        from luna_agent.teaching.tools import make_tools
 
         tools = {t.name: t for t in make_tools(str(tmp_path))}
         desc = tools["run"].description

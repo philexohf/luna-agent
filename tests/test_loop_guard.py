@@ -10,9 +10,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import luna_agent.server as server_mod  # noqa: E402
-from luna_agent.core.agent import TeachingAgent  # noqa: E402
-from luna_agent.core.events import EventBus, EventType  # noqa: E402
-from luna_agent.core.tools import Tool  # noqa: E402
+from luna_agent.teaching.agent import TeachingAgent  # noqa: E402
+from luna_agent.engine.events import EventBus, EventType  # noqa: E402
+from luna_agent.teaching.tools import Tool  # noqa: E402
 
 
 class _FakeSM:

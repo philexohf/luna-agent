@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from luna_agent.core.snapshot import SnapshotManager  # noqa: E402
+from luna_agent.engine.snapshot import SnapshotManager  # noqa: E402
 
 
 @pytest.fixture()

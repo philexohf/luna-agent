@@ -8,8 +8,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import luna_agent.core.agent as agent_mod  # noqa: E402
-from luna_agent.core.tools import Tool  # noqa: E402
+import luna_agent.teaching.agent as agent_mod  # noqa: E402
+from luna_agent.teaching.tools import Tool  # noqa: E402
 
 
 def _delta(**kw):
@@ -52,7 +52,7 @@ def _isolate_agent_root(tmp_path, monkeypatch):
 
 
 def _mk_agent(tmp_path, monkeypatch, **kwargs):
-    from luna_agent.core.agent import TeachingAgent
+    from luna_agent.teaching.agent import TeachingAgent
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     agent = TeachingAgent(
