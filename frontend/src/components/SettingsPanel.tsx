@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, ColorPicker, Divider, Drawer, Input, List, Popconfirm, Select, Slider, Space, Typography, message } from 'antd'
+import { Button, ColorPicker, Divider, Drawer, Input, List, Select, Slider, Space, Typography, message } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
-import type { UploadRow } from '../api/endpoints'
 import { useAuthStore } from '../store/auth'
 import { useUIStore } from '../store/ui'
 import { THEMES, themeLabel, BG_IMAGES } from '../lib/theme'
 import { providerDisplayName } from '../lib/providers'
 
-/** 设置面板（v2.16 阶段 2）：模型/API Key/外观/导师模板/附件/关于——AntD 区。 */
+/** 设置面板（v2.16 阶段 2）：模型/API Key/外观/导师模板/账号/关于——AntD 区。
+ *  附件管理已移至管理后台（v2.18）。 */
 export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -20,7 +20,6 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
   const setBg = useUIStore((s) => s.setBg)
 
   const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: endpoints.settings, enabled: open })
-  const { data: uploads } = useQuery({ queryKey: ['uploads'], queryFn: endpoints.uploads, enabled: open })
   const { data: personas } = useQuery({ queryKey: ['personas'], queryFn: endpoints.personas, enabled: open })
   const { data: usersData } = useQuery({
     queryKey: ['users'],
@@ -265,33 +264,6 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
             ]}
           >
             {p.name}【{p.subject} · {p.role}】
-          </List.Item>
-        )}
-      />
-
-      <Divider />
-      <Typography.Title level={5}>上传附件</Typography.Title>
-      <List
-        size="small"
-        dataSource={uploads?.uploads ?? []}
-        locale={{ emptyText: '暂无附件' }}
-        renderItem={(u: UploadRow) => (
-          <List.Item
-            actions={[
-              <Popconfirm
-                key="d"
-                title="删除此附件？"
-                onConfirm={() => {
-                  void endpoints.deleteUpload(u.file_id).then(() => qc.invalidateQueries({ queryKey: ['uploads'] }))
-                }}
-              >
-                <Button type="link" size="small" danger>
-                  删除
-                </Button>
-              </Popconfirm>,
-            ]}
-          >
-            {u.name}（{Math.round((u.size || 0) / 1024)}KB）
           </List.Item>
         )}
       />

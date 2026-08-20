@@ -202,6 +202,86 @@ export async function uploadFile(file: File): Promise<{ ok: boolean; error?: str
   return (await resp.json()) as { ok: boolean; file_id: string; name: string }
 }
 
+// ── 教学工具箱（v2.18） ────────────────────────────────────────────────
+
+export interface GradeAnalysisStats {
+  n: number
+  avg: number
+  max: number
+  min: number
+  passed: number
+  pass_rate: number
+  buckets: Record<string, number>
+  classes?: Array<{ class: string; n: number; avg: number; pass_rate: number }>
+}
+
+export interface AnalyzeGradesResult {
+  ok: boolean
+  error?: string
+  stats?: GradeAnalysisStats
+  chart_url?: string
+  conclusion?: string
+  report_url?: string
+}
+
+/** 学情分析：上传成绩表 csv → 统计 + 图表 + 结论（multipart）。 */
+export async function analyzeGrades(file: File): Promise<AnalyzeGradesResult> {
+  const form = new FormData()
+  form.append('file', file)
+  const headers = new Headers()
+  const token = getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const resp = await fetch('/api/toolbox/analyze-grades', { method: 'POST', headers, body: form })
+  if (!resp.ok) {
+    let message = `HTTP ${resp.status}`
+    try {
+      const d = await resp.json()
+      message = d.error || message
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, error: message }
+  }
+  return (await resp.json()) as AnalyzeGradesResult
+}
+
+export const toolboxLessonPlan = (body: { subject: string; stage: string; topic: string }) =>
+  apiPost<{ ok: boolean; error?: string; plan?: string }>('/api/toolbox/lesson-plan', body)
+
+export const toolboxExam = (body: { subject: string; count: number; kind: string }) =>
+  apiPost<{ ok: boolean; error?: string; exam?: string; answer?: string }>('/api/toolbox/exam', body)
+
+export interface GradeStats {
+  n: number
+  avg_score: number
+  max_score: number
+  full_marks: number
+  pass_rate: number
+  top_wrong: Array<{ no: number; wrong: number; type: string }>
+}
+
+export interface GradeRow {
+  name: string
+  answers: Record<string, boolean>
+  score: number
+  max: number
+}
+
+export const toolboxGrade = (body: {
+  answer: string
+  answer_file_id?: string
+  files: Array<{ file_id: string; name: string }>
+}) =>
+  apiPost<{
+    ok: boolean
+    error?: string
+    stats?: GradeStats
+    rows?: GradeRow[]
+    qmap?: Record<string, string>
+    score_url?: string
+    report_url?: string
+  }>('/api/toolbox/grade', body)
+
 /** 会话导出（带 token 下载）。 */
 export async function downloadSessionExport(session_id: string) {
   const headers = new Headers()

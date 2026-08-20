@@ -1,0 +1,210 @@
+"""教学工具箱 server 端点测试 — analyze-grades / lesson-plan / exam（v2.18）。"""
+
+import asyncio
+import io
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import luna_agent.server as server_mod  # noqa: E402
+
+CSV = "姓名,班级,分数\n张三,一班,85\n李四,一班,72\n王五,二班,58\n赵六,二班,90\n"
+
+_FIVE_SECTION_PLAN = (
+    "# 一、教学目标\n目标\n\n"
+    "# 二、教学重难点\n重点\n\n"
+    "# 三、教学过程\n导入\n\n"
+    "# 四、作业布置\n作业\n\n"
+    "# 五、教学反思\n反思"
+)
+
+
+def _fake_agent(plan_text: str = _FIVE_SECTION_PLAN):
+    fake = Mock()
+    fake._audit = Mock()
+    fake._audit.record = Mock()
+    fake.llm = Mock()
+    fake.llm.chat = Mock(return_value=plan_text)
+    return fake
+
+
+def _patch_env(monkeypatch, tmp_path):
+    monkeypatch.setattr(server_mod, "_upload_config", lambda: {"enabled": True})
+    monkeypatch.setattr(server_mod, "_uploads_dir", lambda: str(tmp_path / "uploads"))
+    (tmp_path / "uploads").mkdir(exist_ok=True)
+
+
+def test_analyze_grades_endpoint(monkeypatch, tmp_path):
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    _patch_env(monkeypatch, tmp_path)
+    from starlette.datastructures import UploadFile
+
+    upload = UploadFile(filename="grades.csv", file=io.BytesIO(CSV.encode("utf-8")))
+    resp = asyncio.run(server_mod.toolbox_analyze_grades(upload))
+    assert resp["ok"] is True
+    assert resp["stats"]["n"] == 4
+    assert resp["stats"]["avg"] == 76.2
+    assert resp["chart_url"].startswith("/data/generated/")
+    assert "76.2" in resp["conclusion"]
+    assert resp["report_url"].endswith(".md")
+    fake._audit.record.assert_called_once()
+
+
+def test_analyze_grades_bad_file(monkeypatch, tmp_path):
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    _patch_env(monkeypatch, tmp_path)
+    from starlette.datastructures import UploadFile
+
+    upload = UploadFile(filename="g.txt", file=io.BytesIO("没有分数数据\n只有文字".encode("utf-8")))
+    resp = asyncio.run(server_mod.toolbox_analyze_grades(upload))
+    assert resp["ok"] is False
+
+
+def test_lesson_plan_endpoint(monkeypatch):
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    req = server_mod.LessonPlanRequest(subject="数学", stage="初中", topic="一元二次方程")
+    resp = server_mod.toolbox_lesson_plan(req)
+    assert resp["ok"] is True
+    assert "《一元二次方程》教案" in resp["plan"]
+    for s in ("一、教学目标", "二、教学重难点", "三、教学过程", "四、作业布置", "五、教学反思"):
+        assert s in resp["plan"]
+    fake.llm.chat.assert_called_once()
+    fake._audit.record.assert_called_once()
+
+
+def test_lesson_plan_empty_topic(monkeypatch):
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    resp = server_mod.toolbox_lesson_plan(server_mod.LessonPlanRequest(topic="  "))
+    assert resp["ok"] is False
+    fake.llm.chat.assert_not_called()
+
+
+def test_lesson_plan_llm_failure(monkeypatch):
+    fake = _fake_agent()
+    fake.llm.chat = Mock(side_effect=RuntimeError("provider down"))
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    resp = server_mod.toolbox_lesson_plan(server_mod.LessonPlanRequest(topic="勾股定理"))
+    assert resp["ok"] is False
+    assert "provider down" in resp["error"]
+
+
+def test_exam_endpoint(monkeypatch):
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    resp = server_mod.toolbox_exam(server_mod.ExamRequest(subject="math", count=2, kind="all"))
+    assert resp["ok"] is True
+    assert "# 数学试卷" in resp["exam"]
+    assert "参考答案与解析" in resp["answer"]
+    fake._audit.record.assert_called_once()
+
+
+def test_exam_endpoint_invalid_subject(monkeypatch):
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    resp = server_mod.toolbox_exam(server_mod.ExamRequest(subject="english"))
+    assert resp["ok"] is False
+    fake._audit.record.assert_not_called()
+
+
+def test_grade_endpoint_full(monkeypatch, tmp_path):
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    _patch_env(monkeypatch, tmp_path)
+    uploads = Path(str(tmp_path / "uploads"))
+    up_cfg = {"enabled": True}
+    from luna_agent.engine.uploads import save_upload
+
+    ok, _, meta = save_upload(str(uploads), "张三.md", "1. A\n2. 对\n3. 3.14\n".encode("utf-8"), up_cfg)
+    assert ok
+    req = server_mod.GradeRequest(
+        answer="1|choice|A\n2|judge|对\n3|blank|3.14|π\n",
+        files=[server_mod.GradeFileRef(file_id=meta["file_id"], name="张三.md")],
+    )
+    resp = server_mod.toolbox_grade(req)
+    assert resp["ok"] is True
+    assert resp["stats"]["n"] == 1
+    assert resp["rows"][0]["score"] == 3
+    assert resp["score_url"].endswith(".csv")
+    assert resp["report_url"].endswith(".md")
+    fake._audit.record.assert_called_once()
+
+
+def test_grade_endpoint_no_files(monkeypatch):
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    resp = server_mod.toolbox_grade(server_mod.GradeRequest(answer="1|choice|A", files=[]))
+    assert resp["ok"] is False
+    assert "答题卷" in resp["error"]
+
+
+def test_grade_endpoint_bad_answer(monkeypatch):
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    resp = server_mod.toolbox_grade(
+        server_mod.GradeRequest(answer="坏格式", files=[server_mod.GradeFileRef(file_id="x", name="a.md")])
+    )
+    assert resp["ok"] is False
+    assert "标准答案" in resp["error"]
+
+
+def test_toolbox_endpoints_privilege_gate(monkeypatch):
+    """审核 P2-1：非特权用户（非 default/非管理员）被门控拒绝，不消耗 LLM/不触碰文件。"""
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    monkeypatch.setattr(server_mod, "_request_user", __import__("contextvars").ContextVar("u", default="learner01"))
+    monkeypatch.setattr(server_mod, "_user_store", None)  # 无用户存储 → 非管理员
+    # 需确保 _is_privileged 判定为非特权：learner01 且无 user_store
+    assert server_mod._is_privileged("learner01") is False
+
+    resp = server_mod.toolbox_exam(server_mod.ExamRequest(subject="math", count=2))
+    assert resp["ok"] is False and "仅管理员" in resp["error"]
+    resp = server_mod.toolbox_lesson_plan(server_mod.LessonPlanRequest(topic="勾股定理"))
+    assert resp["ok"] is False and "仅管理员" in resp["error"]
+    resp = server_mod.toolbox_grade(server_mod.GradeRequest(answer="1|choice|A", files=[server_mod.GradeFileRef(file_id="x", name="a.md")]))
+    assert resp["ok"] is False and "仅管理员" in resp["error"]
+    fake.llm.chat.assert_not_called()
+
+
+def test_analyze_grades_privilege_gate(monkeypatch):
+    """审核 P2-1 补全：analyze-grades（async multipart）同样被门控拒绝，不触文件管道/审计。"""
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    monkeypatch.setattr(server_mod, "_request_user", __import__("contextvars").ContextVar("u", default="learner01"))
+    monkeypatch.setattr(server_mod, "_user_store", None)
+    from starlette.datastructures import UploadFile
+
+    upload = UploadFile(filename="grades.csv", file=io.BytesIO(CSV.encode("utf-8")))
+    resp = asyncio.run(server_mod.toolbox_analyze_grades(upload))
+    assert resp["ok"] is False and "仅管理员" in resp["error"]
+    fake._audit.record.assert_not_called()
+
+
+def test_grade_endpoint_answer_file(monkeypatch, tmp_path):
+    """标准答案走文件导入（答题卷同款 md 格式 + 类型推导）。"""
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    _patch_env(monkeypatch, tmp_path)
+    uploads = Path(str(tmp_path / "uploads"))
+    up_cfg = {"enabled": True}
+    from luna_agent.engine.uploads import save_upload
+
+    _, _, ans_meta = save_upload(str(uploads), "标准答案.md",
+                                 "1. A\n2. 对\n3. 3.14\n".encode("utf-8"), up_cfg)
+    _, _, sheet_meta = save_upload(str(uploads), "张三.md",
+                                   "1. A\n2. 对\n3. 3.140\n".encode("utf-8"), up_cfg)
+    req = server_mod.GradeRequest(
+        answer_file_id=ans_meta["file_id"],
+        files=[server_mod.GradeFileRef(file_id=sheet_meta["file_id"], name="张三.md")],
+    )
+    resp = server_mod.toolbox_grade(req)
+    assert resp["ok"] is True
+    assert resp["rows"][0]["score"] == 3
+    assert resp["qmap"]["1"] == "choice"  # 推导生效

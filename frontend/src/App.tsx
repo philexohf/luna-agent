@@ -7,6 +7,7 @@ import { useUIStore } from './store/ui'
 import { antdTokens, applyBg } from './lib/theme'
 import { LearnPage } from './pages/LearnPage'
 import { AdminPage } from './pages/AdminPage'
+import { ToolboxPage } from './pages/ToolboxPage'
 import { LoginOverlay } from './components/LoginOverlay'
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } })
@@ -36,6 +37,7 @@ function ThemedApp() {
       <Routes>
         <Route path="/" element={<Navigate to="/learn" replace />} />
         <Route path="/learn" element={<LearnPage />} />
+        <Route path="/toolbox" element={<ToolboxPage />} />
         <Route path="/admin" element={<AdminPage />} />
       </Routes>
       <LoginOverlay />

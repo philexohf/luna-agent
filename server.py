@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -46,6 +47,23 @@ from luna_agent.engine.uploads import (
     delete_upload,
     list_uploads,
     save_upload,
+    upload_text_path,
+)
+from luna_agent.teaching.grade_analysis import (
+    build_report,
+    compute_stats,
+    conclude,
+    parse_grade_table,
+    render_grade_chart,
+)
+from luna_agent.teaching.lesson_plan import build_plan_prompt, wrap_lesson_plan
+from luna_agent.teaching.exam_builder import build_exam
+from luna_agent.teaching.grader import (
+    build_grade_report,
+    build_scores_csv,
+    grade_sheets,
+    parse_answer_sheet,
+    parse_standard,
 )
 
 logger = logging.getLogger(__name__)
@@ -815,6 +833,184 @@ def upload_list() -> dict:
 def upload_delete(file_id: str) -> dict:
     ok = delete_upload(str(_uploads_dir()), file_id)
     return {"ok": True} if ok else {"ok": False, "error": "附件不存在"}
+
+
+# ── 教学工具箱 API（v2.18）：学情分析 / 制式教案 / 考试出卷 ─────────────
+
+
+class LessonPlanRequest(BaseModel):
+    subject: str = "通用"
+    stage: str = "初中"
+    topic: str = ""
+
+
+class ExamRequest(BaseModel):
+    subject: str = "math"
+    count: int = 5
+    kind: str = "all"
+
+
+class GradeFileRef(BaseModel):
+    file_id: str
+    name: str = ""
+
+
+class GradeRequest(BaseModel):
+    answer: str = ""  # 标准答案文本（旧编辑框格式，兼容）；answer_file_id 优先
+    answer_file_id: str = ""  # 标准答案文件（答题卷同款 md 格式）
+    files: list[GradeFileRef] = []  # 班级答题卷（每生一份 md）
+
+
+@app.post("/api/toolbox/analyze-grades")
+async def toolbox_analyze_grades(file: UploadFile = File(...)) -> dict:
+    """学情分析：成绩表 csv → 程序化统计 + 图表 + 规则结论 + 报告下载。仅特权用户。"""
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可使用教学工具箱"}
+    up_cfg = _upload_config()
+    if not up_cfg.get("enabled", True):
+        return {"ok": False, "error": "上传功能未启用（config.yaml upload.enabled）"}
+    data = await file.read()
+    ok, result, meta = save_upload(str(_uploads_dir()), file.filename or "未命名", data, up_cfg)
+    if not ok:
+        return {"ok": False, "error": result}
+    file_id = meta.get("file_id", "")
+    text_path = upload_text_path(str(_uploads_dir()), file_id)
+    if text_path is None:
+        return {"ok": False, "error": "成绩表解析失败（仅支持 csv/txt）"}
+    try:
+        text = text_path.read_text(encoding="utf-8")
+    except OSError as e:
+        return {"ok": False, "error": f"读取成绩表失败: {e}"}
+    rows, score_col, class_col = parse_grade_table(text)
+    stats = compute_stats(rows, score_col, class_col)
+    if stats.get("error"):
+        return {"ok": False, "error": stats["error"]}
+    chart = render_grade_chart(stats, str(_GENERATED_DIR))
+    chart_url = f"/data/generated/{chart}" if chart else ""
+    conclusion = conclude(stats)
+    report = build_report(stats, chart_url, conclusion, file.filename or "")
+    report_name = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.md"
+    try:
+        (_GENERATED_DIR / report_name).write_text(report, encoding="utf-8")
+    except OSError:
+        report_name = ""
+    get_agent()._audit.record(
+        "toolbox_analyze", target=file_id,
+        detail={"score_col": score_col, "n": stats.get("n", 0), "source": file.filename or ""},
+    )
+    return {
+        "ok": True,
+        "stats": stats,
+        "chart_url": chart_url,
+        "conclusion": conclusion,
+        "report_url": f"/data/generated/{report_name}" if report_name else "",
+    }
+
+
+@app.post("/api/toolbox/lesson-plan")
+def toolbox_lesson_plan(req: LessonPlanRequest) -> dict:
+    """制式教案：五段式模板注入 → 服务端单次 LLM 调用（不经 agent 主循环）。仅特权用户。"""
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可使用教学工具箱"}
+    topic = req.topic.strip()
+    if not topic:
+        return {"ok": False, "error": "课题不能为空"}
+    if len(topic) > 100:
+        return {"ok": False, "error": "课题过长（≤100 字符）"}
+    prompt = build_plan_prompt(req.subject.strip() or "通用", req.stage.strip() or "初中", topic)
+    try:
+        text = get_agent().llm.chat([
+            {"role": "system", "content": "你是一位经验丰富的一线教师，擅长编写规范、可执行的教案。"},
+            {"role": "user", "content": prompt},
+        ])
+        plan = wrap_lesson_plan(req.subject.strip() or "通用", req.stage.strip() or "初中", topic, text)
+    except Exception as e:  # noqa: BLE001 - LLM 失败给用户明确错误
+        return {"ok": False, "error": f"教案生成失败: {e}"}
+    get_agent()._audit.record(
+        "toolbox_lesson_plan", target=topic[:60],
+        detail={"subject": req.subject, "stage": req.stage},
+    )
+    return {"ok": True, "plan": plan}
+
+
+@app.post("/api/toolbox/exam")
+def toolbox_exam(req: ExamRequest) -> dict:
+    """考试出卷：程序化真值组装试卷 + 答案与解析（math/chinese/code）。仅特权用户。"""
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可使用教学工具箱"}
+    exam, answer = build_exam(req.subject, req.count, req.kind)
+    if not exam.startswith("参数错误") and answer and "参考答案" in answer:
+        get_agent()._audit.record(
+            "toolbox_exam", target=req.subject,
+            detail={"count": req.count, "kind": req.kind},
+        )
+        return {"ok": True, "exam": exam, "answer": answer}
+    return {"ok": False, "error": exam}
+
+
+@app.post("/api/toolbox/grade")
+def toolbox_grade(req: GradeRequest) -> dict:
+    """批量批改：标准答案（文件或文本）+ 班级答题卷文件夹（每生一份 md）→ 判定 + 成绩单 + 报告。仅特权用户。"""
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可使用教学工具箱"}
+    if not req.files:
+        return {"ok": False, "error": "请先上传班级答题卷文件夹（每生一份 .md）"}
+    answer_text = req.answer
+    if req.answer_file_id:
+        ans_path = upload_text_path(str(_uploads_dir()), req.answer_file_id)
+        if ans_path is None:
+            return {"ok": False, "error": "标准答案文件缺失或格式不支持（仅支持 md/txt）"}
+        try:
+            answer_text = ans_path.read_text(encoding="utf-8")
+        except OSError as e:
+            return {"ok": False, "error": f"读取标准答案失败: {e}"}
+    standard = parse_standard(answer_text)
+    if not standard:
+        return {"ok": False, "error": "标准答案为空或格式不正确（答题卷同款：1. A；可选 |choice 等类型标注）"}
+    sheets = []
+    for f in req.files:
+        path = upload_text_path(str(_uploads_dir()), f.file_id)
+        if path is None:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        sheets.append({"name": f.name or f.file_id, "answers": parse_answer_sheet(text)})
+    if not sheets:
+        return {"ok": False, "error": "没有可批改的答题卷（文件缺失或格式不支持）"}
+    result = grade_sheets(standard, sheets)
+    csv_text = build_scores_csv(standard, result)
+    report = build_grade_report(standard, result)
+    csv_name = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.csv"
+    report_name = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.md"
+    # 双产物原子写：report 失败时清理已落盘的 CSV，不留孤儿产物
+    try:
+        (_GENERATED_DIR / csv_name).write_text(csv_text, encoding="utf-8")
+        (_GENERATED_DIR / report_name).write_text(report, encoding="utf-8")
+    except OSError as e:
+        for orphan in (csv_name, report_name):
+            try:
+                (_GENERATED_DIR / orphan).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return {"ok": False, "error": f"产物落盘失败: {e}"}
+    get_agent()._audit.record(
+        "toolbox_grade", target=f"{len(sheets)} 人",
+        detail={"n": result["stats"]["n"], "questions": len(standard)},
+    )
+    return {
+        "ok": True,
+        "stats": result["stats"],
+        "rows": [
+            {"name": r["name"], "answers": {str(k): v for k, v in r["answers"].items()},
+             "score": r["score"], "max": r["max"]}
+            for r in result["rows"]
+        ],
+        "qmap": result["qmap"],
+        "score_url": f"/data/generated/{csv_name}",
+        "report_url": f"/data/generated/{report_name}",
+    }
 
 
 @app.get("/api/history")

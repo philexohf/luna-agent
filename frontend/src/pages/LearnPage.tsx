@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { Button, Input, Popover, Segmented, Select, Tooltip, message } from 'antd'
 import {
   SettingOutlined,
@@ -7,7 +8,7 @@ import {
   MessageOutlined,
   FolderOutlined,
   FolderOpenOutlined,
-  ToolOutlined,
+  AppstoreOutlined,
 } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
@@ -99,6 +100,7 @@ function ProjectBadge({ projectRoot }: { projectRoot: string }) {
 }
 
 export function LearnPage() {
+  const navigate = useNavigate()
   const qc = useQueryClient()
   const { style, setStyle, phase, setPhase } = useUIStore()
   const { messages, tools, notes, busy, setMessages, addNote, reset: resetChat } = useChatStore()
@@ -109,7 +111,6 @@ export function LearnPage() {
   const { send, stop, pendingConfirm, resolveConfirm, pendingAsk, resolveAsk } = useChatStream()
   const [input, setInput] = useState('')
   const [chips, setChips] = useState<AttachmentChip[]>([])
-  const [toolsOn, setToolsOn] = useState(true)
   const [ragOn, setRagOn] = useState(false)
   const [ragWarm, setRagWarm] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -146,7 +147,6 @@ export function LearnPage() {
     if (info) {
       setStyle(info.style)
       setPhase(info.phase)
-      setToolsOn(info.tools_enabled)
       setRagOn(info.rag_enabled)
       setRagWarm(info.rag_warm)
       // v2.16 修复：已持有 token（登录态）时不弹遮罩——否则登录后 reload 又弹，形成循环；
@@ -227,10 +227,6 @@ export function LearnPage() {
   const onPhaseChange = (p: string) => {
     setPhase(p as 'plan' | 'execute')
     void endpoints.setPhase(p).then(() => qc.invalidateQueries({ queryKey: ['state'] })).catch((e) => addNote(e.message, 'error'))
-  }
-  const onToolsToggle = (on: boolean) => {
-    setToolsOn(on)
-    void endpoints.setTools(on).catch((e) => addNote(e.message, 'error'))
   }
   const onRagToggle = (on: boolean) => {
     setRagOn(on)
@@ -338,15 +334,13 @@ export function LearnPage() {
             RAG
           </button>
         </Tooltip>
-        <Tooltip title={toolsOn ? '关闭工具调用' : '开启工具调用'}>
+        <Tooltip title="教学工具箱">
           <button
-            aria-label="工具调用开关"
-            onClick={() => onToolsToggle(!toolsOn)}
-            className={`flex h-7 w-7 flex-none items-center justify-center rounded-md border border-border bg-panel text-sm transition-colors hover:border-accent ${
-              toolsOn ? 'text-accent' : 'text-dim'
-            }`}
+            aria-label="教学工具箱"
+            onClick={() => navigate('/toolbox')}
+            className="flex h-7 w-7 flex-none items-center justify-center rounded-md border border-border bg-panel text-sm transition-colors hover:border-accent"
           >
-            <ToolOutlined />
+            <AppstoreOutlined />
           </button>
         </Tooltip>
         {/* 调用记录：三角形展开/收起下拉（v2.16 对齐旧版 toolDropToggle） */}
