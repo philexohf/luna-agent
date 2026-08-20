@@ -4,7 +4,9 @@
 （对齐「一处实现、两端注册」——避免 server/tools 各写一份的同步教训）。
 
 支持类型：文本类（.md/.py/.txt/.json/.yaml/.csv/.log 等，UTF-8→GBK→latin-1 编码探测）
-+ PDF（pypdf 提取文本层；扫描件无文本层/缺依赖 → 明确提示）。
++ PDF（pypdf 提取文本层；扫描件无文本层/缺依赖 → 明确提示）
++ Word .docx（python-docx 按 body 顺序提取段落与表格文本，v2.18——试卷批改主流输入）。
+.doc（老式二进制）不支持：提示另存为 .docx / .md。
 """
 
 import hashlib
@@ -18,8 +20,9 @@ TEXT_EXTS = {
     ".xml", ".html", ".js", ".ts", ".c", ".cpp", ".h", ".java", ".go",
     ".rs", ".sh", ".bat", ".ini", ".toml",
 }
+DOCX_EXT = ".docx"
 PDF_EXT = ".pdf"
-ALLOWED_EXTS = TEXT_EXTS | {PDF_EXT}
+ALLOWED_EXTS = TEXT_EXTS | {PDF_EXT, DOCX_EXT}
 
 # 提取文本落盘上限（原文照存；提取截断防超长文件撑爆上下文与磁盘）
 MAX_TEXT_CHARS = 200_000
@@ -36,13 +39,48 @@ def _decode_text(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _extract_docx(path: Path) -> tuple[bool, str]:
+    """python-docx 提取：按 body 顺序遍历段落与表格（表格单元格逐行提取），
+    保持版面顺序——document.paragraphs 不含表格内文本，试卷答案常在表格中。"""
+    try:
+        from docx import Document
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+
+        doc = Document(str(path))
+    except Exception as e:  # noqa: BLE001 - 损坏/加密/非 docx 转为友好提示
+        return False, f"Word 文档解析失败: {e}（请确认是 .docx 格式且未加密）"
+    parts: list[str] = []
+    try:
+        for child in doc.element.body.iterchildren():
+            tag = child.tag
+            if tag.endswith("}p"):
+                parts.append(Paragraph(child, doc).text)
+            elif tag.endswith("}tbl"):
+                for row in Table(child, doc).rows:
+                    for cell in row.cells:
+                        parts.append(cell.text)
+    except Exception as e:  # noqa: BLE001
+        return False, f"Word 文档提取失败: {e}"
+    text = "\n".join(parts).strip()
+    if not text:
+        return False, "该 Word 文档没有可提取的文本内容"
+    return True, text
+
+
 def extract_text(path: Path, ext: str) -> tuple[bool, str]:
-    """(ok, 文本或错误提示)。text 类解码；pdf 类 pypdf 提取。"""
+    """(ok, 文本或错误提示)。text 类解码；pdf 类 pypdf 提取；docx 类 python-docx 提取。"""
     if ext in TEXT_EXTS:
         raw = path.read_bytes()
         if b"\x00" in raw[:512]:
             return False, "二进制文件（无法作为文本读取）"
         return True, _decode_text(raw)
+    if ext == DOCX_EXT:
+        try:
+            import docx  # noqa: F401
+        except ImportError:
+            return False, "未安装 python-docx，无法解析 Word 文档。请先 `pip install python-docx`。"
+        return _extract_docx(path)
     if ext == PDF_EXT:
         try:
             from pypdf import PdfReader

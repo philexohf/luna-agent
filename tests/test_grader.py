@@ -76,13 +76,21 @@ class TestParseAnswerSheet:
         assert sheet[1] == "A" and sheet[2] == "对" and sheet[3] == "错" and sheet[4] == "3.14"
 
     def test_multiline_essay(self):
-        sheet = parse_answer_sheet("4. 光合作用释放氧气\n发生在叶绿体\n5. 下一题")
-        assert sheet[4] == "光合作用释放氧气\n发生在叶绿体"
-        assert sheet[5] == "下一题"
+        """多行问答题：答案取题号行后至下一题号行前全文（全局续号）。"""
+        sheet = parse_answer_sheet("1. 光合作用释放氧气\n发生在叶绿体\n2. 下一题")
+        assert sheet[1] == "光合作用释放氧气\n发生在叶绿体"
+        assert sheet[2] == "下一题"
 
     def test_missing_question(self):
         sheet = parse_answer_sheet("1. A\n3. C\n")
-        assert 2 not in sheet
+        assert 1 in sheet and 2 in sheet  # 全局续号：行内 3 → 全局 2
+        assert sheet[2] == "C"
+
+    def test_docx_extracted_text_compatible(self):
+        """v2.18：Word 提取文本（段落+表格单元格顺序拼接）直接可解析，解析器零改动。"""
+        text = "# 答题卷 - 张三\n1. A\n2. 对\n3. 3.14\n4. 光合作用释放氧气\n5. C\n"
+        sheet = parse_answer_sheet(text)
+        assert sheet == {1: "A", 2: "对", 3: "3.14", 4: "光合作用释放氧气", 5: "C"}
 
 
 class TestGradeOne:
@@ -154,7 +162,7 @@ class TestGradeSheetsAndOutputs:
         report = build_grade_report(std, res)
         assert "# 班级批改汇总" in report
         assert "| 张三 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 7 | 100.0% |" in report
-        assert "关键词判分" in report
+        assert "AI 判分" in report  # 主观题标注（essay 题存在）
 
 
 class TestNormalize:
@@ -165,3 +173,93 @@ class TestNormalize:
     def test_numeric(self):
         assert normalize_answer("1.0") == "1"
         assert normalize_answer("３.14") == "3.14"
+
+
+# 真实期末考试卷结构（v2.19 回归：标准答案「标准答案：」标记/题注分值/大题标题/
+# 答案区分点与题号同构/程序题整体单元/全局续号对齐）
+REAL_STD = (
+    "人工智能开发框架应用期末考试标准答案（2024～2025-2 A卷）\n"
+    "考试科目\n人工智能开发框架应用\n考试时间\n90分钟\n"
+    "一、简答题（共3小题，总计15分）\n"
+    "1、（5分）简述计算图的概念\n"
+    "标准答案：\n"
+    "（1）计算图概念：计算图是深度学习框架中用于表示和执行计算的核心工具\n"
+    "（2）动态计算图优势：调试便捷\n"
+    "2、（5分）简述提升模型性能的方法\n"
+    "标准答案：\n"
+    "1. 数据预处理：清洗数据集\n"
+    "2. 数据增强：扩充训练数据\n"
+    "3.（5分）MNIST训练集99%验证集85%\n"
+    "标准答案：\n"
+    "一、核心原因\n"
+    "1. 严重过拟合：模型过度记忆训练样本\n"
+    "二、改进方案\n"
+    "1. 数据增强：对训练样本旋转平移\n"
+    "二、程序题（共6小题，总计50分）\n"
+    "答题要求：提交完整可运行代码和运行结果截图\n"
+    "（1）TensorFlow版本输出\n"
+    "参考代码：\n"
+    "python\n"
+    "import tensorflow as tf\n"
+    "print(tf.__version__)\n"
+    "运行结果：TensorFlow版本:2.18.0\n"
+    "三、综合题（总计35分）自定义Keras线性回归模型\n"
+    "完整标准答案代码：\n"
+    "python\n"
+    "import tensorflow as tf\n"
+    "model = tf.keras.Sequential()\n"
+    "运行结果说明及得分点：\n"
+    "1. 数据可视化：成功生成散点图\n"
+    "2. 模型训练：损失收敛\n"
+)
+
+REAL_SHEET = (
+    "上海城建职业学院期末考试答题卡(学期：2024～2025-2)\n"
+    "考试科目\n人工智能开发框架应用\n考试时间\n90分钟\n"
+    "简答题（15分）\n"
+    "1、\n"
+    "计算图是描述数学运算的有向无环图，节点代表运算操作\n"
+    "2、\n"
+    "学习率，过高：可能导致震荡\n"
+    "3、\n"
+    "原因：过拟合，模型过于复杂\n"
+    "二、 程序题（50分）\n"
+    "（1）\n（2）\n（3）\n"
+    "综合题。（35分）\n"
+    "请将全部代码和运行结果截图附在该题后面的空白处。\n"
+)
+
+
+class TestRealExamFormat:
+    def test_standard_answer_parsed(self):
+        items = parse_standard(REAL_STD)
+        # 卷头丢弃；简答 3 题（5 分题注）；程序题整体 50 分；综合题 35 分
+        assert [(it["no"], it["type"], it["score"]) for it in items] == [
+            (1, "essay", 5), (2, "essay", 5), (3, "essay", 5),
+            (4, "code", 50), (5, "essay", 35),
+        ]
+        # 题1 答案为「标准答案：」后的内容（非题干行）
+        assert items[0]["answers"][0].startswith("（1）计算图概念")
+        # 题2 答案区分点（1. 数据预处理）未被误切为新题，且并入题2 答案
+        assert any("数据预处理" in a for a in items[1]["answers"])
+        # 题3 答案区分点（一、核心原因 / 1. 严重过拟合）并入题3
+        assert any("严重过拟合" in a for a in items[2]["answers"])
+        # 程序题答案含参考代码
+        assert any("import tensorflow" in a for a in items[3]["answers"])
+
+    def test_answer_sheet_aligned(self):
+        sheet = parse_answer_sheet(REAL_SHEET)
+        # 全局续号与标准答案对齐：1/2/3 简答、4 程序题、5 综合题
+        assert list(sheet.keys()) == [1, 2, 3, 4, 5]
+        assert sheet[1].startswith("计算图是描述数学运算")
+        assert sheet[3].startswith("原因：过拟合")
+        # 程序题为占位（（1）（2）（3））
+        from luna_agent.teaching.ai_grading import is_placeholder
+        assert is_placeholder(sheet[4]) is True
+
+    def test_mixed_subjective_objective(self):
+        """主观+客观混合卷：客观程序化、主观走 LLM（端点层分流）。"""
+        std_text = "1. A | choice\n2. 对 | judge\n3. 光合作用,叶绿体 | essay | score:4\n"
+        items = parse_standard(std_text)
+        assert [it["type"] for it in items] == ["choice", "judge", "essay"]
+        assert items[2]["score"] == 4

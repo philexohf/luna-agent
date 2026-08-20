@@ -1,12 +1,16 @@
-"""批量批改 — 班级答题卷程序化判题（教学事务工具箱，v2.18）。
+"""批量批改 — 班级答题卷判题（教学事务工具箱，v2.18/v2.19）。
 
-输入：标准答案文件（与答题卷同款 md 格式：题号行+答案，答案后可 `|类型` 标注，
-     未标注时按答案启发式推导题型）+ 班级答题卷文件夹（每生一份 .md）。
-判定（程序化真值，不引入 LLM 不确定性）：
-  choice 字母归一匹配；judge 对错归一（√/×、对/错、T/F、1/0）；
-  blank 归一化（trim/大小写/全半角/数值格式）+ 多可接受答案（/ 分隔）+ 多空（; 分隔）；
-  essay 关键词弱判（标准答案给关键词，覆盖率 ≥ 阈值，诚实标注）。
-输出：判定明细 + 统计（正确率/高频错题）+ 批改报告 .md + 成绩单 .csv（UTF-8 BOM）。
+输入：标准答案文件 + 班级答题卷（每生一份 .md/.txt/.docx）。
+解析（统一卷面扫描器，适配真实试卷结构）：
+  - 大题标题（二、程序题）区分；无编号题的大题整体为一个判分单元
+  - 编号题行（半角 1、/1./1) 等）全局续号
+  - 「标准答案：/参考代码：」标记 → 答案区保护（区内不再识别题号行——
+    解决答案区分点 1. /（1）与题号同构问题）
+  - 题注分值自动提取（（5分）/（总计50分））
+判定：
+  客观题（choice/judge/blank）程序化真值：归一匹配（全半角/大小写/数值/对错映射）；
+  主观题（essay/code）走 LLM 语义判分通道（ai_grading），客观题不受 LLM 影响。
+输出：判定明细 + 统计 + 批改报告 .md + 成绩单 .csv（得分制，UTF-8 BOM）。
 """
 
 import csv
@@ -14,12 +18,20 @@ import io
 import re
 from typing import Any
 
-# 答题卷题号行：`1. A` / `1、A` / `1) A` / `1）A` / `1: A`（点号后要求空白，避免 2.5 误判）
-_ANSWER_LINE_RE = re.compile(r"^(\d+)\s*(?:[、)）:]|\.\s+)\s*(.*)$")
-_ESSAY_THRESHOLD = 0.6
+# 大题标题：行首非数字且行内含「N分」（一、简答题（共3小题，总计15分）/ 简答题（15分）/
+# 综合题。（35分））；编号题行（1、（5分）…）以数字开头天然排除；
+# 答案区分点（一、核心原因 / 1. 数据预处理）不含「数字分」不匹配
+_MAJOR_RE = re.compile(r"^(?!\d)[^\d].*?(\d+(?:\.\d+)?)\s*分")
+# 编号题行：1、A / 1. A / 1) A / 1）A / 1: A / 1．（5分）A / 3.（5分）A
+#（点号后须为空白/行尾/括号，避免 2.5 误判）
+_ANSWER_LINE_RE = re.compile(r"^(\d+)\s*(?:[、)）:]|[.．](?=\s|$|[（(]))\s*(.*)$")
+# 答案区标记：标记后的文本为答案（区内不再识别题号行）
+_ANSWER_MARKERS = ("标准答案", "参考代码", "完整标准答案代码")
+_SCORE_PAT = re.compile(r"(\d+(?:\.\d+)?)\s*分")
 
-_VALID_TYPES = ("choice", "judge", "blank", "essay")
-_ESSAY_HINT = "（问答题为关键词判分：标准答案请用逗号分隔关键词，如「光合作用,叶绿体,二氧化碳」）"
+_VALID_TYPES = ("choice", "judge", "blank", "essay", "code")
+_ESSAY_THRESHOLD = 0.6
+_ESSAY_HINT = "（主观题为 AI 判分：标准答案对照语义给分，可人工复核）"
 
 
 def _to_halfwidth(text: str) -> str:
@@ -60,86 +72,207 @@ def _split_keywords(text: str) -> list[str]:
     return [k.strip() for k in re.split(r"[,，]", text) if k.strip()]
 
 
+def _extract_score(text: str) -> int | None:
+    """题注分值提取：取最后一个「N分」（（5分）/（共3小题，总计15分）/（总计50分））。"""
+    found = _SCORE_PAT.findall(text or "")
+    if found:
+        try:
+            return max(1, int(float(found[-1])))
+        except ValueError:
+            return None
+    return None
+
+
 def _infer_type(answer: str) -> str:
     """题型启发式推导（标准答案未标注 `|类型` 时）：字母→choice；对错形→judge；
-    含逗号关键词且较长→essay；其余→blank。"""
-    a = answer.strip()
+    短文本→blank；长文本→essay。"""
+    a = (answer or "").strip()
     if re.fullmatch(r"[a-dA-D]", a):
         return "choice"
     if _judge_norm(a) in ("对", "错"):
         return "judge"
     if len(a) >= 6 and any(ch in a for ch in ",，"):
         return "essay"
+    if len(a) > 20:
+        return "essay"
     return "blank"
 
 
-def parse_standard(text: str) -> list[dict[str, Any]]:
-    """标准答案表解析（答题卷同款 md 格式）。
+def _scan_units(text: str) -> list[dict[str, Any]]:
+    """统一卷面扫描（标准答案/答题卡共用）。
 
-    新格式（答题卷同款）：「题号. 答案 [|类型] [|score:分值]」——类型缺省按答案推导；
-    旧格式兼容：「题号|类型|答案[|可接受答案…]」（显式非法类型行丢弃）。
-    无效行忽略；空表返回 []。
+    规则：
+    - 大题标题（中文数字+、）开启新 section；无编号题的 section 整体为一个判分单元
+    - 编号题行（半角数字+分隔符）→ 新判分单元，全局续号（last_no 递增）
+    - 答案区标记（标准答案：/参考代码：/完整标准答案代码：）→ 答案区保护：
+      区内行不再识别题号（解决答案区分点 1. /（1）与题号同构），直到下一编号题行或大题标题
+    - 题号行无标记时题号行剩余并入答案（兼容手写「1. A」格式）
+    返回 [{no, type, score, section, tail, ans(list[str]), raw(list[str])}]
     """
-    items: list[dict[str, Any]] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or line.startswith("//"):
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    lines = [l for l in lines if not (l.startswith("#") or l.startswith("//"))]
+    units: list[dict[str, Any]] = []
+    last_no = 0
+    section = ""
+    section_score = 0
+    produced_any = False  # 是否已产出过任何单元（首个大题标题前的卷头丢弃）
+    pend: dict[str, Any] | None = None
+    pend_in_ans = False
+    sec_lines: list[str] = []
+    sec_ans: list[str] = []
+    sec_in_ans = False
+
+    def flush_pend() -> None:
+        nonlocal pend, pend_in_ans, produced_any
+        if pend is not None and pend["ans"]:
+            units.append(pend)
+            produced_any = True
+        pend = None
+        pend_in_ans = False
+
+    def flush_section() -> None:
+        nonlocal sec_lines, sec_ans, sec_in_ans, last_no, produced_any, section_score
+        if sec_lines:
+            # 无大题标题的散落单行（bad line/卷头行）= 垃圾，非大题单元；
+            # 有大题标题（程序题/综合题）的单行内容保留（综合题作答可仅一行）
+            if len(sec_lines) == 1 and not re.search(r"\d+\s*分", sec_lines[0]) and not section:
+                sec_lines = []
+                sec_ans = []
+                sec_in_ans = False
+                section_score = 0
+                return
+            last_no += 1
+            qtype = "code" if "程序" in section else "essay"
+            score = section_score or _extract_score("".join(sec_lines)) or 1
+            units.append({
+                "no": last_no, "type": qtype, "score": score, "section": section,
+                "tail": "", "ans": list(sec_ans or sec_lines), "raw": list(sec_lines),
+            })
+            produced_any = True
+        sec_lines = []
+        sec_ans = []
+        sec_in_ans = False
+        section_score = 0
+
+    for line in lines:
+        m = _MAJOR_RE.match(line)
+        if m:
+            # 大题标题（含「N分」）无视答案区保护：答案区分点（一、核心原因/1. 数据预处理）
+            # 不含「数字分」天然不匹配，保护只对它们生效
+            # 首个大题标题前的未决内容 = 卷头（页眉/考试信息），丢弃
+            if not produced_any and pend is None:
+                sec_lines = []
+                sec_ans = []
+            flush_pend()
+            flush_section()
+            section = re.split(r"[（(．.。]\s*\d", line, maxsplit=1)[0].strip() or "大题"
+            section_score = _extract_score(line) or 0
             continue
-        parts = [p.strip() for p in re.split(r"[|｜]", line)]
-        m = re.match(r"^(\d+)\s*[.、)）:]?\s*(.*)$", parts[0])
-        if not m:
-            continue
-        no = int(m.group(1))
-        inline = m.group(2).strip()  # 新格式行内答案（空 = 旧格式）
-        rest = parts[1:]
-        score = 1
-        scored = [r for r in rest if r.startswith("score:")]
-        if scored:
-            try:
-                score = max(1, int(float(scored[0][6:])))
-            except ValueError:
+        # 旧格式兼容：1|choice|A（显式非法类型丢弃）
+        if "|" in line:
+            parts = [p.strip() for p in re.split(r"[|｜]", line)]
+            if re.match(r"^\d+$", parts[0]) and len(parts) >= 2:
+                flush_pend()
+                if parts[1].lower() not in _VALID_TYPES:
+                    continue
+                qtype = parts[1].lower()
+                rest = parts[2:]
                 score = 1
-        rest = [r for r in rest if not r.startswith("score:")]
-        if not inline:
-            # 旧格式：题号|类型|答案 —— 显式非法类型丢弃（不进入推导）
-            if rest and rest[0].lower() not in _VALID_TYPES:
+                sc = [r for r in rest if r.startswith("score:")]
+                if sc:
+                    try:
+                        score = max(1, int(float(sc[0][6:])))
+                    except ValueError:
+                        pass
+                answers = [r for r in rest if r.strip() and not r.startswith("score:")]
+                if answers:
+                    last_no += 1
+                    units.append({"no": last_no, "type": qtype, "score": score, "section": section,
+                                  "tail": "", "ans": answers, "raw": [line]})
                 continue
-        qtype = rest[0].lower() if rest and rest[0].lower() in _VALID_TYPES else ""
-        if qtype:
-            rest = rest[1:]
-        answers = ([inline] if inline else []) + [r for r in rest if r.strip()]
-        if not answers:
+        m = _ANSWER_LINE_RE.match(line)
+        # 真题号行判定：行内含「N分」（如 2、（5分））或行内类型标注（1. A | choice）→ 无条件切
+        # 新题（即使答案区保护中——真题号行总是切断答案区）；
+        # 或行短（答题卡「1、」空题号行）且不在答案区保护中
+        is_question = bool(re.search(r"\d+\s*分", line)) or "|" in line or (
+            len(line) <= 20 and not (pend_in_ans or sec_in_ans)
+        )
+        if m and is_question:
+            flush_pend()
+            last_no += 1
+            tail = m.group(2).strip()
+            qtype = ""
+            score = 1
+            if "|" in tail:
+                # 行内标注：1. A | choice | score:2
+                seg = [s.strip() for s in tail.split("|")]
+                sc = [s for s in seg if s.startswith("score:")]
+                if sc:
+                    try:
+                        score = max(1, int(float(sc[0][6:])))
+                    except ValueError:
+                        pass
+                seg = [s for s in seg if s.strip() and not s.startswith("score:")]
+                if seg and seg[-1].lower() in _VALID_TYPES:
+                    qtype = seg[-1].lower()
+                    seg = seg[:-1]
+                tail = "|".join(seg).strip()
+            pend = {
+                "no": last_no, "type": qtype,
+                "score": score if score > 1 else (_extract_score(tail) or 1),
+                "section": section, "tail": tail, "ans": [tail] if tail else [],
+                "raw": [line],
+            }
             continue
-        if not qtype:
-            qtype = _infer_type(answers[0])
-        items.append({"no": no, "type": qtype, "answers": answers, "score": score})
+        if pend is not None:
+            if any(line.startswith(k) for k in _ANSWER_MARKERS):
+                if pend["ans"] == [pend["tail"]] and pend["tail"]:
+                    pend["ans"] = []  # 题干行丢弃，答案从标记后开始
+                pend_in_ans = True
+                continue
+            pend["ans"].append(line)
+            pend["raw"].append(line)
+        else:
+            if any(line.startswith(k) for k in _ANSWER_MARKERS):
+                if not sec_in_ans:
+                    sec_ans = []
+                sec_in_ans = True
+                continue
+            sec_lines.append(line)
+            if sec_in_ans:
+                sec_ans.append(line)
+    flush_pend()
+    flush_section()
+    for u in units:
+        if not u.get("type"):
+            # 推导用答案全文（首行可能只是短句，全文长度才能识别长文本主观题）
+            u["type"] = _infer_type("\n".join(u["ans"]))
+    return units
+
+
+def parse_standard(text: str) -> list[dict[str, Any]]:
+    """标准答案解析 → [{no, type, answers(list[str]), score}]（签名不变）。"""
+    items: list[dict[str, Any]] = []
+    for u in _scan_units(text):
+        if not u["ans"]:
+            continue
+        items.append({"no": u["no"], "type": u["type"], "answers": u["ans"], "score": u["score"]})
     items.sort(key=lambda x: x["no"])
     return items
 
 
 def parse_answer_sheet(text: str) -> dict[int, str]:
-    """答题卷 md 解析：按题号行切分，答案取题号行后至下一题号行前（支持多行问答题）。"""
+    """答题卷解析（签名不变）：{全局题号: 作答文本}。"""
     answers: dict[int, str] = {}
-    cur_no: int | None = None
-    buf: list[str] = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        m = _ANSWER_LINE_RE.match(line)
-        if m:
-            no = int(m.group(1))
-            if cur_no is not None and buf:
-                answers[cur_no] = "\n".join(buf).strip()
-            cur_no = no
-            buf = [m.group(2).strip()]
-        elif cur_no is not None and line:
-            buf.append(line)
-    if cur_no is not None and buf:
-        answers[cur_no] = "\n".join(buf).strip()
+    for u in _scan_units(text):
+        content = "\n".join(u["ans"] or u["raw"]).strip()
+        if content:
+            answers[u["no"]] = content
     return answers
 
 
 def grade_one(qtype: str, student_answer: str, standard: list[str]) -> bool:
-    """单题判定：True=对 False=错（含未答——未答视为错）。"""
+    """单题客观判定：True=对 False=错（含未答——未答视为错）。"""
     if not student_answer or not student_answer.strip():
         return False
     if qtype == "choice":
@@ -149,8 +282,7 @@ def grade_one(qtype: str, student_answer: str, standard: list[str]) -> bool:
         sa = _judge_norm(student_answer)
         return any(_judge_norm(a) == sa for a in standard)
     if qtype == "blank":
-        # 语义约定：`/` = 该题多可接受答案（任一命中即对）；`;` = 多空（逐空归一匹配，全对才判对）。
-        # 标准答案含分号 → 多空：按空序号位置匹配；不含分号 → 单空多可接受。
+        # 语义约定：`/` = 该题多可接受答案（任一命中即对）；`;` = 多空（逐空归一匹配）。
         has_multi_blanks = any(";" in a for a in standard)
         if has_multi_blanks:
             std_blanks = [s for a in standard for s in a.split(";") if s.strip()]
@@ -164,8 +296,8 @@ def grade_one(qtype: str, student_answer: str, standard: list[str]) -> bool:
             accepted.extend(s.strip() for s in a.split("/") if s.strip())
         return any(normalize_answer(a) == sa for a in accepted)
     if qtype == "essay":
-        # 关键词弱判：标准答案首项按逗号分割为关键词；覆盖率达标判对
-        keywords = _split_keywords(standard[0])
+        # 短文本关键词弱判（长文本主观题走 LLM 判分通道，不在此判定）
+        keywords = _split_keywords(standard[0] if standard else "")
         if not keywords:
             return False
         sa = normalize_answer(student_answer)
@@ -175,7 +307,7 @@ def grade_one(qtype: str, student_answer: str, standard: list[str]) -> bool:
 
 
 def grade_sheets(standard: list[dict[str, Any]], sheets: list[dict[str, Any]]) -> dict[str, Any]:
-    """批量判定：sheets=[{name, answers:{no:text}}] → 判定矩阵 + 统计。"""
+    """客观题批量判定（签名不变）：sheets=[{name, answers:{no:text}}] → rows + stats。"""
     qmap = {it["no"]: it for it in standard}
     rows: list[dict[str, Any]] = []
     for sheet in sheets:
@@ -195,11 +327,10 @@ def grade_sheets(standard: list[dict[str, Any]], sheets: list[dict[str, Any]]) -
         wrong_counts[no] = sum(1 for r in rows if not r["answers"][no])
     top_wrong = sorted(wrong_counts.items(), key=lambda kv: -kv[1])[:5]
     total_score = sum(r["score"] for r in rows)
-    avg_score = round(total_score / n, 1) if n else 0
     max_score = max((r["max"] for r in rows), default=1)
     stats = {
         "n": n,
-        "avg_score": avg_score,
+        "avg_score": round(total_score / n, 1) if n else 0,
         "max_score": max_score,
         "full_marks": sum(1 for r in rows if r["max"] and r["score"] == r["max"]),
         "pass_rate": round(sum(1 for r in rows if r["score"] >= max_score * 0.6) / n * 100, 1) if n else 0,
@@ -216,22 +347,35 @@ def _csv_safe_name(name: str) -> str:
 
 
 def build_scores_csv(standard: list[dict[str, Any]], result: dict[str, Any]) -> str:
-    """成绩单 CSV（UTF-8 BOM，Excel 直接打开）：学生名 + 每题得分 + 总分 + 正确率。"""
+    """成绩单 CSV（得分制，UTF-8 BOM）。
+
+    result 兼容两种形态：grade_sheets 输出（answers 为 bool）或
+    server 端点合并后的得分矩阵（cells: {no: {score, max}}）。
+    """
     nos = [it["no"] for it in standard]
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["学生名"] + [f"题{no}" for no in nos] + ["总分", "正确率"])
-    for row in result["rows"]:
-        cells = ["1" if row["answers"][no] else "0" for no in nos]
+    rows = result["rows"] if "rows" in result else result.get("score_rows", [])
+    for row in rows:
+        cells = []
+        for no in nos:
+            v = row["answers"].get(no)
+            if isinstance(v, dict):
+                cells.append(str(v.get("score", 0)))
+            else:
+                cells.append("1" if v else "0")
         rate = f"{round(row['score'] / row['max'] * 100, 1)}%" if row["max"] else "0%"
         writer.writerow([_csv_safe_name(row["name"])] + cells + [str(row["score"]), rate])
     return "\ufeff" + buf.getvalue()
 
 
-def build_grade_report(standard: list[dict[str, Any]], result: dict[str, Any], answer_text: str = "") -> str:
-    """批改汇总 .md：明细表 + 统计 + 高频错题。"""
+def build_grade_report(standard: list[dict[str, Any]], result: dict[str, Any]) -> str:
+    """批改汇总 .md：明细表 + 统计 + 高频错题 + 主观题理由（AI 判分标注）。"""
     stats = result["stats"]
     nos = [it["no"] for it in standard]
+    rows = result["rows"] if "rows" in result else result.get("score_rows", [])
+    subjective = {it["no"] for it in standard if it["type"] in ("essay", "code")}
     lines = [
         "# 班级批改汇总",
         "",
@@ -243,12 +387,21 @@ def build_grade_report(standard: list[dict[str, Any]], result: dict[str, Any], a
         "| 学生 | " + " | ".join(f"题{no}" for no in nos) + " | 总分 | 正确率 |",
         "|------|" + "|".join("---" for _ in nos) + "|------|--------|",
     ]
-    for row in result["rows"]:
-        cells = ["✅" if row["answers"][no] else "❌" for no in nos]
+    for row in rows:
+        cells = []
+        for no in nos:
+            v = row["answers"].get(no)
+            if isinstance(v, dict):
+                if v.get("graded") is False:
+                    cells.append("⏳")
+                else:
+                    cells.append(str(v.get("score", 0)))
+            else:
+                cells.append("✅" if v else "❌")
         rate = f"{round(row['score'] / row['max'] * 100, 1)}%" if row["max"] else "0%"
         lines.append(f"| {row['name']} | " + " | ".join(cells) + f" | {row['score']} | {rate} |")
-    lines += ["", "## 高频错题", ""]
-    if stats["top_wrong"]:
+    lines += ["", "## 高频错题（客观题）", ""]
+    if stats.get("top_wrong"):
         for item in stats["top_wrong"]:
             std = next((it for it in standard if it["no"] == item["no"]), None)
             ans = " / ".join(std["answers"]) if std else ""
@@ -257,7 +410,20 @@ def build_grade_report(standard: list[dict[str, Any]], result: dict[str, Any], a
             )
     else:
         lines.append("无（无人答错）。")
-    if any(it["type"] == "essay" for it in standard):
+    if subjective:
+        lines += ["", "## 主观题评分理由（AI 判分，可人工复核）", ""]
+        for row in rows:
+            reasons = []
+            for no in nos:
+                if no not in subjective:
+                    continue
+                v = row["answers"].get(no)
+                if isinstance(v, dict):
+                    tag = "⏳ 待人工" if v.get("graded") is False else f"{v.get('score', 0)} 分"
+                    why = v.get("reason", "")
+                    reasons.append(f"题{no}：{tag}" + (f"（{why}）" if why else ""))
+            if reasons:
+                lines.append(f"- **{row['name']}**：" + "；".join(reasons))
         lines.append("")
-        lines.append("> 问答题为关键词判分（标准答案关键词覆盖率 ≥ 60% 判对）。")
+        lines.append("> 主观题（简答/程序）为 AI 语义判分：与标准答案对比要点给分，可人工复核调整。")
     return "\n".join(lines)

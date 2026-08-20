@@ -65,6 +65,7 @@ from luna_agent.teaching.grader import (
     parse_answer_sheet,
     parse_standard,
 )
+from luna_agent.teaching.ai_grading import BATCH_SIZE, grade_essay_batch
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +259,9 @@ def _compose_attachment_message(attachments: list[str], message: str) -> tuple[b
 # ── 安全中间件（v2.9）：速率限制 → token 认证 → CSP 头 ─────────────────
 
 _AUTH_WHITELIST = {"/", "/api/login", "/api/register"}
+# 批量上传豁免限流：试卷批改一次上传几十份，120/min 配额会被瞬间打满（429 静默丢文件）；
+# 端点本身有特权门控，防滥用。2026-08-21 实测「几十人试卷只成功 4 人」根因。
+_RATE_LIMIT_WHITELIST = {"/api/toolbox/upload-sheet"}
 
 
 @app.middleware("http")
@@ -285,7 +289,7 @@ async def security_middleware(request: Request, call_next):
         _request_user.set("default")
 
     # 2. 速率限制（仅 API；key：已认证用户 → uid，匿名/白名单 → IP）
-    if path.startswith("/api/"):
+    if path.startswith("/api/") and path not in _RATE_LIMIT_WHITELIST:
         key = uid or ip
         if not _rate_limiter.allow(key):
             return JSONResponse({"ok": False, "error": "请求过于频繁，请稍后再试"}, status_code=429)
@@ -948,6 +952,37 @@ def toolbox_exam(req: ExamRequest) -> dict:
     return {"ok": False, "error": exam}
 
 
+def _short_student_name(fname: str) -> str:
+    """学生名规范化（AI 判分需短名）：提取「学号+姓名」；失败截断文件名。"""
+    stem = fname.rsplit(".", 1)[0]
+    m = re.search(r"(\d{6,}[\u4e00-\u9fa5]+)", stem)
+    if m:
+        return m.group(1)
+    m2 = re.search(r"([\u4e00-\u9fa5]{2,4})$", stem)
+    if m2:
+        return m2.group(1)
+    return stem[:24]
+
+
+@app.post("/api/toolbox/upload-sheet")
+async def toolbox_upload_sheet(file: UploadFile = File(...)) -> dict:
+    """试卷批改专用上传（v2.19）：班级答题卷/标准答案批量导入。
+
+    与 /api/upload 的区别：豁免全局限流（一次上传几十份，120/min 配额会被打满），
+    且不占用「单条消息附件」语义；特权门控防滥用；校验链（扩展名/大小/提取）复用。
+    """
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可使用教学工具箱"}
+    up_cfg = _upload_config()
+    if not up_cfg.get("enabled", True):
+        return {"ok": False, "error": "上传功能未启用（config.yaml upload.enabled）"}
+    data = await file.read()
+    ok, result, meta = save_upload(str(_uploads_dir()), file.filename or "未命名", data, up_cfg)
+    if not ok:
+        return {"ok": False, "error": result}
+    return {"ok": True, **meta}
+
+
 @app.post("/api/toolbox/grade")
 def toolbox_grade(req: GradeRequest) -> dict:
     """批量批改：标准答案（文件或文本）+ 班级答题卷文件夹（每生一份 md）→ 判定 + 成绩单 + 报告。仅特权用户。"""
@@ -968,6 +1003,7 @@ def toolbox_grade(req: GradeRequest) -> dict:
     if not standard:
         return {"ok": False, "error": "标准答案为空或格式不正确（答题卷同款：1. A；可选 |choice 等类型标注）"}
     sheets = []
+    seen_names: set[str] = set()
     for f in req.files:
         path = upload_text_path(str(_uploads_dir()), f.file_id)
         if path is None:
@@ -976,12 +1012,65 @@ def toolbox_grade(req: GradeRequest) -> dict:
             text = path.read_text(encoding="utf-8")
         except OSError:
             continue
-        sheets.append({"name": f.name or f.file_id, "answers": parse_answer_sheet(text)})
+        name = _short_student_name(f.name or f.file_id)
+        if name in seen_names:
+            continue  # 同名答题卷只判一次（前端重复选择文件夹/子目录递归的防御）
+        seen_names.add(name)
+        sheets.append({"name": name,
+                       "raw_name": f.name or f.file_id,
+                       "answers": parse_answer_sheet(text)})
     if not sheets:
         return {"ok": False, "error": "没有可批改的答题卷（文件缺失或格式不支持）"}
-    result = grade_sheets(standard, sheets)
-    csv_text = build_scores_csv(standard, result)
-    report = build_grade_report(standard, result)
+    # 客观/主观分流：客观程序化真值；主观（essay/code）LLM 语义判分
+    subjective = [it for it in standard if it["type"] in ("essay", "code")]
+    objective = [it for it in standard if it["type"] not in ("essay", "code")]
+    obj_map: dict[str, dict[int, bool]] = {}
+    obj_stats: dict = {"top_wrong": []}
+    if objective:
+        obj_result = grade_sheets(objective, sheets)
+        obj_map = {r["name"]: r["answers"] for r in obj_result["rows"]}
+        obj_stats = obj_result["stats"]
+    subj_result: dict[str, dict[int, dict]] = {}
+    if subjective:
+        subj_result = grade_essay_batch(get_agent().llm, subjective, sheets)
+    # 合并得分矩阵（每题得分制：客观 0/分值，主观 0..分值）
+    score_rows: list[dict[str, Any]] = []
+    for sheet in sheets:
+        name = sheet["name"]
+        cells: dict[int, dict[str, Any]] = {}
+        total = 0
+        max_total = 0
+        for it in standard:
+            max_total += it["score"]
+            if it["type"] in ("essay", "code"):
+                g = subj_result.get(name, {}).get(it["no"], {"score": 0, "reason": "待人工", "graded": False})
+                cells[it["no"]] = g
+                total += g.get("score", 0)
+            else:
+                ok = bool(obj_map.get(name, {}).get(it["no"], False))
+                cells[it["no"]] = {"score": it["score"] if ok else 0, "max": it["score"], "graded": True}
+                total += it["score"] if ok else 0
+        score_rows.append({"name": name, "answers": cells, "score": total, "max": max_total})
+    score_rows.sort(key=lambda r: -r["score"])
+    n = len(score_rows)
+    max_total = max((r["max"] for r in score_rows), default=1)
+    manual_cnt = sum(
+        1 for r in score_rows for v in r["answers"].values()
+        if isinstance(v, dict) and v.get("graded") is False
+    )
+    stats = {
+        "n": n,
+        "avg_score": round(sum(r["score"] for r in score_rows) / n, 1) if n else 0,
+        "max_score": max_total,
+        "full_marks": sum(1 for r in score_rows if r["max"] and r["score"] >= r["max"]),
+        "pass_rate": round(sum(1 for r in score_rows if r["score"] >= max_total * 0.6) / n * 100, 1) if n else 0,
+        "top_wrong": obj_stats.get("top_wrong", []),
+        "manual_count": manual_cnt,
+        "subjective_count": len(subjective) * n,
+    }
+    result = {"rows": score_rows, "stats": stats}
+    csv_text = build_scores_csv(standard, {"rows": score_rows})
+    report = build_grade_report(standard, {"rows": score_rows, "stats": stats})
     csv_name = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.csv"
     report_name = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.md"
     # 双产物原子写：report 失败时清理已落盘的 CSV，不留孤儿产物
@@ -997,17 +1086,25 @@ def toolbox_grade(req: GradeRequest) -> dict:
         return {"ok": False, "error": f"产物落盘失败: {e}"}
     get_agent()._audit.record(
         "toolbox_grade", target=f"{len(sheets)} 人",
-        detail={"n": result["stats"]["n"], "questions": len(standard)},
+        detail={"n": stats["n"], "questions": len(standard),
+                "subjective_calls": ((len(sheets) + BATCH_SIZE - 1) // BATCH_SIZE) if subjective else 0,
+                "manual": manual_cnt},
     )
     return {
         "ok": True,
-        "stats": result["stats"],
+        "stats": stats,
         "rows": [
-            {"name": r["name"], "answers": {str(k): v for k, v in r["answers"].items()},
-             "score": r["score"], "max": r["max"]}
-            for r in result["rows"]
+            {
+                "name": r["name"],
+                "answers": {str(k): {"score": v.get("score", 0), "graded": v.get("graded", True),
+                                     "reason": v.get("reason", "")}
+                            for k, v in r["answers"].items()},
+                "score": r["score"],
+                "max": r["max"],
+            }
+            for r in score_rows
         ],
-        "qmap": result["qmap"],
+        "qmap": {str(it["no"]): it["type"] for it in standard},
         "score_url": f"/data/generated/{csv_name}",
         "report_url": f"/data/generated/{report_name}",
     }

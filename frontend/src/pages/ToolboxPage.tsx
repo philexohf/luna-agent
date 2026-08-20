@@ -3,14 +3,14 @@ import { useNavigate } from 'react-router-dom'
 import { Alert, Button, Collapse, Input, InputNumber, Select, Statistic, Table, Tooltip, Upload } from 'antd'
 import { BarChartOutlined, CloseOutlined, CopyOutlined, DownloadOutlined, FilePptOutlined, FileTextOutlined, ReadOutlined, SolutionOutlined, ToolOutlined } from '@ant-design/icons'
 import { message } from 'antd'
-import { analyzeGrades, toolboxExam, toolboxGrade, toolboxLessonPlan, uploadFile, type GradeAnalysisStats, type GradeRow, type GradeStats } from '../api/endpoints'
+import { analyzeGrades, toolboxExam, toolboxGrade, toolboxLessonPlan, uploadSheet, type GradeAnalysisStats, type GradeRow, type GradeStats } from '../api/endpoints'
 import { renderMarkdownHtml } from '../lib/markdown'
 
 const TOOLS = [
-  { key: 'grades', label: '成绩分析', icon: <BarChartOutlined /> },
   { key: 'plan', label: '教案生成', icon: <ReadOutlined /> },
   { key: 'exam', label: '考试出卷', icon: <SolutionOutlined /> },
   { key: 'grade', label: '试卷批改', icon: <ToolOutlined /> },
+  { key: 'grades', label: '成绩分析', icon: <BarChartOutlined /> },
   { key: 'ppt', label: '教案 → PPT', icon: <FilePptOutlined />, soon: true },
   { key: 'html', label: '文档 → HTML', icon: <FileTextOutlined />, soon: true },
 ]
@@ -286,9 +286,8 @@ const ANSWER_EXAMPLE = `# 标准答案（与答题卷同款格式，可选类型
 5. 光合作用,叶绿体,二氧化碳 | essay | score:2
 6. C`
 
-/** 批量批改：标准答案文件 + 班级答题卷文件夹（每生一份 md）→ 判定 + 成绩单 csv + 报告。 */
+/** 批量批改：班级答题卷文件夹 + 标准答案文件（左栏）→ 批阅结果（右栏）。 */
 function GradeCard() {
-  const [answerText, setAnswerText] = useState('')
   const [answerFile, setAnswerFile] = useState<{ file_id: string; name: string } | null>(null)
   const [files, setFiles] = useState<{ file_id: string; name: string }[]>([])
   const [uploading, setUploading] = useState(false)
@@ -301,20 +300,49 @@ function GradeCard() {
 
   const onFiles = async (fileList: File[]) => {
     setUploading(true)
-    const uploaded: { file_id: string; name: string }[] = []
-    for (const f of fileList) {
-      const r = await uploadFile(f)
-      if (r.ok && r.file_id) uploaded.push({ file_id: r.file_id, name: f.name })
+    try {
+      const pending: File[] = []
+      const seen = new Set(files.map((f) => f.name)) // 与已上传去重
+      for (const f of fileList) {
+        if (seen.has(f.name)) continue // 同名文件只上传一次（重复选文件夹/子目录递归）
+        seen.add(f.name)
+        pending.push(f)
+      }
+      const uploaded: { file_id: string; name: string }[] = []
+      const failed: string[] = []
+      // 并发上传（每批 5 个）：几十份试卷串行太慢且窗口长
+      for (let i = 0; i < pending.length; i += 5) {
+        const batch = pending.slice(i, i + 5)
+        const results = await Promise.all(batch.map((f) => uploadSheet(f)))
+        results.forEach((r, j) => {
+          const name = batch[j].name
+          if (r.ok && r.file_id) uploaded.push({ file_id: r.file_id, name })
+          else failed.push(`${name}（${r.error || '上传失败'}）`)
+        })
+      }
+      if (uploaded.length) {
+        // 统一去重后写入（防御并发/历史重复项）
+        setFiles((prev) => {
+          const byName = new Map<string, { file_id: string; name: string }>()
+          for (const f of [...prev, ...uploaded]) byName.set(f.name, f)
+          return Array.from(byName.values())
+        })
+        message.success(`已上传 ${uploaded.length} 份答题卷（重复文件已跳过）`)
+      } else {
+        message.info('没有新文件（已上传过）')
+      }
+      if (failed.length) {
+        message.error(`以下文件上传失败（${failed.length} 份）：${failed.slice(0, 3).join('；')}${failed.length > 3 ? '…' : ''}`)
+      }
+    } finally {
+      setUploading(false)
     }
-    setFiles((prev) => [...prev, ...uploaded])
-    setUploading(false)
-    if (uploaded.length) message.success(`已上传 ${uploaded.length} 份答题卷`)
   }
 
   const onAnswerFile = async (file: File) => {
     setUploading(true)
     try {
-      const r = await uploadFile(file)
+      const r = await uploadSheet(file)
       if (r.ok && r.file_id) {
         setAnswerFile({ file_id: r.file_id, name: file.name })
         message.success(`标准答案已导入：${file.name}`)
@@ -331,16 +359,17 @@ function GradeCard() {
       message.warning('请先上传答题卷文件夹')
       return
     }
-    if (!answerFile && !answerText.trim()) {
-      message.warning('请先导入标准答案文件（或粘贴文本）')
+    if (!answerFile) {
+      message.warning('请先导入标准答案文件')
       return
     }
     setLoading(true)
     try {
+      const dedup = Array.from(new Map(files.map((f) => [f.name, f])).values())
       const r = await toolboxGrade({
-        answer: answerText,
-        answer_file_id: answerFile?.file_id ?? '',
-        files,
+        answer: '',
+        answer_file_id: answerFile.file_id,
+        files: dedup,
       })
       if (!r.ok) {
         message.error(r.error || '批改失败')
@@ -358,13 +387,21 @@ function GradeCard() {
   }
 
   const qnos = useMemo(() => Object.keys(qmap).map(Number).sort((a, b) => a - b), [qmap])
+  const subjective = useMemo(() => new Set(Object.entries(qmap).filter(([, t]) => t === 'essay' || t === 'code').map(([no]) => Number(no))), [qmap])
   const columns = [
-    { title: '学生', dataIndex: 'name', key: 'name', fixed: 'left' as const, width: 90 },
+    { title: '学生', dataIndex: 'name', key: 'name', fixed: 'left' as const, width: 110 },
     ...qnos.map((no) => ({
-      title: `题${no}`,
+      title: subjective.has(no) ? `题${no}*` : `题${no}`,
       key: String(no),
-      width: 46,
-      render: (_: unknown, r: GradeRow) => (r.answers[String(no)] === true ? '✅' : '❌'),
+      width: 52,
+      render: (_: unknown, r: GradeRow) => {
+        const v = r.answers[String(no)]
+        if (!v) return '—'
+        if (subjective.has(no)) {
+          return v.graded ? <span className="font-bold">{v.score}</span> : <span className="text-dim">⏳</span>
+        }
+        return v.score > 0 ? '✅' : '❌'
+      },
     })),
     {
       title: '总分',
@@ -381,53 +418,15 @@ function GradeCard() {
   ]
 
   return (
-    <div className="space-y-3">
-      <div className="grid gap-3 md:grid-cols-2">
-        <div className="space-y-2">
-          <div className="text-sm font-bold text-text">标准答案文件（与答题卷同款格式）</div>
-          <Upload.Dragger
-            accept=".md,.txt"
-            maxCount={1}
-            disabled={uploading || loading}
-            showUploadList={false}
-            beforeUpload={(file) => {
-              void onAnswerFile(file as unknown as File)
-              return false
-            }}
-          >
-            <p className="text-3xl">📄</p>
-            <p className="text-text">导入标准答案文件（.md/.txt）</p>
-            <p className="text-xs text-dim">格式与答题卷相同：1. A；可选项型标注：1. A | choice</p>
-          </Upload.Dragger>
-          {answerFile ? (
-            <div className="flex items-center justify-between rounded-md border border-border bg-panel p-2 text-xs">
-              <span className="text-accent">✅ {answerFile.name}</span>
-              <Button size="small" type="link" className="!p-0" onClick={() => setAnswerFile(null)}>
-                移除
-              </Button>
-            </div>
-          ) : (
-            <details className="text-xs text-dim">
-              <summary>格式示例（未标注类型时自动识别：A-D→选择，对/错→判断，逗号关键词→问答）</summary>
-              <pre className="mt-1 overflow-x-auto rounded-md border border-border bg-panel p-2 font-mono text-[10px]">{ANSWER_EXAMPLE}</pre>
-            </details>
-          )}
-          <div className="text-xs text-dim">或直接粘贴标准答案文本（可选，与文件二选一）：</div>
-          <textarea
-            value={answerText}
-            onChange={(e) => setAnswerText(e.target.value)}
-            rows={3}
-            className="w-full rounded-md border border-border bg-panel p-3 font-mono text-xs text-text"
-            placeholder={'1. A | choice\n2. 对 | judge\n3. 3.14/π | blank'}
-            aria-label="标准答案文本"
-          />
-        </div>
-        <div className="space-y-2">
+    <div className="flex items-start gap-3">
+      {/* 左栏：上传区 */}
+      <div className="sticky top-0 flex w-80 shrink-0 flex-col gap-3 self-start">
+        <div className="space-y-2 rounded-lg border border-border bg-panel p-3">
           <div className="text-sm font-bold text-text">班级答题卷文件夹</div>
           <Upload.Dragger
             directory
             multiple
-            accept=".md,.txt"
+            accept=".md,.txt,.docx"
             disabled={uploading || loading}
             showUploadList={false}
             beforeUpload={(_file, fileList) => {
@@ -436,11 +435,10 @@ function GradeCard() {
             }}
           >
             <p className="text-3xl">📁</p>
-            <p className="text-text">选择班级文件夹（每生一份 .md 答题卷）</p>
-            <p className="text-xs text-dim">文件名=学生名；答题卷格式：1. A / 2. 对 / 3. 3.14 / 4. 问答题答案</p>
+            <p className="text-text">选择班级文件夹（.md / .docx 格式）</p>
           </Upload.Dragger>
           {files.length > 0 && (
-            <div className="max-h-40 overflow-y-auto rounded-md border border-border bg-panel p-2 text-xs">
+            <div className="max-h-48 overflow-y-auto rounded-md border border-border bg-panel p-2 text-xs">
               {files.map((f) => (
                 <div key={f.file_id} className="text-dim">
                   {f.name}
@@ -452,51 +450,103 @@ function GradeCard() {
             </div>
           )}
         </div>
-      </div>
-      <Button type="primary" icon={<ToolOutlined />} loading={loading || uploading} onClick={() => void run()}>
-        开始批改
-      </Button>
-      {stats && (
-        <div className="space-y-3 rounded-lg border border-border bg-panel p-4">
-          <div className="grid grid-cols-3 gap-3 sm:grid-cols-5">
-            <Statistic title="人数" value={stats.n} />
-            <Statistic title="平均分" value={stats.avg_score} suffix={`/${stats.max_score}`} />
-            <Statistic title="满分" value={stats.full_marks} />
-            <Statistic title="及格率" value={stats.pass_rate} suffix="%" />
-            <Statistic title="题数" value={Object.keys(qmap).length} />
-          </div>
-          {rows.length > 0 && (
-            <Table<GradeRow>
-              size="small"
-              rowKey="name"
-              columns={columns}
-              dataSource={rows}
-              pagination={false}
-              scroll={{ x: true }}
-            />
-          )}
-          {stats.top_wrong.length > 0 && (
-            <Alert
-              type="warning"
-              showIcon
-              message="高频错题"
-              description={stats.top_wrong.map((t) => `题${t.no}（${t.type}）${t.wrong} 人答错`).join('；')}
-            />
-          )}
-          <div className="flex gap-2">
-            {scoreUrl && (
-              <Button icon={<DownloadOutlined />} href={scoreUrl} download>
-                下载成绩单.csv
+        <div className="space-y-2 rounded-lg border border-border bg-panel p-3">
+          <div className="text-sm font-bold text-text">标准答案文件</div>
+          <Upload.Dragger
+            accept=".md,.txt,.docx"
+            maxCount={1}
+            disabled={uploading || loading}
+            showUploadList={false}
+            beforeUpload={(file) => {
+              void onAnswerFile(file as unknown as File)
+              return false
+            }}
+          >
+            <p className="text-3xl">📄</p>
+            <p className="text-text">导入标准答案文件（.md/.txt/.docx）</p>
+            <p className="text-xs text-dim">暂不支持图片答案判分，需手动处理。</p>
+          </Upload.Dragger>
+          {answerFile ? (
+            <div className="flex items-center justify-between rounded-md border border-border bg-panel p-2 text-xs">
+              <span className="truncate text-accent">✅ {answerFile.name}</span>
+              <Button size="small" type="link" className="!p-0" onClick={() => setAnswerFile(null)}>
+                移除
               </Button>
-            )}
-            {reportUrl && (
-              <Button icon={<DownloadOutlined />} href={reportUrl} download>
-                下载批改汇总.md
-              </Button>
-            )}
-          </div>
+            </div>
+          ) : (
+            <details className="text-xs text-dim">
+              <summary>格式示例（未标注类型时自动识别：A-D→选择，对/错→判断，逗号关键词→问答）</summary>
+              <pre className="mt-1 overflow-x-auto rounded-md border border-border bg-panel p-2 font-mono text-[10px]">{ANSWER_EXAMPLE}</pre>
+            </details>
+          )}
         </div>
-      )}
+        <Button type="primary" block icon={<ToolOutlined />} loading={loading || uploading} onClick={() => void run()}>
+          开始批改
+        </Button>
+      </div>
+      {/* 右栏：批阅结果 */}
+      <div className="min-w-0 flex-1 space-y-3">
+        {stats ? (
+          <div className="space-y-3 rounded-lg border border-border bg-panel p-4">
+            <div className="grid grid-cols-3 gap-3 sm:grid-cols-6">
+              <Statistic title="人数" value={stats.n} />
+              <Statistic title="平均分" value={stats.avg_score} suffix={`/${stats.max_score}`} />
+              <Statistic title="满分" value={stats.full_marks} />
+              <Statistic title="及格率" value={stats.pass_rate} suffix="%" />
+              <Statistic title="题数" value={Object.keys(qmap).length} />
+              {typeof stats.subjective_count === 'number' && stats.subjective_count > 0 && (
+                <Statistic
+                  title="主观题待人工"
+                  value={stats.manual_count ?? 0}
+                  suffix={`/${stats.subjective_count}`}
+                />
+              )}
+            </div>
+            {(stats.subjective_count ?? 0) > 0 && (
+              <Alert
+                type="info"
+                showIcon
+                message="主观题（简答/程序）为 AI 语义判分"
+                description="与标准答案对比要点给分，报告附评分理由可人工复核；⏳ 表示截图/空白作答无法判分，待人工。"
+              />
+            )}
+            {rows.length > 0 && (
+              <Table<GradeRow>
+                size="small"
+                rowKey="name"
+                columns={columns}
+                dataSource={rows}
+                pagination={false}
+                scroll={{ x: true }}
+              />
+            )}
+            {stats.top_wrong.length > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                message="高频错题（客观题）"
+                description={stats.top_wrong.map((t) => `题${t.no}（${t.type}）${t.wrong} 人答错`).join('；')}
+              />
+            )}
+            <div className="flex gap-2">
+              {scoreUrl && (
+                <Button icon={<DownloadOutlined />} href={scoreUrl} download>
+                  下载成绩单.csv
+                </Button>
+              )}
+              {reportUrl && (
+                <Button icon={<DownloadOutlined />} href={reportUrl} download>
+                  下载批改汇总.md
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="flex h-full min-h-[420px] items-center justify-center rounded-lg border border-dashed border-border bg-panel text-sm text-dim">
+            上传班级答题卷文件夹与标准答案文件后，点击「开始批改」，批阅结果显示在这里
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -532,11 +582,12 @@ export function ToolboxPage() {
           ))}
         </nav>
         <div className="flex-1 overflow-y-auto p-5">
-          <div className="mx-auto max-w-3xl space-y-4">
-            {active === 'grades' && <GradeAnalysisCard />}
-            {active === 'plan' && <LessonPlanCard />}
-            {active === 'exam' && <ExamCard />}
-            {active === 'grade' && <GradeCard />}
+          <div className="mx-auto max-w-5xl space-y-4">
+            {/* 各功能卡常驻挂载、hidden 切换：结果状态在切换间保留，直到退出工具箱页面 */}
+            <div className={active === 'plan' ? '' : 'hidden'}><LessonPlanCard /></div>
+            <div className={active === 'exam' ? '' : 'hidden'}><ExamCard /></div>
+            <div className={active === 'grade' ? '' : 'hidden'}><GradeCard /></div>
+            <div className={active === 'grades' ? '' : 'hidden'}><GradeAnalysisCard /></div>
             {TOOLS.find((t) => t.key === active)?.soon && (
               <Alert type="info" showIcon message="功能规划中" description="该功能将在后续版本提供。" />
             )}

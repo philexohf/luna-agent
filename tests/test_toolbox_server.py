@@ -155,6 +155,25 @@ def test_grade_endpoint_bad_answer(monkeypatch):
     assert "标准答案" in resp["error"]
 
 
+def test_upload_sheet_endpoint(monkeypatch, tmp_path):
+    """v2.19：批改专用上传不占附件语义、走特权门控与校验链。"""
+    from starlette.datastructures import UploadFile
+
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    _patch_env(monkeypatch, tmp_path)
+
+    up = UploadFile(filename="张三.md", file=io.BytesIO("1. A\n".encode("utf-8")))
+    resp = asyncio.run(server_mod.toolbox_upload_sheet(up))
+    assert resp["ok"] is True
+    assert resp["file_id"]
+    # 重复上传多份不检查数量（批改场景）
+    for i in range(5):
+        up = UploadFile(filename=f"学生{i}.md", file=io.BytesIO("1. B\n".encode("utf-8")))
+        resp = asyncio.run(server_mod.toolbox_upload_sheet(up))
+        assert resp["ok"] is True
+
+
 def test_toolbox_endpoints_privilege_gate(monkeypatch):
     """审核 P2-1：非特权用户（非 default/非管理员）被门控拒绝，不消耗 LLM/不触碰文件。"""
     fake = _fake_agent()

@@ -48,6 +48,35 @@ class TestSaveUpload:
         ok, err, _ = save_upload(str(tmp_path), "movie.mp4", b"data", CFG)
         assert not ok and "不支持的文件类型" in err
 
+    def test_docx_extract_paragraph_and_table(self, tmp_path):
+        """v2.18：Word 答题卷（段落 + 表格混合）按 body 顺序提取，试卷批改主流输入。"""
+        import io
+
+        from docx import Document
+
+        doc = Document()
+        doc.add_paragraph("# 答题卷 - 张三")
+        doc.add_paragraph("1. A")
+        table = doc.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "2. 对"
+        table.cell(0, 1).text = "3. 3.14"
+        table.cell(1, 0).text = "4. 光合作用释放氧气"
+        table.cell(1, 1).text = "5. C"
+        buf = io.BytesIO()
+        doc.save(buf)
+        ok, fid, meta = save_upload(str(tmp_path), "答题卷.docx", buf.getvalue(), CFG)
+        assert ok and meta["ext"] == ".docx"
+        text = upload_text_path(str(tmp_path), fid).read_text(encoding="utf-8")
+        assert "# 答题卷 - 张三" in text
+        assert "1. A" in text
+        # 表格单元格按行列提取且保持顺序
+        assert text.index("2. 对") < text.index("3. 3.14") < text.index("4. 光合作用释放氧气") < text.index("5. C")
+
+    def test_docx_corrupt_rejected(self, tmp_path):
+        ok, err, meta = save_upload(str(tmp_path), "坏.docx", b"not a real docx file", CFG)
+        assert not ok
+        assert meta is None
+
     def test_pdf_extract(self, tmp_path, monkeypatch):
         class FakePage:
             def extract_text(self):

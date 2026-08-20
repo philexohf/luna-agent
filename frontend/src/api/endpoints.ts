@@ -248,6 +248,27 @@ export async function analyzeGrades(file: File): Promise<AnalyzeGradesResult> {
 export const toolboxLessonPlan = (body: { subject: string; stage: string; topic: string }) =>
   apiPost<{ ok: boolean; error?: string; plan?: string }>('/api/toolbox/lesson-plan', body)
 
+/** 试卷批改专用上传（豁免限流，一次可传几十份）。 */
+export async function uploadSheet(file: File): Promise<{ ok: boolean; error?: string; file_id?: string; name?: string }> {
+  const form = new FormData()
+  form.append('file', file)
+  const headers = new Headers()
+  const token = getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const resp = await fetch('/api/toolbox/upload-sheet', { method: 'POST', headers, body: form })
+  if (!resp.ok) {
+    let message = `HTTP ${resp.status}`
+    try {
+      const d = await resp.json()
+      message = d.error || message
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, error: message }
+  }
+  return (await resp.json()) as { ok: boolean; file_id: string; name: string }
+}
+
 export const toolboxExam = (body: { subject: string; count: number; kind: string }) =>
   apiPost<{ ok: boolean; error?: string; exam?: string; answer?: string }>('/api/toolbox/exam', body)
 
@@ -258,11 +279,19 @@ export interface GradeStats {
   full_marks: number
   pass_rate: number
   top_wrong: Array<{ no: number; wrong: number; type: string }>
+  manual_count?: number
+  subjective_count?: number
+}
+
+export interface GradeCell {
+  score: number
+  graded: boolean
+  reason?: string
 }
 
 export interface GradeRow {
   name: string
-  answers: Record<string, boolean>
+  answers: Record<string, GradeCell>
   score: number
   max: number
 }
