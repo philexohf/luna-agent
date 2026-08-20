@@ -190,12 +190,13 @@ class TestFinishReasonTermination:
         assert llm.calls == 1
 
     def test_finish_reason_captured_in_step_result(self, tmp_path, monkeypatch):
-        """_stream_turn 三元组返回 finish_reason（供上层判定与可观测）。"""
+        """_stream_turn 四元组返回 finish_reason（供上层判定与可观测）。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         llm = self.ScriptedLLM([[_finish_text_chunk("ok", "stop")]])
         agent.llm = llm
-        _, _, finish = agent._stream_turn(lambda _: None)
+        _, _, finish, reasoning = agent._stream_turn(lambda _: None)
         assert finish == "stop"
+        assert reasoning == ""
 
     def _incomplete_tc_chunk(self, finish_reason):
         incomplete = SimpleNamespace(

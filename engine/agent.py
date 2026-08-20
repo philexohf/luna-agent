@@ -359,8 +359,8 @@ class AgentCore:
         self, on_text: Callable[[str], None], allow_tools: bool = True,
         on_reason: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
-    ) -> tuple[dict[int, dict[str, Any]], str, str]:
-        """发起一次 LLM 调用，流式收集文本、tool_calls 与 finish_reason。"""
+    ) -> tuple[dict[int, dict[str, Any]], str, str, str]:
+        """发起一次 LLM 调用，流式收集文本、tool_calls、reasoning 与 finish_reason。"""
         self._repair_messages()
         outbound = self._repair_list(list(self._outbound_messages()))
         messages = [{"role": "system", "content": self.system_prompt}, *outbound]
@@ -368,6 +368,7 @@ class AgentCore:
         response = self.llm.chat_stream(messages, tools=tools)
         tool_calls: dict[int, dict[str, Any]] = {}
         text_parts: list[str] = []
+        reasoning_parts: list[str] = []
         finish_reason = ""
         for chunk in response:
             if cancel_event is not None and cancel_event.is_set():
@@ -382,8 +383,12 @@ class AgentCore:
             if delta.content:
                 text_parts.append(delta.content)
                 on_text(delta.content)
-            elif getattr(delta, "reasoning_content", None) and on_reason is not None:
-                on_reason(delta.reasoning_content)
+            # reasoning_content 无条件收集：deepseek 推理模型要求多轮对话原样回传，
+            # 否则 400 invalid_request_error（2026-08-20 实测 v4-flash 多轮工具调用触发）
+            if getattr(delta, "reasoning_content", None):
+                reasoning_parts.append(delta.reasoning_content)
+                if on_reason is not None:
+                    on_reason(delta.reasoning_content)
             if getattr(delta, "tool_calls", None):
                 for tc in delta.tool_calls:
                     slot = tc.index
@@ -396,7 +401,7 @@ class AgentCore:
                         entry["arguments"] += tc.function.arguments
         if finish_reason == "length":
             self.logger.warning("LLM 输出被 max_tokens 截断（finish_reason=length）")
-        return tool_calls, "".join(text_parts), finish_reason
+        return tool_calls, "".join(text_parts), finish_reason, "".join(reasoning_parts)
 
     def _is_context_overflow_error(self, exc: Exception) -> bool:
         """判定 provider 错误是否为上下文超限类（可恢复：prune+压缩后重试）。"""
@@ -414,7 +419,7 @@ class AgentCore:
         self, on_text: Callable[[str], None], allow_tools: bool = True,
         on_reason: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
-    ) -> tuple[dict[int, dict[str, Any]], str, str]:
+    ) -> tuple[dict[int, dict[str, Any]], str, str, str]:
         """_stream_turn + 上下文超限恢复闭环。"""
         try:
             return self._stream_turn(on_text, allow_tools=allow_tools, on_reason=on_reason, cancel_event=cancel_event)
@@ -442,12 +447,16 @@ class AgentCore:
         """注入 system 纠正/引导消息（统一入口：doom-loop 纠正 / 强制收尾 / 调试重试）。"""
         self.messages.append({"role": "system", "content": text})
 
-    def _append_assistant(self, text: str, tool_calls: dict[int, dict[str, Any]]) -> None:
+    def _append_assistant(self, text: str, tool_calls: dict[int, dict[str, Any]], reasoning: str = "") -> None:
         valid = [tc for tc in tool_calls.values() if tc["id"] and tc["name"]]
         if not (text and text.strip()) and not valid:
             self.logger.warning("跳过空 assistant 消息（无文本且无有效 tool_calls）")
             return
         assistant_msg: dict[str, Any] = {"role": "assistant", "content": text or None}
+        # 思考模型（deepseek v4）要求：assistant 消息的 reasoning_content 多轮对话原样回传，
+        # 否则 400。仅当本轮确实收到推理内容才写入该字段——非思考模型天然无此字段，不受影响。
+        if reasoning:
+            assistant_msg["reasoning_content"] = reasoning
         if valid:
             assistant_msg["tool_calls"] = [
                 {
@@ -934,7 +943,7 @@ class AgentCore:
                 self.logger.warning("pre-step hook 异常（%s）", hook_name)
         if corrections:
             self._inject_correction("\n".join(corrections))
-        tool_calls, text, finish_reason = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+        tool_calls, text, finish_reason, reasoning = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             return _StepResult(text="", tool_calls={}, run_failure=None)
         incomplete = [k for k, v in tool_calls.items() if not (v["id"] and v["name"])]
@@ -944,7 +953,7 @@ class AgentCore:
                 len(incomplete), finish_reason or "无",
             )
             tool_calls = {k: v for k, v in tool_calls.items() if v["id"] and v["name"]}
-        self._append_assistant(text, tool_calls)
+        self._append_assistant(text, tool_calls, reasoning=reasoning)
         if text and text.strip():
             self._trace_event(
                 "assistant_msg",
@@ -985,6 +994,7 @@ class AgentCore:
         # 终步才返回用户。finally 保证任何退出路径都清零流程——组件无残留、无跨轮泄漏。
         # 无流程时本循环与引入前逐字等价（自由模式零影响）。
         chain_active = self._chain is not None and self._chain.active
+        my_chain = self._chain  # 本线程承载的运行时（并发下可能已被同用户新请求替换）
         try:
             for turn_idx in range(turn_start, self.max_turns):
                 if cancel_event is not None and cancel_event.is_set():
@@ -1095,7 +1105,12 @@ class AgentCore:
             on_text(msg)
             return msg
         finally:
-            if chain_active and self._chain is not None:
+            # 只清理本线程承载的链：同用户新消息解锁旧流后，旧 worker 的 finally 与
+            # 新 worker 并发执行——此时 self._chain 可能已是新请求激活的 runtime，
+            # 若按 active 条件清理会清掉新链，导致新 worker 在 delay 等待处访问
+            # None._chain（2026-08-20 实测 NoneType: delay_pending）。
+            # 旧链的清理由新请求的 set_chain（激活前先 clear）兜底。
+            if chain_active and self._chain is not None and self._chain is my_chain:
                 self.clear_chain()
 
     def _finalize_turn_exhausted(
@@ -1115,14 +1130,14 @@ class AgentCore:
             "以及建议的下一步。"
         )
         self.logger.warning("轮次将尽，强制收尾（第 %d/%d 轮）", turn_idx + 1, self.max_turns)
-        final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
-        self._append_assistant(final_text, final_tool_calls)
+        final_tool_calls, final_text, _, final_reasoning = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+        self._append_assistant(final_text, final_tool_calls, reasoning=final_reasoning)
         if final_tool_calls:
             self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event)
             if cancel_event is not None and cancel_event.is_set():
                 return final_text or step.text
-            final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning, cancel_event=cancel_event)
-            self._append_assistant(final_text, final_tool_calls)
+            final_tool_calls, final_text, _, final_reasoning = self._stream_turn_recover(on_text, allow_tools=False, on_reason=on_reasoning, cancel_event=cancel_event)
+            self._append_assistant(final_text, final_tool_calls, reasoning=final_reasoning)
             if not final_tool_calls:
                 return final_text or step.text
             self.logger.warning("收尾轮仍请求工具，强制以文本兜底")
@@ -1144,8 +1159,8 @@ class AgentCore:
             "现在必须停止重试。总结：1) 已尝试的方案 2) 失败原因 "
             "3) 建议下一步（可留给使用者手动执行）。"
         )
-        final_tool_calls, final_text, _ = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
-        self._append_assistant(final_text, final_tool_calls)
+        final_tool_calls, final_text, _, final_reasoning = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
+        self._append_assistant(final_text, final_tool_calls, reasoning=final_reasoning)
         if final_tool_calls:
             self._append_tool_results(final_tool_calls, on_tool=on_tool_cb, on_todo=on_todo, on_tool_start=on_tool_start, cancel_event=cancel_event)
             return "（调试已达上限，已请模型总结现状）"

@@ -300,7 +300,7 @@ export function LearnPage() {
             allowClear
             value={chain?.id ?? undefined}
             onChange={(v) => onChainSelect(v as string | undefined)}
-            style={{ width: 158 }}
+            style={{ width: 110 }}
             placeholder="教学链路"
             aria-label="教学链路"
             options={(chainTemplates?.templates ?? []).map((t) => ({
