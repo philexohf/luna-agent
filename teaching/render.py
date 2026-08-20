@@ -18,6 +18,7 @@ import uuid
 from typing import Any
 
 from luna_agent.engine.path_scope import validate_path_scope
+from luna_agent.engine.process_guard import apply_process_memory_limit
 
 MAX_CODE_CHARS = 4000
 DEFAULT_TIMEOUT = 15
@@ -26,6 +27,7 @@ MAX_INPUT_IMAGE_BYTES = 5 * 1024 * 1024
 TTL_SECONDS = 24 * 3600
 _MAX_OUTPUT_CHARS = 4000
 _PLOT_FILENAME = "plot_code.py"
+_MAX_RENDER_MEMORY = 1536 * 1024 * 1024  # 1.5GB：正常绘图富余，拦截 OOM 攻击
 
 _ALLOWED_ROOT_IMPORTS = {"matplotlib", "numpy", "pandas", "math", "random", "cmath", "scipy", "cv2"}
 # 输入图片扩展名白名单（svg 排除：可内嵌脚本，不进入展示管道）
@@ -166,6 +168,8 @@ def _run_plot_code(code: str, out_path: str, timeout: int, image_path: str | Non
                 encoding="utf-8",
                 errors="replace",
             )
+            # 内存上限（审核 P2）：超时只防死循环，不防 numpy 瞬时大分配 OOM 宿主
+            apply_process_memory_limit(proc, _MAX_RENDER_MEMORY)
         except FileNotFoundError:
             return False, "python 解释器不可用"
 

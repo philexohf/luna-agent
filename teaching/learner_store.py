@@ -85,8 +85,11 @@ class LearnerStore:
     def save_json(self, name: str, data: dict[str, Any]) -> None:
         p = self._json_path(name)
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, "w", encoding="utf-8") as f:
+        # 原子写（tmp + os.replace）：中途失败不留下损坏 JSON（审核 P3）
+        tmp = f"{p}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
 
     def append_chain_run(self, record: dict[str, Any]) -> str:
         """追加一次教学链路执行记录（chain-runs.json，保留最近 50 次）。

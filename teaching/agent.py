@@ -272,12 +272,16 @@ class TeachingAgent(AgentCore):
             self.state_machine.transit(target, reason=f"工具 {name} 确认完成")
 
     def _trace_event(self, event_type: str, summary: str, detail: dict[str, Any] | None = None, surface: str = "") -> None:
-        self.tracer.append(TraceEvent(
-            ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
-            event_type=event_type, surface=surface or "chat",
-            summary=summary,
-            detail=detail or {},
-        ))
+        try:
+            self.tracer.append(TraceEvent(
+                ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                event_type=event_type, surface=surface or "chat",
+                summary=summary,
+                detail=detail or {},
+            ))
+        except OSError as e:
+            # 磁盘写失败（满/权限）降级为日志，不中断对话（审核 P2：唯一裸奔的持久化路径）
+            self.logger.warning("L1 事件追踪落盘失败（%s）: %s", event_type, e)
 
     def _phase_denied_message(self, name: str) -> str:
         return f"工具 {name} 当前不可用（阶段: {self.phase}）。请改用当前可用的工具或切换阶段。"

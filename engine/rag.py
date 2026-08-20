@@ -200,23 +200,24 @@ class BGEEncoder:
     def _ensure(self) -> None:
         if self._model is not None:
             return
-        # 双检锁：warmup 后台线程与检索线程可能并发触发加载，只允许一个真正加载
         with self._lock:
+            # 双检锁：warmup 后台线程与检索线程可能并发触发加载——加载必须整体
+            # 在锁内完成，否则并发线程各加载一份模型（数 GB 内存，2026-08-20 审核 P2）。
             if self._model is not None:
                 return
-        import os as _os
+            import os as _os
 
-        # transformers 5.x 加载后仍会探测 adapter 文件（联网 HEAD），仅靠 local_files_only
-        # 无法完全拦截（huggingface_hub 仍会发 HEAD）。进程级禁用网络，彻底阻断。
-        for _k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE",
-                   "HF_EVALUATE_OFFLINE", "HF_TRAINER_OFFLINE", "HF_HUB_DISABLE_TELEMETRY"):
-            _os.environ.setdefault(_k, "1")
-        import torch
-        from transformers import AutoModel, AutoTokenizer
+            # transformers 5.x 加载后仍会探测 adapter 文件（联网 HEAD），仅靠 local_files_only
+            # 无法完全拦截（huggingface_hub 仍会发 HEAD）。进程级禁用网络，彻底阻断。
+            for _k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE",
+                       "HF_EVALUATE_OFFLINE", "HF_TRAINER_OFFLINE", "HF_HUB_DISABLE_TELEMETRY"):
+                _os.environ.setdefault(_k, "1")
+            import torch
+            from transformers import AutoModel, AutoTokenizer
 
-        self._tokenizer = AutoTokenizer.from_pretrained(self.model_name, local_files_only=True)
-        self._model = AutoModel.from_pretrained(self.model_name, local_files_only=True)
-        self._model.eval()
+            self._tokenizer = AutoTokenizer.from_pretrained(self.model_name, local_files_only=True)
+            self._model = AutoModel.from_pretrained(self.model_name, local_files_only=True)
+            self._model.eval()
 
     def encode(self, texts: list[str], batch_size: int = 32) -> list[list[float]]:
         """编码文本 → 归一化向量列表。供索引构建与 query 共用。"""
@@ -404,6 +405,8 @@ class KnowledgeBase:
         try:
             self.vector.add(texts)
         except Exception:  # noqa: BLE001 - 向量索引失败不阻断 BM25 可用
+            # 失败即替换为空向量索引：残留部分向量会让每次检索重复尝试加载模型（审核 P2）
+            self.vector = _EmptyVector()
             self._persist_bm25_only()
             return len(self.chunks)
         self._persist()

@@ -1247,7 +1247,6 @@ def browse_folder() -> dict:
 @app.post("/api/project")
 def set_project(req: ProjectRequest) -> dict:
     """切换教学项目：重建 agent（保留人格/阶段/API Key），对话与 RAG 索引重置。"""
-    global _agent
     path = (req.path or "").strip().strip('"').strip("'")
     if not path:
         return {"ok": False, "error": "项目路径不能为空"}

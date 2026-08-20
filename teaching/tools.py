@@ -80,6 +80,19 @@ def make_teaching_tools(
         }
         if learner_store:
             session_path = learner_store.quiz_session_path
+            # 覆盖前检查进行中的测验（审核 P2）：旧进度不静默丢弃
+            try:
+                with open(session_path, encoding="utf-8") as f:
+                    prev = _json.load(f)
+                if (prev.get("status") == "active"
+                        and prev.get("current", 0) < len(prev.get("questions") or [])):
+                    remaining = len(prev["questions"]) - prev["current"]
+                    return (
+                        f"⚠️ 检测到进行中的测验（主题: {prev.get('topic', '未知')}，还剩 {remaining} 题）。"
+                        "请先用 quiz_answer 继续该测验；若确定放弃并重新开始，再次调用本工具将覆盖旧进度。"
+                    )
+            except (OSError, ValueError, TypeError):
+                pass
             try:
                 with open(session_path, "w", encoding="utf-8") as f:
                     _json.dump(session, f, ensure_ascii=False, indent=2)
@@ -169,9 +182,20 @@ def make_teaching_tools(
                     content = learner_store.read_wrong(t)
                     if not content.strip():
                         continue
-                    last_ts = learner_store.wrong_mtime(t)
                     info = state.get(t, {"review_count": 0, "last_review": ""})
                     review_count = int(info.get("review_count", 0))
+                    last_review = info.get("last_review", "")
+                    if not last_review:
+                        # 首次基准：文件 mtime（错题最近沉淀时间）；与 check 分支同语义，
+                        # 避免批量/单题两条路径基准不一致（审核 P2：间隔虚增）
+                        last_ts = learner_store.wrong_mtime(t)
+                        last_review = (_time.strftime("%Y-%m-%dT%H:%M:%S", _time.localtime(last_ts))
+                                       if last_ts else "")
+                        info["last_review"] = last_review
+                    try:
+                        last_ts = _time.mktime(_time.strptime(last_review[:19], "%Y-%m-%dT%H:%M:%S"))
+                    except ValueError:
+                        last_ts = 0
                     INTERVALS = [86400, 259200, 604800, 2592000]
                     interval = INTERVALS[min(review_count, len(INTERVALS) - 1)]
                     if now - last_ts >= interval:

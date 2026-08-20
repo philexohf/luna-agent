@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from luna_agent.teaching.code import (  # noqa: E402
+    _validate_code,
     code_quiz_handler,
     code_run_handler,
     run_python_code,
@@ -77,6 +78,46 @@ class TestCodeRunHandler:
         out = code_run_handler({"code": "print(undefined_var)"})
         assert "执行失败" in out
         assert "NameError" in out
+
+
+class TestCodeSafetyAllowlist:
+    """审核 P1：ast 白名单封堵文件/网络/子进程/dunder 逃逸链（教学练习仍全量可用）。"""
+
+    def test_normal_teaching_code_passes(self):
+        cases = [
+            "total = 0\nfor i in range(5):\n    total += i\nprint(total)",
+            "print(input().upper())",  # input 教学合法（stdin 注入）
+            "nums = [x * 2 for x in range(3)]\nprint(nums)",
+            "import math\nprint(math.sqrt(16))",
+            "from random import randint\nprint(randint(1, 6))",
+            "import re\nprint(re.sub(r'\\d', '#', 'a1b2'))",
+            "print(''.join(str(i) for i in range(3)))",
+        ]
+        for code in cases:
+            assert _validate_code(code) is None, code
+
+    def test_file_access_blocked(self):
+        out = code_run_handler({"code": "print(open('api_key.json').read())"})
+        assert "未通过安全校验" in out
+        assert "open" in out
+
+    def test_import_blocked(self):
+        for code in ("import os\nprint(os.getcwd())", "import subprocess", "import socket"):
+            assert _validate_code(code) is not None, code
+
+    def test_dynamic_exec_blocked(self):
+        for code in ("eval('1+1')", "exec('x=1')", "compile('1', '<s>', 'eval')", "__import__('os')"):
+            assert _validate_code(code) is not None, code
+
+    def test_dunder_escape_blocked(self):
+        for code in ("print(''.__class__)", "print(().__class__.__mro__)", "print(vars())", "print(type('x', (), {}))"):
+            assert _validate_code(code) is not None, code
+
+    def test_getattr_escape_blocked(self):
+        assert _validate_code("print(getattr('', '__class__'))") is not None
+
+    def test_syntax_error_reported(self):
+        assert "语法错误" in (_validate_code("def f(:\n") or "")
 
 
 class TestCodeQuizHandler:

@@ -4,8 +4,12 @@
 代码行为的唯一可靠判定是「真的跑一遍」——严禁 LLM 读代码猜输出（历史上高频出错）。
 
 安全边界（2026-08-15）：临时目录 cwd + 超时 + 输出截断；容器沙箱落地后升级隔离（§17.2）。
+安全边界（2026-08-20 补）：执行前 ast 白名单校验（复用 render 校验模式）——封堵
+文件/网络/子进程/dunder 逃逸链。威胁链：恶意学员 prompt 诱导 LLM 生成恶意代码 →
+code_run 宿主解释器执行 → 读 api_key.json / 写宿主机（审核 P1）。
 """
 
+import ast
 import random
 import re
 import subprocess
@@ -14,9 +18,57 @@ import tempfile
 import threading
 from typing import Any
 
+from luna_agent.engine.process_guard import apply_process_memory_limit
+
 MAX_OUTPUT_CHARS = 4000
 DEFAULT_TIMEOUT = 5
 _CODE_FILENAME = "student_code.py"
+_MAX_STUDENT_MEMORY = 1536 * 1024 * 1024  # 1.5GB：教学代码富余，拦截 OOM 攻击
+
+# 允许导入的纯计算标准库（无一具备磁盘/网络/子进程能力）
+_ALLOWED_IMPORTS = {
+    "math", "random", "datetime", "time", "re", "string", "collections",
+    "itertools", "functools", "statistics", "decimal", "fractions",
+    "json", "copy", "textwrap", "bisect", "heapq", "operator",
+}
+# 危险内置/名字：文件、动态执行、逃逸辅助（input 放行——教学练习经 stdin 注入）
+_BLOCKED_NAMES = {
+    "open", "eval", "exec", "compile", "__import__", "breakpoint",
+    "getattr", "setattr", "delattr", "globals", "locals", "vars",
+    "type", "exit", "quit", "__builtins__", "__file__", "__loader__", "__spec__",
+}
+
+
+def _validate_code(code: str) -> str | None:
+    """ast 白名单校验：仅允许教学 Python（纯计算标准库 + 无逃逸）。通过返回 None。"""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as e:
+        return f"代码语法错误: {e.msg} (line {e.lineno})"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.split(".")[0] not in _ALLOWED_IMPORTS:
+                    return f"禁止导入模块: {a.name}（仅允许纯计算标准库：math/random/collections 等）"
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                return "禁止相对导入"
+            root = (node.module or "").split(".")[0]
+            if root not in _ALLOWED_IMPORTS:
+                return f"禁止导入模块: {node.module}（仅允许纯计算标准库）"
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in _BLOCKED_NAMES:
+                return f"禁止调用: {node.func.id}（代码执行仅用于教学练习，不允许文件/网络/系统操作）"
+            if isinstance(node.func, ast.Attribute):
+                # dunder 逃逸链：.__class__.__mro__[1].__subclasses__() 可拿任意类执行系统命令
+                if node.func.attr.startswith("__") and node.func.attr.endswith("__"):
+                    return f"禁止调用: .{node.func.attr}（教学代码禁止 dunder 访问）"
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("__") and node.attr.endswith("__"):
+                return f"禁止访问: .{node.attr}（教学代码禁止 dunder 访问）"
+        elif isinstance(node, ast.Name) and node.id in _BLOCKED_NAMES:
+            return f"禁止访问: {node.id}"
+    return None
 
 
 def _extract_traceback(err_text: str) -> str:
@@ -51,6 +103,8 @@ def run_python_code(code: str, input_text: str = "", timeout: int = DEFAULT_TIME
                 encoding="utf-8",
                 errors="replace",
             )
+            # 内存上限（审核 P2）：超时只防死循环，不防瞬时大分配 OOM 宿主
+            apply_process_memory_limit(proc, _MAX_STUDENT_MEMORY)
         except FileNotFoundError:
             return False, "python 解释器不可用"
 
@@ -114,6 +168,13 @@ def code_run_handler(args: dict[str, Any]) -> str:
         return "参数错误: 缺少 code"
     if str(args.get("language", "python")).lower() != "python":
         return "参数错误: 仅支持 Python（language='python'）"
+    err = _validate_code(code)
+    if err:
+        return (
+            f"[code-run] 代码未通过安全校验: {err}\n"
+            "[指令] 向学生解释原因：代码执行仅用于教学练习，文件读写/网络/系统调用不被允许，"
+            "请引导学生改用纯计算写法。"
+        )
     input_text = str(args.get("input", ""))
     try:
         timeout = int(args.get("timeout", DEFAULT_TIMEOUT))
