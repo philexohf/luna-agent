@@ -11,7 +11,6 @@ import threading
 import time
 from typing import Any, Callable
 
-from luna_agent.engine.orchestration import Chain  # 兼容 re-export（流程类型）
 from .compressor import ContextCompressor
 from .config import load_config
 from luna_agent.engine.context import agent_root, build_system_prompt, find_project_root
@@ -26,7 +25,7 @@ from .session import create_session_manager, migrate_legacy_sessions
 from luna_agent.engine.snapshot import SnapshotManager
 from luna_agent.engine.state import AgentState, TaskStateMachine
 from .tools import TodoList, Tool, make_tools  # 组合工厂（通用+教学，P7 正典位置）
-from luna_agent.engine.agent import AgentCore, _StepResult, _PROTECTED_HOOK_NAMES  # noqa: F401
+from luna_agent.engine.agent import AgentCore, _StepResult
 
 
 class TeachingAgent(AgentCore):
