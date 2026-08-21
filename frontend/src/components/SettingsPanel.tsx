@@ -20,7 +20,6 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
   const setBg = useUIStore((s) => s.setBg)
 
   const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: endpoints.settings, enabled: open })
-  const { data: personas } = useQuery({ queryKey: ['personas'], queryFn: endpoints.personas, enabled: open })
   const { data: usersData } = useQuery({
     queryKey: ['users'],
     queryFn: endpoints.users,
@@ -40,44 +39,9 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
   // API Key
   const [apiKey, setApiKey] = useState('')
 
-  // 导师导入
-  const [importText, setImportText] = useState('')
-
   // 学员管理
   const [newUser, setNewUser] = useState({ username: '', password: '' })
   const [adminSetup, setAdminSetup] = useState({ username: '', password: '' })
-
-  const doImport = async () => {
-    const text = importText.trim()
-    if (!text) {
-      message.warning('请粘贴 JSON 模板或 persona md 全文')
-      return
-    }
-    try {
-      const d = await endpoints.personasImport(text.startsWith('{') ? { json_template: text } : { markdown: text })
-      if (!d.ok) throw new Error(d.error || '导入失败')
-      message.success(`已导入「${d.name}」（${d.subject || '通用'}）`)
-      setImportText('')
-      qc.invalidateQueries({ queryKey: ['personas'] })
-    } catch (e) {
-      message.error((e as Error).message)
-    }
-  }
-
-  const doExport = async (pid: string) => {
-    try {
-      const d = await endpoints.personaExport(pid)
-      if (!d.ok || !d.markdown) throw new Error(d.error || '导出失败')
-      const blob = new Blob([d.markdown], { type: 'text/markdown' })
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = `${pid}.md`
-      a.click()
-      URL.revokeObjectURL(a.href)
-    } catch (e) {
-      message.error((e as Error).message)
-    }
-  }
 
   const doCreateUser = async () => {
     if (!newUser.username || newUser.password.length < 6) {
@@ -242,33 +206,6 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
       </Space>
 
       <Divider />
-      <Typography.Title level={5}>导师模板（自定义导师）</Typography.Title>
-      <Input.TextArea
-        rows={5}
-        value={importText}
-        onChange={(e) => setImportText(e.target.value)}
-        placeholder='JSON 示例：{"id":"historian","name":"史官","role":"导师","tagline":"通晓古今","subject":"历史","skills":[],"tools":[],"body":"人格正文..."}'
-      />
-      <Button className="mt-2" type="primary" onClick={doImport}>
-        导入导师
-      </Button>
-      <List
-        size="small"
-        dataSource={(personas?.personas ?? []).filter((p) => p.id === 'luna')}
-        renderItem={(p) => (
-          <List.Item
-            actions={[
-              <Button key="e" type="link" size="small" onClick={() => void doExport(p.id)}>
-                导出
-              </Button>,
-            ]}
-          >
-            {p.name}【{p.subject} · {p.role}】
-          </List.Item>
-        )}
-      />
-
-      <Divider />
       <Typography.Title level={5}>账号设置</Typography.Title>
       {settings?.auth.has_admin === false ? (
         <Space direction="vertical" className="w-full" size="small">
@@ -358,7 +295,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
 
       <Divider />
       <Button block onClick={() => navigate('/admin')}>
-        ⚙️ 管理后台（项目切换 / 审计轨迹）
+        ⚙️ 管理后台
       </Button>
     </Drawer>
   )

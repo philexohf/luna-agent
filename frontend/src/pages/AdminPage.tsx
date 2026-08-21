@@ -1,20 +1,22 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, Tooltip } from 'antd'
-import { CloseOutlined, FolderOpenOutlined, LinkOutlined, SafetyOutlined, UploadOutlined } from '@ant-design/icons'
+import { CloseOutlined, FolderOpenOutlined, LinkOutlined, SafetyOutlined, TeamOutlined, UploadOutlined } from '@ant-design/icons'
 import { AuditView, ProjectSwitcher } from '../components/AuditView'
 import { ChainManager } from '../components/ChainManager'
 import { UploadManager } from '../components/UploadManager'
+import { PersonaManager } from '../components/PersonaManager'
 
 const SECTIONS = [
   { key: 'project', label: '项目切换', icon: <FolderOpenOutlined /> },
   { key: 'chain', label: '教学链路', icon: <LinkOutlined /> },
   { key: 'uploads', label: '上传附件', icon: <UploadOutlined /> },
+  { key: 'personas', label: '导师模板', icon: <TeamOutlined /> },
   { key: 'audit', label: '安全审计', icon: <SafetyOutlined /> },
 ]
 
 /** 管理后台（v2.16 阶段 2；v2.24 布局重构——左侧分项导航，对齐教学工具箱）：
- *  项目切换 + 教学链路 + 附件管理 + 审计轨迹（学员管理在设置面板）。
+ *  项目切换 + 教学链路 + 附件管理 + 导师模板（v2.24 自设置面板迁入）+ 审计轨迹。
  *  各区块常驻挂载 + hidden 切换：切换时状态保留（同工具箱模式）。
  *  右上角 ✕ 关闭并返回学习页。 */
 export function AdminPage() {
@@ -55,6 +57,7 @@ export function AdminPage() {
             <div className={active === 'project' ? '' : 'hidden'}><ProjectSwitcher /></div>
             <div className={active === 'chain' ? '' : 'hidden'}><ChainManager /></div>
             <div className={active === 'uploads' ? '' : 'hidden'}><UploadManager /></div>
+            <div className={active === 'personas' ? '' : 'hidden'}><PersonaManager /></div>
             <div className={active === 'audit' ? '' : 'hidden'}><AuditView /></div>
           </div>
         </div>
