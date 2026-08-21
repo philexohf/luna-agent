@@ -33,7 +33,7 @@ import { VoiceInput } from '../components/VoiceInput'
 import { ChainStatusBadge } from '../components/ChainStatusBadge'
 import type { Persona } from '../api/types'
 
-const AVATAR = (id: string) => `/images/${id}.png`
+const AVATAR = (id: string) => `/resources/avatars/${id}.png`
 
 /** 项目切换徽章（对齐旧版 meta 区）：点击弹路径表单。 */
 function ProjectBadge({ projectRoot }: { projectRoot: string }) {

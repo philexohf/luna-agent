@@ -203,6 +203,25 @@ def test_upload_batch_delete_empty(monkeypatch):
     assert resp["ok"] is False
 
 
+def test_resources_bg_list(monkeypatch, tmp_path):
+    """v2.24：背景图案动态清单端点——列出 resources/bg/ 下 .png（新增图免改前端代码）。"""
+    bg_dir = tmp_path / "resources" / "bg"
+    bg_dir.mkdir(parents=True)
+    (bg_dir / "moon.png").write_bytes(b"x")
+    (bg_dir / "森林.png").write_bytes(b"x")
+    (bg_dir / "note.txt").write_bytes(b"x")  # 非 png 忽略
+    monkeypatch.setattr(server_mod, "_RESOURCES_DIR", tmp_path / "resources")
+    resp = server_mod.resources_bg_list()
+    assert resp["ok"] is True
+    assert resp["backgrounds"] == ["moon", "森林"]
+
+
+def test_resources_bg_list_missing_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(server_mod, "_RESOURCES_DIR", tmp_path / "不存在")
+    resp = server_mod.resources_bg_list()
+    assert resp["ok"] is True and resp["backgrounds"] == []
+
+
 def test_toolbox_endpoints_privilege_gate(monkeypatch):
     """审核 P2-1：非特权用户（非 default/非管理员）被门控拒绝，不消耗 LLM/不触碰文件。"""
     fake = _fake_agent()

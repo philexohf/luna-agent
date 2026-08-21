@@ -70,13 +70,32 @@ export function loadTheme(): ThemeName {
    优先级高于任何主题定义，因此跨主题切换持久生效。 */
 export interface BgOverride {
   color?: string // 背景色（覆盖 --bg）
-  img?: string // 背景图案文件名（images/ 下，不含扩展名），undefined = 无图案
+  img?: string // 背景图案文件名（assets/bg 下，不含扩展名），undefined = 无图案
   opacity?: number // 图案不透明度 0~1（0=不可见）
 }
 
 const BG_KEY = 'luna_bg'
 
-export const BG_IMAGES = ['moon', 'back', 'logo', 'luna_title', 'luna_end'] as const
+// v2.24：背景图迁至 resources/bg/，列表由 GET /api/resources/bg 动态拉取（新增图免改代码）；
+// 拉取失败回退内置清单（不阻塞外观渲染）
+export const BG_IMAGES_FALLBACK = ['moon', 'back', 'logo', 'luna_title', 'luna_end']
+
+let _bgCache: string[] | null = null
+
+export async function fetchBgImages(): Promise<string[]> {
+  if (_bgCache) return _bgCache
+  try {
+    const resp = await fetch('/api/resources/bg', { headers: { Accept: 'application/json' } })
+    const d = (await resp.json()) as { ok?: boolean; backgrounds?: string[] }
+    if (d.ok && Array.isArray(d.backgrounds) && d.backgrounds.length > 0) {
+      _bgCache = d.backgrounds
+      return _bgCache
+    }
+  } catch {
+    /* ignore */
+  }
+  return BG_IMAGES_FALLBACK
+}
 
 export function loadBg(): BgOverride {
   try {
@@ -93,7 +112,7 @@ export function applyBg(ov: BgOverride) {
   const s = document.documentElement.style
   if (ov.color) s.setProperty('--bg', ov.color)
   else s.removeProperty('--bg')
-  if (ov.img) s.setProperty('--bg-image', `url(/images/${ov.img}.png)`)
+  if (ov.img) s.setProperty('--bg-image', `url(/resources/bg/${ov.img}.png)`)
   else s.removeProperty('--bg-image')
   if (ov.opacity !== undefined) s.setProperty('--bg-opacity', String(ov.opacity))
   else s.removeProperty('--bg-opacity')

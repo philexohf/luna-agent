@@ -1,4 +1,4 @@
-<img src="./images/luna_title.png"/>
+﻿<img src="./resources/bg/luna_title.png"/>
 
 # GleamLM 露娜智能体
 
@@ -359,4 +359,4 @@ python scripts/math_bench.py --fast         # 数学工具基准
 
 每个功能对应「代码面 → 验收命令」的映射表见 `docs/验收映射.md`——审计/复习直达，含真实链路抽查场景（命令越界拦截、审批令牌、会话自动恢复、导师身份切换、认证 401、语文字词题库完整性）。
 
-<img src="./images/luna_end.png"/>
+<img src="./resources/bg/luna_end.png"/>

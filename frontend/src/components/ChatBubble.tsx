@@ -24,7 +24,7 @@ export function ChatBubble({
           {children}
         </div>
         <img
-          src="/images/user3.png?v=2"
+          src="/resources/avatars/user3.png?v=2"
           alt="用户"
           className="mt-0.5 h-10 w-10 shrink-0 rounded-full object-cover ring-2 ring-border"
         />

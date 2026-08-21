@@ -759,6 +759,12 @@ _IMAGES_DIR = Path(__file__).resolve().parent / "images"
 if _IMAGES_DIR.is_dir():
     app.mount("/images", StaticFiles(directory=_IMAGES_DIR), name="images")
 
+# 系统资源（v2.24 分类迁移）：头像/背景等程序引用图 → resources/（images/ 留给内容类图像）。
+# HTTP 路径 /resources 与磁盘同名；/assets 被前端构建产物（dist/assets）占用，不可复用
+_RESOURCES_DIR = Path(__file__).resolve().parent / "resources"
+if _RESOURCES_DIR.is_dir():
+    app.mount("/resources", StaticFiles(directory=_RESOURCES_DIR), name="resources")
+
 # render 工具产物（v2.15 赫尔墨斯速写）：matplotlib PNG 随聊展示
 _GENERATED_DIR = Path(__file__).resolve().parent / "data" / "generated"
 _GENERATED_DIR.mkdir(parents=True, exist_ok=True)
@@ -767,11 +773,24 @@ app.mount("/data/generated", StaticFiles(directory=_GENERATED_DIR), name="genera
 
 @app.middleware("http")
 async def no_cache_static(request, call_next):
-    """静态资源（头像等）一律 no-store，避免浏览器缓存旧文件。"""
+    """静态资源（头像/背景等）一律 no-store，避免浏览器缓存旧文件。"""
     response = await call_next(request)
-    if request.url.path.startswith("/images/"):
+    if request.url.path.startswith(("/images/", "/resources/")):
         response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.get("/api/resources/bg")
+def resources_bg_list() -> dict:
+    """背景图案清单（v2.24）：列出 resources/bg/ 下的 .png 文件名（不含扩展名）。
+
+    前端外观面板据此动态渲染——新增背景图放入 resources/bg/ 即自动出现，无需改代码。
+    """
+    bg_dir = _RESOURCES_DIR / "bg"
+    names = sorted(
+        p.stem for p in bg_dir.glob("*.png")
+    ) if bg_dir.is_dir() else []
+    return {"ok": True, "backgrounds": names}
 
 
 @app.get("/api/info")

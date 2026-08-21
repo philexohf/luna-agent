@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
 import { useAuthStore } from '../store/auth'
 import { useUIStore } from '../store/ui'
-import { THEMES, themeLabel, BG_IMAGES } from '../lib/theme'
+import { THEMES, themeLabel, fetchBgImages, BG_IMAGES_FALLBACK } from '../lib/theme'
 import { providerDisplayName } from '../lib/providers'
 
 /** 设置面板（v2.16 阶段 2）：模型/API Key/外观/导师模板/账号/关于——AntD 区。
@@ -18,6 +18,11 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
   const setTheme = useUIStore((s) => s.setTheme)
   const bg = useUIStore((s) => s.bg)
   const setBg = useUIStore((s) => s.setBg)
+  // 背景图案动态清单（v2.24：assets/bg/ 由端点拉取，新增图免改代码；失败回退内置）
+  const [bgImages, setBgImages] = useState<string[]>(BG_IMAGES_FALLBACK)
+  useEffect(() => {
+    void fetchBgImages().then(setBgImages)
+  }, [])
 
   const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: endpoints.settings, enabled: open })
   const { data: usersData } = useQuery({
@@ -184,7 +189,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
             className="flex-1"
             value={bg.img ?? 'none'}
             onChange={(v) => setBg({ ...bg, img: v === 'none' ? undefined : v })}
-            options={[{ value: 'none', label: '无图案' }, ...BG_IMAGES.map((n) => ({ value: n, label: `${n}.png` }))]}
+            options={[{ value: 'none', label: '无图案' }, ...bgImages.map((n) => ({ value: n, label: `${n}.png` }))]}
           />
         </div>
         <div className="flex items-center gap-2">

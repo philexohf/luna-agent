@@ -11,6 +11,7 @@ export default defineConfig({
     proxy: {
       '/api': { target: 'http://127.0.0.1:8000', changeOrigin: true },
       '/images': { target: 'http://127.0.0.1:8000', changeOrigin: true },
+      '/resources': { target: 'http://127.0.0.1:8000', changeOrigin: true },
       '/data/generated': { target: 'http://127.0.0.1:8000', changeOrigin: true },
     },
   },
