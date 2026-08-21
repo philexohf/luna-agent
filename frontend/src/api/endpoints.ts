@@ -147,6 +147,8 @@ export const endpoints = {
   uploads: () => api<{ uploads: UploadRow[] }>('/api/uploads'),
   deleteUpload: (file_id: string) =>
     api<{ ok: boolean }>(`/api/uploads/${encodeURIComponent(file_id)}`, { method: 'DELETE' }),
+  batchDeleteUploads: (file_ids: string[]) =>
+    apiPost<{ ok: boolean; error?: string; deleted?: number; failed?: string[] }>('/api/uploads/batch-delete', { file_ids }),
 
   chainTemplates: () => api<{ ok: boolean; templates: ChainTemplateRow[] }>('/api/chain/templates'),
   chainStatus: () => api<{ ok: boolean; chain: ChainStatus | null }>('/api/chain'),

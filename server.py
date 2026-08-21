@@ -839,6 +839,36 @@ def upload_delete(file_id: str) -> dict:
     return {"ok": True} if ok else {"ok": False, "error": "附件不存在"}
 
 
+class UploadBatchDeleteRequest(BaseModel):
+    file_ids: list[str] = []
+
+
+@app.post("/api/uploads/batch-delete")
+def upload_batch_delete(req: UploadBatchDeleteRequest) -> dict:
+    """批量删除附件（v2.24）：一次请求删多个（附件多了逐个删不完）。
+
+    循环走 delete_upload（同校验/清理逻辑），单请求完成——避免几十个删除请求
+    打满 120/min 全局限流。仅特权用户。返回逐项结果。
+    """
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可删除附件"}
+    ids = [fid for fid in req.file_ids if fid]
+    if not ids:
+        return {"ok": False, "error": "file_ids 不能为空"}
+    deleted: list[str] = []
+    failed: list[str] = []
+    for fid in ids:
+        if delete_upload(str(_uploads_dir()), fid):
+            deleted.append(fid)
+        else:
+            failed.append(fid)
+    get_agent()._audit.record(
+        "upload_batch_delete", target=f"{len(deleted)} 个",
+        detail={"deleted": len(deleted), "failed": len(failed)},
+    )
+    return {"ok": True, "deleted": len(deleted), "failed": failed}
+
+
 # ── 教学工具箱 API（v2.18）：学情分析 / 制式教案 / 考试出卷 ─────────────
 
 

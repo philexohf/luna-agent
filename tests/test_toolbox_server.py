@@ -174,6 +174,35 @@ def test_upload_sheet_endpoint(monkeypatch, tmp_path):
         assert resp["ok"] is True
 
 
+def test_upload_batch_delete(monkeypatch, tmp_path):
+    """v2.24：批量删除端点（一次请求删多个，避免几十个删除请求打满限流）。"""
+    from luna_agent.engine.uploads import save_upload
+
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    _patch_env(monkeypatch, tmp_path)
+    uploads = Path(str(tmp_path / "uploads"))
+
+    fids = []
+    for i in range(4):
+        ok, _, meta = save_upload(str(uploads), f"附件{i}.md", f"内容{i}".encode("utf-8"), {"enabled": True})
+        assert ok
+        fids.append(meta["file_id"])
+    # 混合一个不存在的 id
+    resp = server_mod.upload_batch_delete(server_mod.UploadBatchDeleteRequest(file_ids=[*fids, "deadbeef0000"]))
+    assert resp["ok"] is True
+    assert resp["deleted"] == 4
+    assert resp["failed"] == ["deadbeef0000"]
+    fake._audit.record.assert_called_once()
+
+
+def test_upload_batch_delete_empty(monkeypatch):
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    resp = server_mod.upload_batch_delete(server_mod.UploadBatchDeleteRequest(file_ids=[]))
+    assert resp["ok"] is False
+
+
 def test_toolbox_endpoints_privilege_gate(monkeypatch):
     """审核 P2-1：非特权用户（非 default/非管理员）被门控拒绝，不消耗 LLM/不触碰文件。"""
     fake = _fake_agent()
