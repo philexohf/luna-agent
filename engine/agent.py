@@ -108,6 +108,15 @@ class AgentCore:
         # 澄清通道（v2.22 elicitation）：装配层注入（web=SSE 弹卡 / CLI=stdin）；
         # 引擎 request_clarification 复用，工具执行中信息不足时主动提问而非瞎猜
         self._ask_callback = None
+        # 中断标记（v2.23）：真正取消路径写入模型可见的 system 消息（幂等，每轮复位）
+        self._interrupt_marked = False
+        # token 账本（v2.23）：首个请求的 prompt_tokens = 系统固定开销基线（压缩触发增量口径）
+        self._prefill_baseline: int | None = None
+        # Steer 注入（v2.23，对齐 Codex pending-input）：turn 活跃时用户消息入队，
+        # 采样边界 drain 并入历史（顺序保持）——替代"同用户新消息=放弃旧流"
+        self._pending_inputs: list[str] = []
+        self._inputs_lock = threading.Lock()
+        self._turn_active = False
 
         # 工具级 hook（热插拔）：pre 返回非空文本 = veto（工具不执行）；post 观察/记录。
         # 安全关键机制（doom-loop / 路径拦截）内联不可拔；策略机制走 hooks。
@@ -181,6 +190,19 @@ class AgentCore:
         """当前暴露的工具集（抽象：由装配层实现可见性规则）。"""
         raise NotImplementedError
 
+    def _mark_interrupted(self) -> None:
+        """中断标记（v2.23，对齐 Codex 中断可见性）：真正取消时写入模型可见的
+        system 消息（幂等）——模型下一轮/恢复后知道上轮为何中断，不困惑。
+        Steer 注入不触发（旧流继续，非中断）。"""
+        if self._interrupt_marked:
+            return
+        self._interrupt_marked = True
+        self.messages.append({
+            "role": "system",
+            "content": "[对话中断] 上一轮响应被中断（取消/超时）。请基于已有上下文继续，不要重复此前已完成的操作。",
+        })
+        self.logger.info("已写入中断标记（模型可见）")
+
     def _persist_turn(self) -> None:
         """每轮 chat 结束落盘（会话持久化由装配层实现）。"""
 
@@ -235,6 +257,30 @@ class AgentCore:
         if isinstance(result, dict):
             return str(result.get("answer", "") or "")
         return str(result or "")
+
+    def is_turn_active(self) -> bool:
+        """当前是否有进行中的对话轮（Steer 注入判定：server 据此决定注入 vs 新轮）。"""
+        return self._turn_active
+
+    def steer_input(self, message: str) -> bool:
+        """Steer 注入（v2.23）：turn 活跃时将用户消息入队，采样边界并入历史。
+
+        调用方保证 turn 活跃（is_turn_active 判定后调用）。返回 True 表示已入队。
+        """
+        with self._inputs_lock:
+            self._pending_inputs.append(message)
+        self.logger.info("Steer 注入入队（当前队列 %d 条）", len(self._pending_inputs))
+        return True
+
+    def _drain_pending_inputs(self) -> None:
+        """采样边界 drain：把排队中的 Steer 消息逐条并入历史（先入先出）。"""
+        with self._inputs_lock:
+            pending = list(self._pending_inputs)
+            self._pending_inputs.clear()
+        for msg in pending:
+            self.messages.append({"role": "user", "content": msg})
+            self._trace_event("user_msg", msg[:200], {"length": len(msg), "steered": True})
+            self.logger.info("Steer 消息已并入历史（采样边界）")
 
     # ---------- 流程编排（声明式流程表集成）----------
 
@@ -751,12 +797,23 @@ class AgentCore:
         return freed
 
     def _token_budget_exceeded(self) -> bool:
-        """实测 token 触发：上次请求的 prompt_tokens 达到输入预算时也压缩。"""
+        """实测 token 触发（v2.23 token 账本，对齐 Codex prefill 基线思想）。
+
+        增量口径：对话增长量（排除系统 prompt+工具 schema 的固定开销）占
+        可用窗口（排除基线）的 80% 才压缩——大上下文模型不再因固定系统开销
+        误触发早期压缩。基线 = 首个请求的 prompt_tokens（此时无对话增长）。
+        """
         usage = getattr(self.llm, "last_usage", None)
         if usage is None or usage.prompt_tokens <= 0:
             return False
-        budget = int(self.llm.config.resolve_route().context_tokens * 0.8)
-        return usage.prompt_tokens >= budget
+        if self._prefill_baseline is None:
+            # 首次请求 = 系统 prompt + 工具 schema 的固定开销（对话尚未增长）
+            self._prefill_baseline = usage.prompt_tokens
+            return False
+        context = int(self.llm.config.resolve_route().context_tokens)
+        grow = max(usage.prompt_tokens - self._prefill_baseline, 0)
+        budget = max(context - self._prefill_baseline, 1)
+        return grow >= budget * 0.8
 
     @staticmethod
     def _chars(messages: list[dict[str, Any]]) -> int:
@@ -916,12 +973,17 @@ class AgentCore:
             if cancel_event is not None and cancel_event.is_set():
                 self.logger.info("对话已取消（排队消息在开始前被取消），跳过")
                 return ""
-            return self._chat_locked(
+            result = self._chat_locked(
                 user_message,
                 on_stream=on_stream, on_tool=on_tool, on_todo=on_todo,
                 on_tool_start=on_tool_start, cancel_event=cancel_event,
                 on_reasoning=on_reasoning, on_image=on_image, on_chain=on_chain,
             )
+            # 中断标记统一收尾（v2.23）：cancel 可能在任意退出路径置位（流中/step 内/
+            # delay 等待）——此处兜底覆盖全部取消路径（幂等）
+            if cancel_event is not None and cancel_event.is_set():
+                self._mark_interrupted()
+            return result
 
     def _chat_locked(
         self,
@@ -1064,11 +1126,16 @@ class AgentCore:
         # 终步才返回用户。finally 保证任何退出路径都清零流程——组件无残留、无跨轮泄漏。
         # 无流程时本循环与引入前逐字等价（自由模式零影响）。
         chain_active = self._chain is not None and self._chain.active
+        self._interrupt_marked = False  # 每轮复位（v2.23 中断标记）
+        self._turn_active = True  # Steer 注入判定（v2.23）：turn 开始置位
         my_chain = self._chain  # 本线程承载的运行时（并发下可能已被同用户新请求替换）
         try:
             for turn_idx in range(turn_start, self.max_turns):
+                # Steer 注入（v2.23）：采样边界 drain——排队消息并入历史后正常采样
+                self._drain_pending_inputs()
                 if cancel_event is not None and cancel_event.is_set():
                     self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
+                    self._mark_interrupted()
                     return ""
                 # 流程超时检查（轮次边界）：flag 由计时器线程置位，迁移只在本线程发生
                 if chain_active and self._chain.timeout_pending():
@@ -1101,6 +1168,7 @@ class AgentCore:
                             self._chain_notify(on_chain)
                             while not self._chain.delay_pending():
                                 if cancel_event is not None and cancel_event.is_set():
+                                    self._mark_interrupted()
                                     return ""
                                 self._chain.wait_delay(_CHAIN_DELAY_POLL_S)
                             self._chain.consume_delay()
@@ -1175,6 +1243,7 @@ class AgentCore:
             on_text(msg)
             return msg
         finally:
+            self._turn_active = False  # Steer 注入判定（v2.23）：turn 结束复位
             # 只清理本线程承载的链：同用户新消息解锁旧流后，旧 worker 的 finally 与
             # 新 worker 并发执行——此时 self._chain 可能已是新请求激活的 runtime，
             # 若按 active 条件清理会清掉新链，导致新 worker 在 delay 等待处访问

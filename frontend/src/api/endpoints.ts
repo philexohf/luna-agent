@@ -339,4 +339,24 @@ export function chatStream(message: string, attachments: string[] = [], signal?:
   })
 }
 
+/** Steer 注入（v2.23）：turn 活跃时把消息注入当前轮（非流式 JSON），旧流继续输出。 */
+export async function steerChat(message: string, attachments: string[] = []): Promise<{
+  ok: boolean
+  steered: boolean
+  reason?: string
+}> {
+  const headers = new Headers({ 'Content-Type': 'application/json' })
+  const token = getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const resp = await fetch('/api/steer', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ message, attachments }),
+  })
+  if (!resp.ok) {
+    return { ok: false, steered: false, reason: `HTTP ${resp.status}` }
+  }
+  return (await resp.json()) as { ok: boolean; steered: boolean; reason?: string }
+}
+
 export type { TodoItem }

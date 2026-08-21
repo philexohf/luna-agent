@@ -1752,6 +1752,29 @@ def submit_answer(req: AnswerRequest) -> dict:
     return {"ok": True, "skipped": req.skipped}
 
 
+@app.post("/api/steer")
+def steer(req: ChatRequest, request: Request) -> dict:
+    """Steer 注入（v2.23）：turn 活跃时把用户消息注入当前轮（采样边界并入），
+    替代"同用户新消息=放弃旧流"——学生追问/纠正不再打断进行中的流程。
+
+    判定：turn 不活跃 → steered:false（前端回退正常 chat 新轮）；
+    pending ask/confirm 阻塞期 → steered:false（AskModal/审批弹卡是阻塞期主通道，
+    保持"新消息解锁旧组"旧语义）；否则注入。仅对活跃用户生效（认证中间件已处理）。
+    """
+    agent = get_agent()
+    if not agent.is_turn_active():
+        return {"ok": False, "steered": False, "reason": "no_active_turn"}
+    if _pending_asks or _pending_confirms:
+        return {"ok": False, "steered": False, "reason": "blocked_prompt"}
+    ok, composed, err = _compose_attachment_message(req.attachments, req.message)
+    if not ok:
+        return {"ok": False, "steered": False, "reason": "bad_attachment", "error": err}
+    agent.steer_input(composed)
+    agent._audit.record("steer_inject", target=_request_user.get() or "default",
+                        detail={"len": len(composed)})
+    return {"ok": True, "steered": True}
+
+
 @app.post("/api/chat")
 async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     agent = get_agent()

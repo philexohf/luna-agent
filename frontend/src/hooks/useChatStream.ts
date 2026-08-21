@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { chatStream, endpoints } from '../api/endpoints'
+import { chatStream, endpoints, steerChat } from '../api/endpoints'
 import { notifyUnauthorized } from '../api/client'
 import type { StreamEvent } from '../api/types'
 import { useChatStore } from '../store/chat'
@@ -158,13 +158,22 @@ export function useChatStream() {
     (text: string, attachments: string[] = []) => {
       const item = { text, attachments }
       if (useChatStore.getState().busy) {
-        if (queueRef.current.length >= QUEUE_MAX) {
-          useChatStore.getState().addNote(`排队已满（最多 ${QUEUE_MAX} 条），请等当前任务完成`, 'queue')
-          return
-        }
-        queueRef.current.push(item)
-        useChatStore.getState().setQueueLength(queueRef.current.length)
-        useChatStore.getState().addNote(`⏳ 已排队（第 ${queueRef.current.length}/${QUEUE_MAX} 条）`, 'queue')
+        // Steer 注入（v2.23）：turn 活跃时消息立即进入当前轮（旧流继续输出），替代排队
+        void steerChat(text, attachments).then((r) => {
+          if (r.steered) {
+            useChatStore.getState().addUser(text)
+            useChatStore.getState().removeNotes('queue')
+            return
+          }
+          // 注入不可用（无活跃 turn / 阻塞期）：回退排队
+          if (queueRef.current.length >= QUEUE_MAX) {
+            useChatStore.getState().addNote(`排队已满（最多 ${QUEUE_MAX} 条），请等当前任务完成`, 'queue')
+            return
+          }
+          queueRef.current.push(item)
+          useChatStore.getState().setQueueLength(queueRef.current.length)
+          useChatStore.getState().addNote(`⏳ 已排队（第 ${queueRef.current.length}/${QUEUE_MAX} 条）`, 'queue')
+        })
         return
       }
       queueRef.current.push(item)

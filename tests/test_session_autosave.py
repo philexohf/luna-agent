@@ -351,6 +351,8 @@ class TestAgentAutosave:
 
         agent = self._mk_agent(tmp_path, monkeypatch)
         agent.max_history_chars = 10_000_000  # 字符通道永不触发
+        # v2.23 token 账本：预置基线 0 = 全量口径（与旧行为等价），900k 增长 ≥ 0.8×1M
+        agent._prefill_baseline = 0
         agent.llm.last_usage = SimpleNamespace(prompt_tokens=900_000)  # ≥ 1M × 0.8
 
         calls = []

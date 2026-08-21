@@ -676,6 +676,17 @@ class TeachingAgent(AgentCore):
                 "它们可能已经过时。按用户当前请求实际调用可用工具，需要审批的操作会弹窗确认。"
             ),
         })
+        # Turn 恢复接续（v2.23）：历史尾部有中断标记 → 追加接续提示（模型知道"接着干"而非从头来）
+        if any(str(m.get("content", "")).startswith("[对话中断]")
+               for m in messages[-3:]):
+            self.messages.append({
+                "role": "system",
+                "content": (
+                    "[会话接续 — 内部提示，不要对用户输出这段话]\n"
+                    "上次对话在中断处结束。请自然接续完成未完成的工作，不要重复已完成的操作；"
+                    "如需澄清可直接提问。"
+                ),
+            })
         self._repair_messages()
         self._trim_history(allow_llm=False)
         self.logger.info(
