@@ -434,6 +434,7 @@ export function LearnPage() {
             if (!(e.nativeEvent as KeyboardEvent).isComposing) doSend()
           }}
           placeholder={busy ? '当前任务进行中，回车排队…' : '问我任何问题…'}
+          aria-label="消息输入"
           autoComplete="off"
         />
         <div className={phase === 'plan' ? 'phase-seg-plan' : 'phase-seg-execute'}>
