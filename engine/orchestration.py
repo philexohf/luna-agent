@@ -68,7 +68,7 @@ class Chain:
     name: str
     entry: str
     steps: dict[str, ChainStep]  # 保序
-    subject: str | None = None
+    subject: str | None = None  # 通用领域标签（引擎不消费，应用层自行解释）
     warnings: list[str] = field(default_factory=list)
 
     def ordered_steps(self) -> list[ChainStep]:

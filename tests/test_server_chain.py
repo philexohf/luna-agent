@@ -17,6 +17,7 @@ def _fake_agent():
     fake.set_chain = Mock()
     fake.clear_chain = Mock()
     fake.reset = Mock()
+    fake.purge_system_messages = Mock()
     fake.chain_status = Mock(return_value={"id": "test", "name": "测试", "active": True, "current": "s1", "step": "explain"})
     return fake
 
@@ -36,7 +37,10 @@ def test_activate_chain_by_dict(monkeypatch):
         "steps": [{"id": "s1", "step": "explain", "tools": ["read"], "prompt": "讲", "exit": True}],
     }))
     assert resp["ok"] is True
-    fake.reset.assert_called_once()  # 激活即重置上下文（防旧历史毒化链路）
+    # 软链路（v2.20）：激活不再 reset（保留对话上下文），仅清旧链路提示 + 装载新链
+    fake.reset.assert_not_called()
+    fake.clear_chain.assert_called()
+    fake.purge_system_messages.assert_called_once()
     assert fake.set_chain.call_count == 1
     chain = fake.set_chain.call_args[0][0]
     assert chain.id == "c" and chain.entry == "s1"

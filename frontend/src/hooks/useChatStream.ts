@@ -60,8 +60,13 @@ export function useChatStream() {
         allowSkip: ev.allow_skip !== false,
       })
     } else if (ev._ev === 'chain') {
-      // 链路状态（v2.16 状态可感知）：步骤迁移实时推送；null = 链路结束 → 徽章直接消失
+      // 链路状态（v2.16 状态可感知）：步骤迁移实时推送；null = 链路结束
+      const prev = useChatStore.getState().chain
       store.setChain(ev.chain ?? null)
+      if (!ev.chain && prev) {
+        // 软链路（v2.20）：结束≠清屏——提示可继续对话/切换，工具已恢复
+        store.addNote('教学链路已结束，可继续对话（工具已恢复）或切换新链路', 'info')
+      }
     } else if (ev.message) {
       store.addNote(ev.message, 'error')
     } else if (ev.info) {

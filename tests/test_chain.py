@@ -285,9 +285,9 @@ class TestAgentChainHotPlug:
     def test_execute_tool_rejects_outside_step_whitelist(self, tmp_path, monkeypatch):
         agent = _mk_chain_agent(tmp_path, monkeypatch, phase="execute")
         agent.set_chain(_chain())
-        # 链路激活时的拒绝文案为诚实版（2026-08-19 验收修复；P4 后措辞中性化为「流程环节」）
+        # 软链路（v2.20）：拒绝文案带「跳出环节/退出链路」出口引导（非硬拒）
         out = agent._execute_tool("run", {"command": "x"})  # s1 阶段 run 不可用
-        assert "不在当前流程环节的白名单内" in out
+        assert "跳出环节" in out and "退出链路" in out
         assert "s1" in out and "read" in out
         assert "内容" in agent._execute_tool("read", {"path": "a.py"})
 
@@ -944,3 +944,89 @@ class TestAgentChainV2:
         agent.set_style("artemis")
         assert agent.chain_status() is None
         assert "chain-step" not in agent._step_hooks_pre
+
+
+class TestSoftChain:
+    """方向 A 软链路（v2.20）：上下文永续 / 跳出口令 / 白名单软提示。"""
+
+    def test_exit_command_clears_chain_keeps_history(self, tmp_path, monkeypatch):
+        """「退出链路」口令：链路卸载、对话消息保留（无 reset），注入退出说明。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        read = Tool(name="read", description="读文件", parameters={"path": {"type": "string"}},
+                    handler=lambda a: "内容", readonly=True)
+        agent.tool_map = {"read": read}
+        agent._all_tools = [read]
+        agent.phase = "execute"
+        agent.set_chain(_chain_v2())
+        assert agent._chain is not None and agent._chain.active
+        agent.messages = [
+            {"role": "user", "content": "前面聊过项目上下文"},
+            {"role": "assistant", "content": "好的，继续"},
+        ]
+        llm = ScriptedLLM([[_text_chunk("好的，已退出链路，随时继续")]])
+        agent.llm = llm
+        result = agent.chat("退出链路")
+        assert "已退出链路" in result
+        roles = [m["role"] for m in agent.messages]
+        assert "user" in roles and "assistant" in roles  # 对话保留（无 reset）
+        assert any("用户已退出链路" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
+        # 链路生命周期绑定单次 chat：chat 结束正常清理（注入仍在历史中）
+        assert agent._chain is None
+
+    def test_skip_command_advances(self, tmp_path, monkeypatch):
+        """「跳出环节」口令：注入跳过说明并迁移到下一步（q → next=rev）。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        read = Tool(name="read", description="读文件", parameters={"path": {"type": "string"}},
+                    handler=lambda a: "内容", readonly=True)
+        agent.tool_map = {"read": read}
+        agent._all_tools = [read]
+        agent.phase = "execute"
+        agent.set_chain(_chain_v2())
+        llm = ScriptedLLM([[_text_chunk("已按你的要求跳到下一步")]])
+        agent.llm = llm
+        agent.chat("跳出环节")
+        # 跳过注入在历史中；链路正常收尾（单次 chat 生命周期）
+        assert any("用户请求跳过当前环节" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
+        assert agent._chain is None
+
+    def test_skip_on_last_step_ends_chain(self, tmp_path, monkeypatch):
+        """流程已到终点时「跳出环节」→ 链路结束（回自由模式）。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        read = Tool(name="read", description="读文件", parameters={"path": {"type": "string"}},
+                    handler=lambda a: "内容", readonly=True)
+        agent.tool_map = {"read": read}
+        agent._all_tools = [read]
+        agent.phase = "execute"
+        agent.set_chain(_chain_v2())
+        agent._chain.transition()  # q → rev（终点）
+        llm = ScriptedLLM([[_text_chunk("流程结束")]])
+        agent.llm = llm
+        agent.chat("跳出环节")
+        assert any("流程已到终点" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
+
+    def test_purge_system_messages(self, tmp_path, monkeypatch):
+        """purge_system_messages：删 role=system（链路提示/纠正/摘要），保留对话。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent.messages = [
+            {"role": "system", "content": "链路环节提示"},
+            {"role": "user", "content": "问题"},
+            {"role": "assistant", "content": "回答"},
+            {"role": "system", "content": "压缩摘要"},
+        ]
+        agent.purge_system_messages()
+        assert [m["role"] for m in agent.messages] == ["user", "assistant"]
+
+    def test_soft_whitelist_hint(self, tmp_path, monkeypatch):
+        """环节白名单外工具 → 引导文案（含「跳出环节」「退出链路」出口，非硬拒）。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        read = Tool(name="read", description="读文件", parameters={"path": {"type": "string"}},
+                    handler=lambda a: "内容", readonly=True)
+        ask = Tool(name="ask_user", description="提问",
+                   parameters={"question": {"type": "string"}, "options": {"type": "array"}},
+                   handler=lambda a: "[ask-result]\n学生选择: A\n[outcome:correct]", readonly=True)
+        agent.tool_map = {"read": read, "ask_user": ask}
+        agent._all_tools = [read, ask]
+        agent.phase = "execute"
+        agent.set_chain(_chain_v2())  # q 环节 tools=[ask_user]
+        out = agent._execute_tool("read", {"path": "x"})
+        assert "跳出环节" in out and "退出链路" in out

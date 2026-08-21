@@ -1311,9 +1311,10 @@ def chain_status() -> dict:
 def activate_chain(req: ChainRequest) -> dict:
     """激活教学链路（v2.16 底座）：接受链路表 dict 或按 name 加载（内置优先，其次用户层）。
 
-    激活即重置对话上下文（保留人格/阶段/记忆库）——链路是自足的独立教学环节，
-    步骤指令定义整堂课；旧会话历史会毒化链路（2026-08-18 实测：模型看到历史里
-    "第 1 题"已问过，就不再调用 ask_user 出题）。
+    软链路（v2.20 方向 A，2026-08-21）：切换/激活**保留对话上下文**（长课程中途衔接），
+    仅清除旧链路注入的 system 提示（purge_system_messages——毒化源精确裁剪，
+    原「激活即重置」实测教训：模型看到历史里"第 1 题"已问过就不再出题）。
+    用户仍可用「退出链路」口令随时回自由模式，或「新对话」按钮完全重置。
     """
     agent = get_agent()
     try:
@@ -1326,7 +1327,8 @@ def activate_chain(req: ChainRequest) -> dict:
             chain = load_chain_yaml(located[0])
         else:
             return {"ok": False, "error": "需要 chain dict 或 name"}
-        agent.reset()
+        agent.clear_chain()
+        agent.purge_system_messages()
         agent.set_chain(chain)
     except (ChainError, OSError, ValueError) as e:
         return {"ok": False, "error": str(e)}

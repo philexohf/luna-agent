@@ -181,7 +181,7 @@ class AgentCore:
         """对话上下文重置的装配钩子（状态机等外置状态同步）。"""
 
     def _on_chain_end(self, log: list[dict[str, Any]]) -> None:
-        """流程结束回写钩子（执行日志落应用层学情存储，默认不落）。"""
+        """流程结束回写钩子（执行日志落应用层领域存储，默认不落）。"""
 
     def _on_confirm_enter(self, name: str) -> None:
         """交互确认工具进入待确认态的装配钩子。"""
@@ -233,7 +233,7 @@ class AgentCore:
     def clear_chain(self) -> None:
         """卸载流程组件（工具过滤 + prompt hook + 计时器 + 当前步），生命周期清零。
 
-        结束前把执行日志经 _on_chain_end 回写（应用层学情）+ audit 落库。幂等。"""
+        结束前把执行日志经 _on_chain_end 回写（应用层领域存储）+ audit 落库。幂等。"""
         if self._chain is not None:
             log = self._chain.step_log
             if log:
@@ -249,6 +249,14 @@ class AgentCore:
         self._chain_corr_step = None
         self._chain_corr_count = 0
         self._chain_last_text = ""
+
+    def purge_system_messages(self) -> None:
+        """删除 messages 中 role=system（链路提示/纠正/压缩摘要），保留 user/assistant 对话。
+
+        软链路切换（2026-08-21）：切换链路保留项目对话上下文，仅清除旧链路注入的
+        system 提示（毒化源）。system_prompt 本体单独传不入历史，不受影响。
+        """
+        self.messages = [m for m in self.messages if m.get("role") != "system"]
 
     def chain_status(self) -> dict[str, Any] | None:
         """当前流程状态（未激活返回 None；含每步执行日志）。"""
@@ -269,7 +277,8 @@ class AgentCore:
         if step.tools:
             prompt += (
                 f"\n\n【工具白名单】本环节仅可用: {', '.join(step.tools)}"
-                "（其他工具调用会被拒绝；模式提示中的工具清单不适用于当前流程环节，以本白名单为准）。"
+                "（其他工具调用会被拒绝；模式提示中的工具清单不适用于当前流程环节，以本白名单为准。"
+                "若用户明确要求使用其他工具，提示他可回复「跳出环节」推进下一步或「退出链路」结束链路）。"
             )
         return prompt or None
 
@@ -567,9 +576,9 @@ class AgentCore:
                 step_label = f"{cur.id}（{cur.step}）" if cur is not None else "?"
                 self.logger.warning("工具 %s 不在流程环节白名单内，已拒绝", name)
                 return (
-                    f"工具 {name} 不在当前流程环节的白名单内，已被拒绝。"
-                    f"当前环节: {step_label}，本环节仅可用: {whitelist}。"
-                    f"请改用白名单内的工具完成本环节。"
+                    f"工具 {name} 当前不可用（环节「{step_label}」建议工具：{whitelist}）。"
+                    f"如需使用该工具，请回复「跳出环节」推进下一步，"
+                    f"或「退出链路」结束链路回到自由模式（对话保留）。"
                 )
             self.logger.warning("工具 %s 不在当前暴露集内，已拒绝", name)
             return self._phase_denied_message(name)
@@ -888,6 +897,28 @@ class AgentCore:
         on_chain: Callable[[dict | None], None] | None = None,
     ) -> str:
         """chat 的锁内实现（调用方请走 chat()，锁与取消语义在那里）。"""
+        # 用户跳出口令（方向 A 软链路，2026-08-21）：链路激活时用户可主动中断/跳过，
+        # 对话上下文保留（不 reset）。口令为完整词匹配，防误触。
+        if self._chain is not None and self._chain.active:
+            if "退出链路" in user_message:
+                self.clear_chain()
+                self._inject_correction(
+                    "用户已退出链路。后续以自由模式继续（工具全部可用），对话历史保留。"
+                )
+                self.logger.info("用户口令「退出链路」→ 已卸载链路（对话保留）")
+            elif "跳出环节" in user_message:
+                moved = self._chain.transition()
+                if moved:
+                    self._inject_correction(
+                        "用户请求跳过当前环节，已按流程表进入下一环节。请按新环节指令继续。"
+                    )
+                    self.logger.info("用户口令「跳出环节」→ 已迁移到下一环节")
+                else:
+                    self.clear_chain()
+                    self._inject_correction(
+                        "用户请求跳过当前环节，但流程已到终点，链路结束，进入自由模式（工具全部可用）。"
+                    )
+                    self.logger.info("用户口令「跳出环节」→ 流程已到终点，链路结束")
         on_text = on_stream or (lambda _: None)
         on_tool_cb = on_tool or (lambda *_: None)
         self.messages.append({"role": "user", "content": user_message})

@@ -28,8 +28,9 @@ def test_engine_zero_teaching_vocabulary():
 
     中文词按子串匹配；拉丁词（quiz/learner/persona）按词边界匹配——
     复合目录名（如 imported_personas 跳过清单）不算独立领域标识。
+    v2.20 补漏：新增 学情/学科/测验（此前注释残留"学情"未被覆盖）。
     """
-    cn_words = ("教学", "学生", "导师", "学员", "学习者", "学习")
+    cn_words = ("教学", "学生", "导师", "学员", "学习者", "学习", "学情", "学科", "测验")
     latin_words = ("quiz", "learner", "persona")
     offenders: list[tuple[str, int, str]] = []
     for f in _engine_py_files():
