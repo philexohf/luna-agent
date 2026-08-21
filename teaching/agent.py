@@ -190,6 +190,7 @@ class TeachingAgent(AgentCore):
             english_grades=cfg.get("english").get("grades").to_dict(),
             uploads_dir=os.path.join(self.agent_root, str(cfg.get("upload").get("dir", "data/uploads"))),
             learner_store=self.learner,
+            clarify=self.request_clarification,
         )
         self.tool_map: dict[str, Tool] = {t.name: t for t in self._all_tools}
         self._rag_enabled = bool(rag_enabled) and self.rag is not None

@@ -159,10 +159,13 @@ def make_engine_tools(
     todo_list: TodoList | None = None,
     approve_token_ttl: float = 0,
     rag_kb=None,
+    clarify: Callable[[str, list[str] | None], str] | None = None,
 ) -> list[Tool]:
     """装配引擎通用工具（read/grep/list/run/edit/write/memory/todo_write/rag_search）。
 
     领域专用工具由应用层工厂（teaching/tools.py）装配，与本列表合并。
+    clarify（v2.22）：引擎澄清协议回调（agent.request_clarification）——工具参数
+    缺失/含糊时主动向用户提问，不依赖模型瞎猜；None = 无通道，按参数错误处理。
     """
     root = os.path.abspath(project_root)
     policy = policy or SafetyPolicy()
@@ -183,9 +186,19 @@ def make_engine_tools(
         return rel
 
     def read_file(args: dict[str, Any]) -> str:
-        path = _resolve_path(root, args["path"])
+        raw = str(args.get("path", "") or "").strip()
+        if not raw:
+            # 澄清协议（v2.22）：路径缺失时主动提问，不瞎猜
+            if clarify:
+                answer = clarify("要读取哪个文件？请给出项目内文件路径。").strip()
+                if answer:
+                    raw = answer
+                    args = {**args, "path": answer}
+                else:
+                    return "参数错误: 缺少 path"
+        path = _resolve_path(root, raw)
         if not os.path.isfile(path):
-            return f"文件不存在: {args['path']}"
+            return f"文件不存在: {raw}"
         if os.path.getsize(path) > 2 * 1024 * 1024:
             return f"文件过大（>2MB），请用 grep 或缩小读取范围: {args['path']}"
         # 二进制嗅探：含 null 字节的文件不能当文本读（曾把 meter.db 等运行时数据喂给模型）
@@ -284,7 +297,18 @@ def make_engine_tools(
         return f"目录 {args.get('path', '.')}:\n" + "\n".join(lines)
 
     def run(args: dict[str, Any]) -> str:
-        cmd = args["command"]
+        cmd = str(args.get("command", "") or "").strip()
+        if not cmd:
+            # 澄清协议（v2.22）：命令缺失时主动提问，不瞎猜
+            if clarify:
+                answer = clarify("要执行什么命令？请给出完整命令。").strip()
+                if answer:
+                    cmd = answer
+                    args = {**args, "command": answer}
+                else:
+                    return "参数错误: 缺少 command"
+            else:
+                return "参数错误: 缺少 command"
         # 钳制超时（v2.14）：模型可请求任意大 timeout 挂住 worker 线程——上限 300s
         timeout = max(1, min(int(args.get("timeout", 10)), 300))
         scope = validate_command_paths(cmd, (root,))

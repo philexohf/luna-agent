@@ -105,6 +105,9 @@ class AgentCore:
         self.agent_root = agent_root
         self.user_id = user_id
         self.events = EventBus()
+        # 澄清通道（v2.22 elicitation）：装配层注入（web=SSE 弹卡 / CLI=stdin）；
+        # 引擎 request_clarification 复用，工具执行中信息不足时主动提问而非瞎猜
+        self._ask_callback = None
 
         # 工具级 hook（热插拔）：pre 返回非空文本 = veto（工具不执行）；post 观察/记录。
         # 安全关键机制（doom-loop / 路径拦截）内联不可拔；策略机制走 hooks。
@@ -213,6 +216,25 @@ class AgentCore:
         if name.startswith("memory_"):
             return "memory"
         return "chat"
+
+    def request_clarification(self, question: str, options: list[str] | None = None) -> str:
+        """引擎通用澄清协议（v2.22，elicitation 思想）：工具执行中信息不足时主动向用户提问。
+
+        复用装配层注入的 ask 通道（web=SSE 弹卡 / CLI=stdin）——与 ask_user 工具
+        同一通道；本方法供引擎工具（run/read 等）在参数含糊/缺失时澄清，不依赖模型
+        自主判断。无通道时返回空串（调用方按参数错误处理）。返回用户回答文本。
+        """
+        cb = self._ask_callback
+        if cb is None:
+            return ""
+        try:
+            result = cb(question, options or [], False, False)
+        except Exception:  # noqa: BLE001 - 澄清失败不阻断工具执行
+            self.logger.warning("澄清提问失败（%s）", question[:40])
+            return ""
+        if isinstance(result, dict):
+            return str(result.get("answer", "") or "")
+        return str(result or "")
 
     # ---------- 流程编排（声明式流程表集成）----------
 

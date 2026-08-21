@@ -654,6 +654,7 @@ def make_tools(
     uploads_dir: str | None = None,
     generated_dir: str | None = None,
     learner_store=None,
+    clarify: Callable[[str, list[str] | None], str] | None = None,
 ) -> list[Tool]:
     """组合完整工具集（Phase B P7 后正典位置：教学装配层）。
 
@@ -688,6 +689,7 @@ def make_tools(
         todo_list=todo_list,
         approve_token_ttl=approve_token_ttl,
         rag_kb=rag_kb,
+        clarify=clarify,
     )
     teaching = make_teaching_tools(
         project_root,
