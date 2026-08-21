@@ -105,6 +105,10 @@ class AuditLogger:
             {
                 "ts": r[0], "user_id": r[1], "event_type": r[2],
                 "target": r[3], "outcome": r[4], "detail": _load_json(r[5]),
+                # 前端展示别名（v2.24）：created_at = ts、summary = target——此前前端按
+                # created_at/summary 读导致时间与摘要列空白（只有类型可见）
+                "created_at": r[0],
+                "summary": r[3] or r[2],
             }
             for r in rows
         ]

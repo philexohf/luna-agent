@@ -1,11 +1,19 @@
 import { useState } from 'react'
-import { Button, Card, Input, Space, Table, Tag, Typography, message } from 'antd'
+import { Button, Card, Input, Popover, Space, Table, Tag, Typography, message } from 'antd'
 import { FolderOpenOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
 import type { AuditItem } from '../api/endpoints'
 
-/** 审计视图（v2.16 阶段 2，/admin）：工具/veto/审批/错误轨迹。 */
+/** 审计视图（v2.16 阶段 2，/admin）：工具/veto/审批/错误轨迹。
+ *  v2.24 修复字段映射（created_at/summary）+ outcome 标记 + detail 详情查看。 */
+
+const outcomeColor = (o?: string) => {
+  if (o === 'veto') return 'orange'
+  if (o === 'failed') return 'red'
+  return 'green'
+}
+
 export function AuditView() {
   const qc = useQueryClient()
   const [days, setDays] = useState(7)
@@ -16,7 +24,7 @@ export function AuditView() {
       <Space>
         <Input
           size="small"
-          style={{ width: 70 }}
+          style={{ width: 110 }}
           type="number"
           value={days}
           onChange={(e) => setDays(Math.max(1, Math.min(90, Number(e.target.value) || 7)))}
@@ -35,7 +43,29 @@ export function AuditView() {
         columns={[
           { title: '时间', dataIndex: 'created_at', width: 170, render: (v) => (v || '').toString().slice(0, 19) },
           { title: '类型', dataIndex: 'event_type', width: 130, render: (v) => <Tag>{v}</Tag> },
-          { title: '摘要', dataIndex: 'summary', ellipsis: true },
+          {
+            title: '摘要',
+            dataIndex: 'summary',
+            ellipsis: true,
+            render: (v: string, r: AuditItem) => (
+              <Space size={4}>
+                <span>{v || '—'}</span>
+                {r.outcome && <Tag color={outcomeColor(r.outcome)} className="!mr-0">{r.outcome}</Tag>}
+                {r.detail && Object.keys(r.detail).length > 0 && (
+                  <Popover
+                    title="审计详情"
+                    content={
+                      <pre className="max-w-md whitespace-pre-wrap font-mono text-xs">{JSON.stringify(r.detail, null, 1)}</pre>
+                    }
+                  >
+                    <Button size="small" type="link" className="!p-0">
+                      详情
+                    </Button>
+                  </Popover>
+                )}
+              </Space>
+            ),
+          },
         ]}
       />
     </Card>

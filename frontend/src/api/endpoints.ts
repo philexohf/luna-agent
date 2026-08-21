@@ -53,6 +53,8 @@ export interface AuditItem {
   created_at?: string
   event_type?: string
   summary?: string
+  target?: string
+  outcome?: string
   detail?: string | object
 }
 
