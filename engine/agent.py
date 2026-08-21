@@ -45,6 +45,16 @@ _CHAIN_MAX_TOOL_CORRECTIONS = 3
 _CHAIN_DELAY_POLL_S = 0.5
 
 
+def _is_chain_command(user_message: str, phrase: str) -> bool:
+    """链路口令完整词匹配（v2.21）：剥除空白/引号/括号等装饰与句尾标点后整体等于口令。
+
+    防误触：用户问「「退出链路」是什么意思？」只含口令子串，不触发链路操作；
+    带标点的精确口令（如「退出链路。」）仍正常触发。
+    """
+    norm = re.sub(r"[\s\u3000「」『』\"'“”‘’【】()（）\[\]〈〉<>《》]+", "", user_message)
+    return norm.rstrip("。.!！?？，,、～~…·") == phrase
+
+
 @dataclass
 class _StepResult:
     """单个 step（1 次 LLM 请求 + 其工具执行）的结果。"""
@@ -251,12 +261,19 @@ class AgentCore:
         self._chain_last_text = ""
 
     def purge_system_messages(self) -> None:
-        """删除 messages 中 role=system（链路提示/纠正/压缩摘要），保留 user/assistant 对话。
+        """删除 role=system 的链路管理消息（链路提示/纠正），保留对话与压缩摘要。
 
         软链路切换（2026-08-21）：切换链路保留项目对话上下文，仅清除旧链路注入的
-        system 提示（毒化源）。system_prompt 本体单独传不入历史，不受影响。
+        system 提示（毒化源）。压缩摘要（[上下文摘要）/执行自检（[执行自检）是早期
+        对话的持久化表示（v2.21 起保留），一并删除会导致长对话早期内容永久丢失，
+        与「对话保留」承诺矛盾。system_prompt 本体单独传不入历史，不受影响。
         """
-        self.messages = [m for m in self.messages if m.get("role") != "system"]
+        self.messages = [
+            m
+            for m in self.messages
+            if m.get("role") != "system"
+            or str(m.get("content", "")).startswith(("[上下文摘要", "[执行自检"))
+        ]
 
     def chain_status(self) -> dict[str, Any] | None:
         """当前流程状态（未激活返回 None；含每步执行日志）。"""
@@ -898,15 +915,15 @@ class AgentCore:
     ) -> str:
         """chat 的锁内实现（调用方请走 chat()，锁与取消语义在那里）。"""
         # 用户跳出口令（方向 A 软链路，2026-08-21）：链路激活时用户可主动中断/跳过，
-        # 对话上下文保留（不 reset）。口令为完整词匹配，防误触。
+        # 对话上下文保留（不 reset）。完整词匹配（v2.21），问句/引用含口令字样不误触。
         if self._chain is not None and self._chain.active:
-            if "退出链路" in user_message:
+            if _is_chain_command(user_message, "退出链路"):
                 self.clear_chain()
                 self._inject_correction(
                     "用户已退出链路。后续以自由模式继续（工具全部可用），对话历史保留。"
                 )
                 self.logger.info("用户口令「退出链路」→ 已卸载链路（对话保留）")
-            elif "跳出环节" in user_message:
+            elif _is_chain_command(user_message, "跳出环节"):
                 moved = self._chain.transition()
                 if moved:
                     self._inject_correction(

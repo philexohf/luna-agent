@@ -18,16 +18,24 @@ import io
 import re
 from typing import Any
 
-# 大题标题：行首非数字且行内含「N分」（一、简答题（共3小题，总计15分）/ 简答题（15分）/
-# 综合题。（35分））；编号题行（1、（5分）…）以数字开头天然排除；
-# 答案区分点（一、核心原因 / 1. 数据预处理）不含「数字分」不匹配
-_MAJOR_RE = re.compile(r"^(?!\d)[^\d].*?(\d+(?:\.\d+)?)\s*分")
+# 大题标题（v2.21 双分支）：
+# ① 行首非数字且行内含「N分」（一、简答题（共3小题，总计15分）/ 简答题（15分）/ 综合题。（35分））；
+# ② 裸题型词标题（无分值也认）：中文数字+、+题型词（三、简答题 / 二、程序题）——真实卷子存在不带分标题，
+#    此前被当散落垃圾丢弃 → section 标签丢失（仅影响 AI 判分 prompt 的大题名显示）。
+# 编号题行（1、（5分）…）以数字开头天然排除；答案区分点（一、核心原因 / 二、改进方案）不含题型词不匹配
+_MAJOR_RE = re.compile(
+    r"^(?!\d)[^\d].*?(\d+(?:\.\d+)?)\s*分"
+    r"|^[一二三四五六七八九十]+、\s*(?:简答|填空|选择|判断|程序|综合|应用|论述|计算|问答|分析|设计|操作|上机|阅读|写作)题"
+)
 # 编号题行：1、A / 1. A / 1) A / 1）A / 1: A / 1．（5分）A / 3.（5分）A
 #（点号后须为空白/行尾/括号，避免 2.5 误判）
 _ANSWER_LINE_RE = re.compile(r"^(\d+)\s*(?:[、)）:]|[.．](?=\s|$|[（(]))\s*(.*)$")
 # 答案区标记：标记后的文本为答案（区内不再识别题号行）
 _ANSWER_MARKERS = ("标准答案", "参考代码", "完整标准答案代码")
 _SCORE_PAT = re.compile(r"(\d+(?:\.\d+)?)\s*分")
+# 无分值大题标题（v2.21）：中文编号+分隔符且以题型词结尾（三、论述题 / （三）综合题）。
+# 不含「数字分」；答案区分点（一、核心原因 / 二、改进方案）不以题型词结尾，天然排除
+_SECTION_TITLE_RE = re.compile(r"^[（(]?[一二三四五六七八九十]+[）)]?\s*[、.]\s*\S.*?(?:题|问|答题|作文)$")
 
 _VALID_TYPES = ("choice", "judge", "blank", "essay", "code")
 _ESSAY_THRESHOLD = 0.6
@@ -168,6 +176,15 @@ def _scan_units(text: str) -> list[dict[str, Any]]:
             section = re.split(r"[（(．.。]\s*\d", line, maxsplit=1)[0].strip() or "大题"
             section_score = _extract_score(line) or 0
             continue
+        # 无分值大题标题（三、论述题 / （三）论述题）：题干区识别为新 section
+        # （v2.21：分值未写在标题行的卷面不再丢 section）。答案区分点（一、核心原因）
+        # 在答案区保护内（pend_in_ans/sec_in_ans）或题号行剩余（pend 内），天然不进入此分支
+        if not pend_in_ans and not sec_in_ans and _SECTION_TITLE_RE.match(line):
+            flush_pend()
+            flush_section()
+            section = line.strip()
+            section_score = 0
+            continue
         # 旧格式兼容：1|choice|A（显式非法类型丢弃）
         if "|" in line:
             parts = [p.strip() for p in re.split(r"[|｜]", line)]
@@ -228,7 +245,19 @@ def _scan_units(text: str) -> list[dict[str, Any]]:
             if any(line.startswith(k) for k in _ANSWER_MARKERS):
                 if pend["ans"] == [pend["tail"]] and pend["tail"]:
                     pend["ans"] = []  # 题干行丢弃，答案从标记后开始
+                # 同行答案（「标准答案：A」）：冒号后内容直接提取，否则单元会整题丢失
+                rest = re.split(r"[:：]", line, maxsplit=1)
+                if len(rest) == 2 and rest[1].strip():
+                    pend["ans"].append(rest[1].strip())
                 pend_in_ans = True
+                continue
+            # 答案区已有内容后的中文编号题型词行 = 新大题标题（v2.21：无分值标题切断答案区；
+            # 答案区分点（二、改进方案）不以题型词结尾，天然不匹配）
+            if pend_in_ans and pend["ans"] and _SECTION_TITLE_RE.match(line):
+                flush_pend()
+                flush_section()
+                section = line.strip()
+                section_score = 0
                 continue
             pend["ans"].append(line)
             pend["raw"].append(line)
@@ -236,17 +265,32 @@ def _scan_units(text: str) -> list[dict[str, Any]]:
             if any(line.startswith(k) for k in _ANSWER_MARKERS):
                 if not sec_in_ans:
                     sec_ans = []
+                rest = re.split(r"[:：]", line, maxsplit=1)
+                if len(rest) == 2 and rest[1].strip():
+                    sec_ans.append(rest[1].strip())
                 sec_in_ans = True
+                continue
+            # 答案区已有内容后的中文编号题型词行 = 新大题标题（同 pend 分支：切断答案区）
+            if sec_in_ans and sec_ans and _SECTION_TITLE_RE.match(line):
+                flush_pend()
+                flush_section()
+                section = line.strip()
+                section_score = 0
                 continue
             sec_lines.append(line)
             if sec_in_ans:
                 sec_ans.append(line)
     flush_pend()
     flush_section()
+    _ESSAY_SECTIONS = ("简答", "问答", "论述", "分析", "综合", "应用", "阅读")
     for u in units:
         if not u.get("type"):
             # 推导用答案全文（首行可能只是短句，全文长度才能识别长文本主观题）
-            u["type"] = _infer_type("\n".join(u["ans"]))
+            t = _infer_type("\n".join(u["ans"]))
+            # 大题名兜底：简答/问答等大题下短答案（无逗号/长度不足）也归 essay（v2.21）
+            if t == "blank" and u.get("section") and any(k in u["section"] for k in _ESSAY_SECTIONS):
+                t = "essay"
+            u["type"] = t
     return units
 
 

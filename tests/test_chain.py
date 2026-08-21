@@ -982,12 +982,73 @@ class TestSoftChain:
         agent._all_tools = [read]
         agent.phase = "execute"
         agent.set_chain(_chain_v2())
+        # 断言迁移真实发生：包装 transition 记录调用（v2.21 评审补全——原用例未断言迁移目标；
+        # 链路自动推进也会调 transition(outcome=…)，故以注入文本为准：仅在口令迁移成功时产生）
+        calls: list[str] = []
+        orig = agent._chain.transition
+
+        def _wrapped(*args, **kwargs):
+            calls.append("transition")
+            return orig(*args, **kwargs)
+
+        monkeypatch.setattr(agent._chain, "transition", _wrapped)
         llm = ScriptedLLM([[_text_chunk("已按你的要求跳到下一步")]])
         agent.llm = llm
         agent.chat("跳出环节")
-        # 跳过注入在历史中；链路正常收尾（单次 chat 生命周期）
-        assert any("用户请求跳过当前环节" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
+        # 跳过注入在历史中；transition 确实被调用且迁移成功；链路正常收尾（单次 chat 生命周期）
+        assert calls, "口令未触发 transition"
+        assert any("用户请求跳过当前环节，已按流程表进入下一环节" in str(m.get("content", ""))
+                   for m in agent.messages if m["role"] == "system")
         assert agent._chain is None
+
+    def test_exit_command_with_punct_still_works(self, tmp_path, monkeypatch):
+        """完整词匹配（v2.21）：带标点/空格的精确口令「退出链路。」仍触发，不误伤。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        read = Tool(name="read", description="读文件", parameters={"path": {"type": "string"}},
+                    handler=lambda a: "内容", readonly=True)
+        agent.tool_map = {"read": read}
+        agent._all_tools = [read]
+        agent.phase = "execute"
+        agent.set_chain(_chain_v2())
+        llm = ScriptedLLM([[_text_chunk("好的，已退出链路，随时继续")]])
+        agent.llm = llm
+        result = agent.chat(" 退出链路。")
+        assert "已退出链路" in result
+        assert any("用户已退出链路" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
+
+    def test_phrase_in_question_not_triggered(self, tmp_path, monkeypatch):
+        """完整词匹配（v2.21）负面用例：普通问题含口令字样（引用/提问）不触发链路操作。
+
+        先迁移到 rev（exit 终点步）再提问：链路 step 流程只调 1 次 LLM 即收尾；
+        若口令被子串误触，会在链路操作分支注入「用户已退出链路」或「用户请求跳过…」说明。
+        """
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        read = Tool(name="read", description="读文件", parameters={"path": {"type": "string"}},
+                    handler=lambda a: "内容", readonly=True)
+        agent.tool_map = {"read": read}
+        agent._all_tools = [read]
+        agent.phase = "execute"
+        agent.set_chain(_chain_v2())
+        agent._chain.transition()  # q → rev（终点）
+        llm = ScriptedLLM([[_text_chunk("「退出链路」是指结束当前教学流程，回到自由对话。")]])
+        agent.llm = llm
+        result = agent.chat("「退出链路」是什么意思？")
+        assert "结束当前教学流程" in result
+        # 子串匹配会误触（注入退出/跳过说明）——完整词匹配不应产生任何口令注入
+        assert not any("用户已退出链路" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
+        assert not any("用户请求跳过当前环节" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
+
+    def test_chain_command_full_word_match(self):
+        """完整词匹配（v2.21）纯函数边界：精确口令（含标点/引号装饰）触发，问句/扩展句不触发。"""
+        from luna_agent.engine.agent import _is_chain_command
+
+        for t in ("退出链路", "退出链路。", " 「退出链路」", "退出链路！"):
+            assert _is_chain_command(t, "退出链路"), t
+        for t in ("「退出链路」是什么意思？", "如何退出链路？", "请退出链路",
+                  "退出链路还是继续？", "退出链路中", "退出", ""):
+            assert not _is_chain_command(t, "退出链路"), t
+        assert _is_chain_command("跳出环节", "跳出环节")
+        assert not _is_chain_command("退出链路", "跳出环节")
 
     def test_skip_on_last_step_ends_chain(self, tmp_path, monkeypatch):
         """流程已到终点时「跳出环节」→ 链路结束（回自由模式）。"""
@@ -1005,16 +1066,21 @@ class TestSoftChain:
         assert any("流程已到终点" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
 
     def test_purge_system_messages(self, tmp_path, monkeypatch):
-        """purge_system_messages：删 role=system（链路提示/纠正/摘要），保留对话。"""
+        """purge_system_messages（v2.21）：删链路提示/纠正，保留对话与压缩摘要/执行自检。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         agent.messages = [
             {"role": "system", "content": "链路环节提示"},
             {"role": "user", "content": "问题"},
             {"role": "assistant", "content": "回答"},
-            {"role": "system", "content": "压缩摘要"},
+            {"role": "system", "content": "[上下文摘要 — 早期对话已压缩]\n\n早期要点"},
+            {"role": "system", "content": "[执行自检 — 内部判断，不要对用户输出这段话]\n自查结果"},
         ]
         agent.purge_system_messages()
-        assert [m["role"] for m in agent.messages] == ["user", "assistant"]
+        roles = [m["role"] for m in agent.messages]
+        assert roles == ["user", "assistant", "system", "system"]  # 链路提示被删，摘要/自检保留
+        contents = [str(m.get("content", "")) for m in agent.messages]
+        assert any(c.startswith("[上下文摘要") for c in contents)
+        assert any(c.startswith("[执行自检") for c in contents)
 
     def test_soft_whitelist_hint(self, tmp_path, monkeypatch):
         """环节白名单外工具 → 引导文案（含「跳出环节」「退出链路」出口，非硬拒）。"""

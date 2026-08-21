@@ -378,9 +378,9 @@ export function LearnPage() {
               </ChatBubble>
             ))}
             <TodoPanel />
-          {notes.map((n, i) => (
+          {notes.map((n) => (
             <div
-              key={i}
+              key={n.id}
               className={`rounded-lg px-3 py-1.5 text-xs ${
                 n.kind === 'error'
                   ? 'luna-note-err bg-red-500/10'

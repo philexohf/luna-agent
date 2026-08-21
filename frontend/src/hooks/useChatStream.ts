@@ -137,6 +137,8 @@ export function useChatStream() {
         abortRef.current = null
         queueRef.current.shift()
         s.setQueueLength(queueRef.current.length)
+        // 队列清空：移除排队状态提示（queue 类型不自动消失）
+        if (queueRef.current.length === 0) s.removeNotes('queue')
         // 兜底同步链路状态（SSE 事件为主，此处在流结束后对齐最终态——防丢包/手动 API 激活不同步）
         void endpoints
           .chainStatus()

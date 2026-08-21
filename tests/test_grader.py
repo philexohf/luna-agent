@@ -263,3 +263,66 @@ class TestRealExamFormat:
         items = parse_standard(std_text)
         assert [it["type"] for it in items] == ["choice", "judge", "essay"]
         assert items[2]["score"] == 4
+
+    def test_bare_section_title_without_score(self):
+        """v2.21 P3-4：无分值大题标题（三、简答题）也识别——section 标签保留（AI 判分显示大题名）。"""
+        text = (
+            "三、简答题\n"
+            "1、（5分）简述计算图的概念\n"
+            "标准答案：\n"
+            "计算图由节点和边构成\n"
+            "2、（5分）简述模型性能方法\n"
+            "标准答案：\n"
+            "数据增强与正则化\n"
+        )
+        items = parse_standard(text)
+        assert [it["no"] for it in items] == [1, 2]
+        assert items[0]["type"] == "essay"
+        # 裸标题不误伤答案区分点：核心原因/改进方案不在题型词表
+        text2 = "1. 计算图概念：节点与边\n标准答案：\n一、核心原因\n1. 严重过拟合\n二、改进方案\n1. 数据增强\n"
+        items2 = parse_standard(text2)
+        assert len(items2) == 1 and items2[0]["no"] == 1
+
+    def test_inline_standard_answer_not_lost(self):
+        """v2.21：同行答案（「标准答案：A」）提取，判分单元不整题丢失。"""
+        from luna_agent.teaching.grader import _scan_units
+
+        text = (
+            "一、选择题（每题2分，共10分）\n"
+            "1、（2分）下列哪个是过拟合的征兆？\n"
+            "标准答案：A\n"
+            "二、简答题（10分）\n"
+            "2、（10分）什么是数据增强？\n"
+            "标准答案：增加样本多样性\n"
+        )
+        units = _scan_units(text)
+        # section 名沿用 _MAJOR_RE 截断行为：行内「括号+数字」处截断（（10分）→ 去掉）
+        assert [(u["no"], u["score"], u["section"]) for u in units] == [
+            (1, 2, "一、选择题（每题2分，共10分）"),
+            (2, 10, "二、简答题"),
+        ]
+        assert units[0]["ans"] == ["A"]
+        assert units[1]["ans"] == ["增加样本多样性"]
+
+    def test_section_title_without_score(self):
+        """v2.21：无分值大题标题（三、论述题）识别为新 section，答案区保护不受影响。"""
+        from luna_agent.teaching.grader import _scan_units
+
+        text = (
+            "一、简答题（10分）\n"
+            "1、（10分）什么是过拟合？\n"
+            "标准答案：\n"
+            "一、核心原因：模型过于复杂\n"
+            "（1）训练误差低但测试误差高\n"
+            "三、论述题\n"
+            "2、（15分）如何缓解过拟合？\n"
+            "标准答案：正则化、数据增强\n"
+        )
+        units = _scan_units(text)
+        assert [(u["no"], u["section"]) for u in units] == [
+            (1, "一、简答题"),
+            (2, "三、论述题"),
+        ]
+        # 答案区分点（一、核心原因）仍在题1 答案中，未被误切为 section
+        assert any("核心原因" in a for a in units[0]["ans"])
+        assert units[1]["ans"] == ["正则化、数据增强"]

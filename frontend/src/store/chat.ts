@@ -14,6 +14,7 @@ export interface ToolEntry {
 }
 
 export interface SystemNote {
+  id: string
   text: string
   kind: 'info' | 'error' | 'queue'
 }
@@ -34,6 +35,8 @@ interface ChatState {
   toolDone: (id: string, status: ToolEntry['status']) => void
   setTodos: (items: TodoItem[]) => void
   addNote: (text: string, kind?: SystemNote['kind']) => void
+  removeNote: (id: string) => void
+  removeNotes: (kind?: SystemNote['kind']) => void
   clearNotes: () => void
   setBusy: (b: boolean) => void
   setQueueLength: (n: number) => void
@@ -46,6 +49,11 @@ interface ChatState {
 // 5s 窗口内相同文本+类型只显示一次。
 const NOTE_DEDUP_MS = 5000
 let _lastNote: { text: string; kind: SystemNote['kind']; at: number } | null = null
+// 自动消失（v2.21）：info/error 为临时提示，8s 后按 id 移除；queue 为持续状态提示
+// （排队中的唯一指示），不自动消失，由队列清空时 removeNotes('queue') 收敛。
+const NOTE_AUTO_DISMISS_MS = 8000
+let _noteSeq = 0
+const _noteTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 export const useChatStore = create<ChatState>((set) => ({
   messages: [],
@@ -73,8 +81,21 @@ export const useChatStore = create<ChatState>((set) => ({
       return
     }
     _lastNote = { text, kind, at: now }
-    set((s) => ({ notes: [...s.notes.slice(-20), { text, kind }] }))
+    const id = `n${++_noteSeq}`
+    set((s) => ({ notes: [...s.notes.slice(-20), { id, text, kind }] }))
+    if (kind !== 'queue') {
+      _noteTimers.set(
+        id,
+        setTimeout(() => {
+          _noteTimers.delete(id)
+          useChatStore.getState().removeNote(id)
+        }, NOTE_AUTO_DISMISS_MS),
+      )
+    }
   },
+  removeNote: (id) => set((s) => ({ notes: s.notes.filter((n) => n.id !== id) })),
+  removeNotes: (kind) =>
+    set((s) => (kind ? { notes: s.notes.filter((n) => n.kind !== kind) } : { notes: [] })),
   clearNotes: () => set({ notes: [] }),
   setBusy: (busy) => set({ busy }),
   setQueueLength: (queueLength) => set({ queueLength }),
@@ -83,5 +104,10 @@ export const useChatStore = create<ChatState>((set) => ({
     set((s) => ({
       tools: s.tools.map((t) => (t.status === 'pending' ? { ...t, status: 'interrupted' as const } : t)),
     })),
-  reset: () => set({ messages: [], tools: [], todos: [], notes: [], chain: null }),
+  reset: () => {
+    // 清掉未到期的自动消失定时器，避免 reset 后空转 removeNote
+    _noteTimers.forEach((t) => clearTimeout(t))
+    _noteTimers.clear()
+    set({ messages: [], tools: [], todos: [], notes: [], chain: null })
+  },
 }))
