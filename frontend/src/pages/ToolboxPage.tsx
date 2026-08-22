@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Alert, Button, Input, Select, Statistic, Table, Tooltip, Upload } from 'antd'
 import { BarChartOutlined, CloseOutlined, CopyOutlined, DownloadOutlined, FilePptOutlined, FileTextOutlined, ReadOutlined, SolutionOutlined, ToolOutlined } from '@ant-design/icons'
 import { message } from 'antd'
-import { analyzeGrades, examTemplateAnalyze, examTemplateGenerate, toolboxGrade, toolboxLessonPlan, uploadFile, uploadSheet, type ExamTemplatePreview, type ExamTemplateSection, type GradeAnalysisStats, type GradeRow, type GradeStats } from '../api/endpoints'
+import { analyzeGrades, examTemplateAnalyze, examTemplateGenerate, lessonPlanTemplateAnalyze, lessonPlanTemplateGenerate, toolboxGrade, toolboxLessonPlan, uploadFile, uploadSheet, type ExamTemplatePreview, type ExamTemplateSection, type GradeAnalysisStats, type GradeRow, type GradeStats, type PlanSectionInfo, type PlanTemplatePreview } from '../api/endpoints'
 import { renderMarkdownHtml } from '../lib/markdown'
 
 const TOOLS = [
@@ -16,7 +16,7 @@ const TOOLS = [
 ]
 
 const SUBJECTS = ['数学', '语文', '英语', '编程', '通用']
-const STAGES = ['小学', '初中', '高中', '高职']
+const STAGES = ['小学', '初中', '高中', '大学']
 
 function downloadText(filename: string, text: string) {
   const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
@@ -124,16 +124,28 @@ function GradeAnalysisCard() {
   )
 }
 
-/** 制式教案：五段式模板生成，可编辑/复制/下载。 */
+/** 教案生成（v2.26）：Tab 1 模板驱动（docx 模板 + 课程大纲/资料 → docx 教案）；Tab 2 快速生成（markdown）。 */
 function LessonPlanCard() {
+  const [tab, setTab] = useState<'template' | 'quick'>('template')
+  // 快速生成（markdown，保留旧能力）
   const [subject, setSubject] = useState('数学')
   const [stage, setStage] = useState('初中')
   const [topic, setTopic] = useState('')
   const [plan, setPlan] = useState('')
   const [editing, setEditing] = useState('')
   const [loading, setLoading] = useState(false)
+  // 模板生成（docx）
+  const [tpl, setTpl] = useState<{ file_id: string; name: string } | null>(null)
+  const [mats, setMats] = useState<Array<{ file_id: string; name: string }>>([])
+  const [courseName, setCourseName] = useState('')
+  const [preview, setPreview] = useState<PlanTemplatePreview | null>(null)
+  const [result, setResult] = useState<{ plan_url?: string; sections?: PlanSectionInfo[] } | null>(null)
+  const [analyzing, setAnalyzing] = useState(false)
+  const [generating, setGenerating] = useState(false)
+  const tplRef = useRef<HTMLInputElement>(null)
+  const matRef = useRef<HTMLInputElement>(null)
 
-  const gen = async () => {
+  const genQuick = async () => {
     if (!topic.trim()) {
       message.warning('请先填写课题')
       return
@@ -153,48 +165,222 @@ function LessonPlanCard() {
     }
   }
 
+  const pickTpl = async (files: FileList | null) => {
+    if (!files || !files.length) return
+    const d = await uploadFile(files[0])
+    if (d.ok && d.file_id) setTpl({ file_id: d.file_id, name: d.name || files[0].name })
+    else message.error(`模板上传失败: ${d.error || '未知错误'}`)
+    if (tplRef.current) tplRef.current.value = ''
+    setPreview(null)
+    setResult(null)
+  }
+
+  const pickMats = async (files: FileList | null) => {
+    if (!files || !files.length) return
+    for (const f of Array.from(files)) {
+      const d = await uploadFile(f)
+      if (d.ok && d.file_id) {
+        const chip = { file_id: d.file_id, name: d.name || f.name }
+        setMats((m) => [...m, chip])
+      } else message.error(`${f.name} 上传失败: ${d.error || '未知错误'}`)
+    }
+    if (matRef.current) matRef.current.value = ''
+  }
+
+  const analyze = async () => {
+    if (!tpl) return
+    setAnalyzing(true)
+    try {
+      const r = await lessonPlanTemplateAnalyze({ template_file_id: tpl.file_id })
+      if (!r.ok || !r.preview) {
+        message.error(r.error || '模板解析失败')
+        return
+      }
+      setPreview(r.preview)
+      setResult(null)
+      message.success('模板栏目解析完成')
+    } finally {
+      setAnalyzing(false)
+    }
+  }
+
+  const generate = async () => {
+    if (!tpl) return
+    if (!courseName.trim()) {
+      message.warning('请填写课程名称')
+      return
+    }
+    setGenerating(true)
+    try {
+      const r = await lessonPlanTemplateGenerate({
+        template_file_id: tpl.file_id,
+        course_name: courseName.trim(),
+        material_file_ids: mats.map((m) => m.file_id),
+      })
+      if (!r.ok) {
+        message.error(r.error || '生成失败')
+        return
+      }
+      setResult({ plan_url: r.plan_url, sections: r.sections })
+      message.success('教案已生成')
+    } finally {
+      setGenerating(false)
+    }
+  }
+
   const previewHtml = useMemo(() => (editing ? renderMarkdownHtml(editing) : ''), [editing])
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Select value={subject} onChange={setSubject} style={{ width: 100 }} options={SUBJECTS.map((s) => ({ value: s, label: s }))} />
-        <Select value={stage} onChange={setStage} style={{ width: 90 }} options={STAGES.map((s) => ({ value: s, label: s }))} />
-        <Input
-          placeholder="输入课题，如：一元二次方程 / 阅读理解策略"
-          value={topic}
-          onChange={(e) => setTopic(e.target.value)}
-          onPressEnter={() => void gen()}
-          style={{ width: 300 }}
-          aria-label="课题"
-        />
-        <Button type="primary" icon={<ReadOutlined />} loading={loading} onClick={() => void gen()}>
-          生成教案
-        </Button>
+      <div className="flex items-center gap-2">
+        <span className="text-xs font-medium text-dim">生成方式：</span>
+        {(
+          [
+            { key: 'template', label: '模板生成（docx）' },
+            { key: 'quick', label: '快速生成（markdown）' },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.key}
+            onClick={() => setTab(t.key)}
+            className={`rounded-md px-2.5 py-1 text-xs ${tab === t.key ? 'bg-accent/20 text-text' : 'text-dim hover:text-text'}`}
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
-      {plan && (
-        <div className="space-y-2 rounded-lg border border-border bg-panel p-4">
-          <div className="flex items-center gap-2">
-            <Button size="small" icon={<CopyOutlined />} onClick={() => copyText(editing)}>
-              复制 Markdown
-            </Button>
-            <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadText(`教案-${topic.trim()}.md`, editing)}>
-              下载 .md
-            </Button>
-            <span className="text-xs text-dim">教案可直接编辑，修改后复制/下载</span>
+
+      {tab === 'template' ? (
+        <>
+          {/* ① 模板 */}
+          <div className="rounded-lg border border-border bg-panel p-3">
+            <div className="mb-2 text-sm font-medium">① 教案模板（.docx）</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button icon={<DownloadOutlined />} onClick={() => tplRef.current?.click()}>上传模板</Button>
+              <input ref={tplRef} type="file" accept=".docx" hidden onChange={(e) => void pickTpl(e.target.files)} />
+              {tpl && (
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-panel px-2 py-0.5 text-xs">
+                  📄 {tpl.name}
+                  <button className="text-dim hover:text-text" onClick={() => { setTpl(null); setPreview(null); setResult(null) }} aria-label="移除模板">×</button>
+                </span>
+              )}
+              <span className="text-xs text-dim">识别「教学目标/重难点/教学过程/作业/反思」等栏目；表格栏目保留原样</span>
+            </div>
           </div>
-          <textarea
-            value={editing}
-            onChange={(e) => setEditing(e.target.value)}
-            rows={10}
-            className="w-full rounded-md border border-border bg-panel p-3 font-mono text-xs text-text"
-            aria-label="教案编辑"
-          />
-          <div className="rounded-md border border-border bg-panel p-3">
-            <div className="mb-1 text-xs font-bold text-dim">预览（消毒渲染）</div>
-            <div className="markdown-body text-sm" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+
+          {/* ② 课程与资料 */}
+          <div className="rounded-lg border border-border bg-panel p-3">
+            <div className="mb-2 text-sm font-medium">② 课程名称（必填）+ 大纲/课程资料（可选）</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                placeholder="课程名称，如：一元二次方程 / 大语言模型原理"
+                value={courseName}
+                onChange={(e) => setCourseName(e.target.value)}
+                style={{ width: 260 }}
+                aria-label="课程名称"
+              />
+              <Button icon={<DownloadOutlined />} onClick={() => matRef.current?.click()}>上传大纲/资料</Button>
+              <input ref={matRef} type="file" multiple accept=".txt,.md,.pdf,.docx,.json,.yaml,.yml,.csv,.log" hidden onChange={(e) => void pickMats(e.target.files)} />
+              {mats.map((m) => (
+                <span key={m.file_id} className="inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2 py-0.5 text-xs">
+                  📎 {m.name}
+                  <button className="text-dim hover:text-text" onClick={() => setMats(mats.filter((x) => x.file_id !== m.file_id))} aria-label={`移除资料 ${m.name}`}>×</button>
+                </span>
+              ))}
+              <span className="text-xs text-dim">无资料时由 AI 按课程名称自动生成（内容供教师审核）</span>
+            </div>
           </div>
-        </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="primary" icon={<ReadOutlined />} loading={analyzing} disabled={!tpl} onClick={() => void analyze()}>
+              解析模板栏目
+            </Button>
+            <Button type="primary" loading={generating} disabled={!tpl || !courseName.trim()} onClick={() => void generate()}>
+              生成教案（docx）
+            </Button>
+          </div>
+
+          {/* 栏目预览 */}
+          {preview && (
+            <div className="rounded-lg border border-border bg-panel p-4">
+              <div className="mb-2 text-sm font-medium">
+                {preview.title}（{preview.mode === 'template' ? `${preview.sections.length} 个栏目` : '自由版式（AI 全文生成）'}）
+              </div>
+              {preview.mode === 'template' && (
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-border text-left text-dim">
+                      <th className="py-1">栏目</th><th>处理方式</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.sections.map((s) => (
+                      <tr key={s.title} className="border-b border-border/50">
+                        <td className="py-1">{s.title}</td>
+                        <td>{s.has_table ? '保留模板（表格）' : 'AI 生成内容'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+
+          {/* 结果 */}
+          {result && result.plan_url && (
+            <div className="rounded-lg border border-border bg-panel p-4">
+              <div className="mb-2 text-sm font-medium">生成完成</div>
+              <Button type="primary" size="small" icon={<DownloadOutlined />} href={result.plan_url} download>
+                下载教案 .docx
+              </Button>
+              <div className="mt-2 text-xs text-dim">
+                {result.sections?.map((s) => s.title).join(' ｜ ')}
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={subject} onChange={setSubject} style={{ width: 100 }} options={SUBJECTS.map((s) => ({ value: s, label: s }))} />
+            <Select value={stage} onChange={setStage} style={{ width: 90 }} options={STAGES.map((s) => ({ value: s, label: s }))} />
+            <Input
+              placeholder="输入课题，如：一元二次方程 / 阅读理解策略"
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              onPressEnter={() => void genQuick()}
+              style={{ width: 300 }}
+              aria-label="课题"
+            />
+            <Button type="primary" icon={<ReadOutlined />} loading={loading} onClick={() => void genQuick()}>
+              生成教案
+            </Button>
+          </div>
+          {plan && (
+            <div className="space-y-2 rounded-lg border border-border bg-panel p-4">
+              <div className="flex items-center gap-2">
+                <Button size="small" icon={<CopyOutlined />} onClick={() => copyText(editing)}>
+                  复制 Markdown
+                </Button>
+                <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadText(`教案-${topic.trim()}.md`, editing)}>
+                  下载 .md
+                </Button>
+                <span className="text-xs text-dim">教案可直接编辑，修改后复制/下载</span>
+              </div>
+              <textarea
+                value={editing}
+                onChange={(e) => setEditing(e.target.value)}
+                rows={10}
+                className="w-full rounded-md border border-border bg-panel p-3 font-mono text-xs text-text"
+                aria-label="教案编辑"
+              />
+              <div className="rounded-md border border-border bg-panel p-3">
+                <div className="mb-1 text-xs font-bold text-dim">预览（消毒渲染）</div>
+                <div className="markdown-body text-sm" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   )

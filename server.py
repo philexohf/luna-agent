@@ -67,6 +67,10 @@ from luna_agent.teaching.exam_template import (
     collect_materials, generate_questions, load_spec, write_answer, write_exam,
     _normalize_scores,
 )
+from luna_agent.teaching.lesson_plan_template import (
+    collect_plan_materials, generate_plan, generate_plan_free, load_plan_spec,
+    write_plan_docx, write_plan_free_docx,
+)
 from luna_agent.teaching.grader import (
     build_grade_report,
     build_scores_csv,
@@ -938,6 +942,16 @@ class ExamTemplateGenerateRequest(BaseModel):
     material_file_ids: list[str] = []
 
 
+class LessonPlanTemplateAnalyzeRequest(BaseModel):
+    template_file_id: str
+
+
+class LessonPlanTemplateGenerateRequest(BaseModel):
+    template_file_id: str
+    course_name: str
+    material_file_ids: list[str] = []
+
+
 class GradeFileRef(BaseModel):
     file_id: str
     name: str = ""
@@ -1122,6 +1136,76 @@ def _section_type(title: str, spec) -> str:
         if s.title == title:
             return s.type
     return "essay"
+
+
+def _template_orig_docx(req_file_id: str) -> tuple[bool, str, Path | None]:
+    """定位 .docx 模板原文件（analyze/generate 共用）。"""
+    ok, err, orig = _template_orig(req_file_id)
+    if not ok:
+        return ok, err, None
+    return True, "", orig
+
+
+@app.post("/api/toolbox/lesson-plan-template/analyze")
+def toolbox_lesson_plan_analyze(req: LessonPlanTemplateAnalyzeRequest) -> dict:
+    """教案生成（v2.26）·模板结构预览：识别栏目（教学目标/重难点/过程/作业/反思等）。"""
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可使用教学工具箱"}
+    ok, err, orig = _template_orig(req.template_file_id)
+    if not ok:
+        return {"ok": False, "error": err}
+    try:
+        spec = load_plan_spec(str(orig))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"模板解析失败: {e}（请确认是有效的 .docx 且未加密）"}
+    get_agent()._audit.record(
+        "toolbox_lesson_plan_template_analyze", target=orig.name, detail=spec.to_preview(),
+    )
+    return {"ok": True, "preview": spec.to_preview()}
+
+
+@app.post("/api/toolbox/lesson-plan-template/generate")
+def toolbox_lesson_plan_generate(req: LessonPlanTemplateGenerateRequest) -> dict:
+    """教案生成（v2.26）：模板 + 课程名称 + 可选大纲/资料 → 按模板结构生成 docx 教案。
+
+    有资料按资料内容编写；无资料由 LLM 按课程名称自动生成（老师自行审核）。
+    """
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可使用教学工具箱"}
+    course_name = (req.course_name or "").strip()
+    if not course_name:
+        return {"ok": False, "error": "请填写课程名称"}
+    ok, err, orig = _template_orig(req.template_file_id)
+    if not ok:
+        return {"ok": False, "error": err}
+    try:
+        spec = load_plan_spec(str(orig))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"模板解析失败: {e}（请确认是有效的 .docx 且未加密）"}
+    agent = get_agent()
+    materials = collect_plan_materials(str(_uploads_dir()), req.material_file_ids)
+    try:
+        stem = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}"
+        plan_path = _GENERATED_DIR / f"{stem}-lesson-plan.docx"
+        if spec.mode == "template":
+            ok_gen, data, gen_err = generate_plan(agent.llm, spec, course_name, materials)
+            if not ok_gen:
+                return {"ok": False, "error": gen_err}
+            write_plan_docx(spec, data, course_name, plan_path)
+            summary = [{"title": s.get("title"), "has_table": False} for s in data.get("sections") or []]
+        else:
+            ok_gen, plan_md, gen_err = generate_plan_free(agent.llm, course_name)
+            if not ok_gen:
+                return {"ok": False, "error": gen_err}
+            write_plan_free_docx(spec, plan_md, course_name, plan_path)
+            summary = [{"title": "自由版式教案（全文）", "has_table": False}]
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"教案文档生成失败: {e}"}
+    agent._audit.record(
+        "toolbox_lesson_plan_template_generate", target=orig.name,
+        detail={"course": course_name, "materials": len(req.material_file_ids), "mode": spec.mode},
+    )
+    return {"ok": True, "plan_url": f"/data/generated/{plan_path.name}", "sections": summary}
 
 
 def _short_student_name(fname: str) -> str:

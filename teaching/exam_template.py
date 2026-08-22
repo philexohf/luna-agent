@@ -10,17 +10,15 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import re
 from pathlib import Path
 from typing import Any
 
 from docx import Document
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
+from luna_agent.teaching.docx_util import insert_para_after
 from luna_agent.teaching.grader import _to_halfwidth
 
 # 分节标题 → 题型（复用 grader 的分节识别，方向相反：grader 解析答题卷、本模块解析模板）
@@ -361,49 +359,6 @@ def collect_materials(up_dir: str, material_file_ids: list[str]) -> str:
 # ─────────────────────────── docx 写出 ───────────────────────────
 
 
-def _clone_pPr(dst_p: Paragraph, src_p: Paragraph, drop_num: bool = False) -> None:
-    """复制段落格式（pPr）；drop_num=True 时剥离 Word 自动编号（新题用显式文本题号）。
-
-    CT_P.pPr 是只读 property——用 lxml insert 把 pPr 放到段落首子元素位置。
-    """
-    src_pPr = src_p._p.pPr
-    if src_pPr is None:
-        return
-    new_pPr = copy.deepcopy(src_pPr)
-    if drop_num:
-        for el in new_pPr.findall(qn("w:numPr")):
-            new_pPr.remove(el)
-    old = dst_p._p.pPr
-    if old is not None:
-        dst_p._p.remove(old)
-    dst_p._p.insert(0, new_pPr)
-
-
-def _clone_rPr(dst_run, src_p: Paragraph) -> None:
-    """复制首个 run 的字体格式（rPr）。CT_R.rPr 只读——用 lxml insert。"""
-    for r in src_p.runs:
-        if r._r.rPr is not None:
-            new_rPr = copy.deepcopy(r._r.rPr)
-            old = dst_run._r.rPr
-            if old is not None:
-                dst_run._r.remove(old)
-            dst_run._r.insert(0, new_rPr)
-            return
-
-
-def _insert_para_after(anchor: Paragraph, text: str, style_src: Paragraph,
-                       empty: bool = False) -> Paragraph:
-    """在 anchor 之后插入新段落（复制样式源段落格式），返回新段落。"""
-    new_p = OxmlElement("w:p")
-    anchor._p.addnext(new_p)
-    para = Paragraph(new_p, style_src._parent)
-    _clone_pPr(para, style_src, drop_num=True)
-    if not empty:
-        run = para.add_run(text)
-        _clone_rPr(run, style_src)
-    return para
-
-
 def _format_question_lines(qno: int, q: dict[str, Any], sec_type: str,
                            score: int) -> list[tuple[str, float]]:
     """题目 → 行序列 [(文本, 缩进级别)]。score 为本题分值。"""
@@ -452,7 +407,7 @@ def write_exam(spec: TemplateSpec, sections_data: list[dict[str, Any]],
         anchor = sec.header_para
         for qi, q in enumerate(qs):
             for text, indent in _format_question_lines(qno, q, sec.type, per[qi]):
-                anchor = _insert_para_after(anchor, text, sec.header_para, empty=(text == ""))
+                anchor = insert_para_after(anchor, text, sec.header_para, empty=(text == ""))
                 if indent:
                     anchor.paragraph_format.left_indent = int(0.75 * 2.54 * 36000)
             qno += 1

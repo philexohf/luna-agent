@@ -308,6 +308,33 @@ export const examTemplateGenerate = (body: { template_file_id: string; material_
     sections?: ExamTemplateSection[]
   }>('/api/toolbox/exam-template/generate', body)
 
+export interface PlanSectionInfo {
+  title: string
+  has_table?: boolean
+}
+
+export interface PlanTemplatePreview {
+  title: string
+  mode: 'template' | 'free'
+  sections: PlanSectionInfo[]
+}
+
+export const lessonPlanTemplateAnalyze = (body: { template_file_id: string }) =>
+  apiPost<{ ok: boolean; error?: string; preview?: PlanTemplatePreview }>(
+    '/api/toolbox/lesson-plan-template/analyze',
+    body,
+  )
+
+export const lessonPlanTemplateGenerate = (body: {
+  template_file_id: string
+  course_name: string
+  material_file_ids: string[]
+}) =>
+  apiPost<{ ok: boolean; error?: string; plan_url?: string; sections?: PlanSectionInfo[] }>(
+    '/api/toolbox/lesson-plan-template/generate',
+    body,
+  )
+
 export interface GradeStats {
   n: number
   avg_score: number
