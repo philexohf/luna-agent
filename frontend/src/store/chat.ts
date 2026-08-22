@@ -5,6 +5,7 @@ export interface UiChatMessage {
   role: 'user' | 'assistant'
   content: string
   images?: string[] // 用户发送的图片预览 URL（对象 URL / data URL），仅回显用
+  reasoning?: string // 模型思考过程（v2.26）：流式累积，折叠展示
 }
 
 export interface ToolEntry {
@@ -32,6 +33,7 @@ interface ChatState {
   setMessages: (m: UiChatMessage[]) => void
   addUser: (text: string, images?: string[]) => void
   addAssistant: (text: string) => void
+  appendReasoning: (text: string) => void
   toolStart: (id: string, name: string, args: string) => void
   toolDone: (id: string, status: ToolEntry['status']) => void
   setTodos: (items: TodoItem[]) => void
@@ -67,6 +69,18 @@ export const useChatStore = create<ChatState>((set) => ({
   setMessages: (messages) => set({ messages }),
   addUser: (text, images) => set((s) => ({ messages: [...s.messages, { role: 'user', content: text, images }] })),
   addAssistant: (text) => set((s) => ({ messages: [...s.messages, { role: 'assistant', content: text }] })),
+  appendReasoning: (text) =>
+    set((s) => {
+      // 思考分片累积到最后一条 assistant 消息（流式期间该气泡已由 addAssistant('') 创建）
+      const msgs = s.messages
+      const last = msgs[msgs.length - 1]
+      if (!last || last.role !== 'assistant') {
+        return { messages: [...msgs, { role: 'assistant', content: '', reasoning: text }] }
+      }
+      return {
+        messages: [...msgs.slice(0, -1), { ...last, reasoning: (last.reasoning || '') + text }],
+      }
+    }),
   toolStart: (id, name, args) =>
     set((s) => ({ tools: [...s.tools, { id, name, args, status: 'pending' as const }] })),
   toolDone: (id, status) =>

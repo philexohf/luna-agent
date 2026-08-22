@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, Input, Popover, Segmented, Select, Tooltip, message } from 'antd'
 import {
@@ -370,8 +370,20 @@ export function LearnPage() {
           <div className="mx-auto flex max-w-5xl flex-col gap-4">
             <ChainStatusBadge />
             {messages.map((m, i) => (
+              <Fragment key={i}>
+                {/* 思考内容独立折叠条（v2.26）：在气泡外、回答之前，「思考中 ›」收起，点击展开 */}
+                {m.role === 'assistant' && m.reasoning && m.reasoning.trim() ? (
+                  <details className="group w-fit max-w-[85%] rounded-lg border border-border/70 bg-panel/50">
+                    <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 px-3 py-1.5 text-xs text-dim hover:text-text [&::-webkit-details-marker]:hidden">
+                      思考中
+                      <span className="text-[10px] leading-none transition-transform duration-150 group-open:rotate-90">›</span>
+                    </summary>
+                    <div className="max-h-72 overflow-y-auto whitespace-pre-wrap border-t border-border/60 px-3 py-2 font-mono text-xs leading-5 text-dim">
+                      {m.reasoning}
+                    </div>
+                  </details>
+                ) : null}
               <ChatBubble
-                key={i}
                 role={m.role === 'user' ? 'user' : 'bot'}
                 avatar={m.role === 'assistant' ? AVATAR(style) : undefined}
                 mentorName={personas.find((p) => p.id === style)?.name}
@@ -398,6 +410,7 @@ export function LearnPage() {
                   <MessageContent content={m.content} />
                 )}
               </ChatBubble>
+              </Fragment>
             ))}
             <TodoPanel />
           {notes.map((n) => (

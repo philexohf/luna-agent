@@ -23,7 +23,11 @@ export function useChatStream() {
 
   const handleEvent = useCallback((ev: StreamEvent) => {
     const store = useChatStore.getState()
-    if (ev.content !== undefined) {
+    if (ev._ev === 'reason' && ev.content) {
+      // 思考过程（v2.26）：必须优先于 text 分支——reason 事件同样携带 content 字段，
+      // 否则会被当成回复正文追加进消息（思考文本直接显示在气泡里）
+      useChatStore.getState().appendReasoning(ev.content)
+    } else if (ev.content !== undefined) {
       // 流式分片追加到最后一条 assistant 消息（旧前端累积进同一气泡——每个 chunk 新建气泡会变成一字一行）
       const last = store.messages[store.messages.length - 1]
       if (last && last.role === 'assistant') {

@@ -301,6 +301,9 @@ class SessionManager(SessionBackend):
                 entry["tool_calls"] = m["tool_calls"]
             if m.get("tool_call_id"):
                 entry["tool_call_id"] = m["tool_call_id"]
+            # v2.26：思考内容持久化——历史会话回显时可展开查看
+            if m.get("reasoning_content"):
+                entry["reasoning_content"] = str(m["reasoning_content"])[:20000]
             out.append(entry)
         return out
 

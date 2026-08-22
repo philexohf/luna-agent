@@ -42,6 +42,7 @@ from luna_agent.teaching.user_store import UserStore
 from luna_agent.engine.orchestration import Chain, ChainError, load_chain_yaml, parse_chain
 from luna_agent.teaching.config import load_config
 from luna_agent.engine.llm import LLMClient, LLMConfig
+from luna_agent.engine.messages import content_text
 from luna_agent.engine.uploads import (
     build_attachment_block,
     delete_upload,
@@ -1188,9 +1189,15 @@ def chat_history() -> dict:
     """
     agent = get_agent()
     visible = [
-        {"role": m.get("role"), "content": str(m.get("content") or "")}
+        {
+            "role": m.get("role"),
+            # v2.25：content 可为 parts 数组（图片消息）——content_text 抽取文本，避免 str() 出 repr
+            "content": content_text(m.get("content")),
+            # v2.26：思考内容透传前端（历史回显可展开）
+            "reasoning": m.get("reasoning_content") if m.get("role") == "assistant" else None,
+        }
         for m in agent.messages
-        if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()
+        if m.get("role") in ("user", "assistant") and content_text(m.get("content")).strip()
     ]
     return {"messages": visible, "style": agent.style, "phase": agent.phase}
 
@@ -1917,7 +1924,7 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
             if kind == "text":
                 yield sse_pack("text", {"content": payload})
             elif kind == "reason":
-                yield sse_pack("reason", {})  # 思考中信号（不携带推理正文）
+                yield sse_pack("reason", {"content": payload})  # v2.26：携带思考正文（前端折叠展示）
             elif kind == "tool_start":
                 yield sse_pack("tool_start", payload)
             elif kind == "tool":

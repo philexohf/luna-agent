@@ -1398,7 +1398,7 @@ class AgentCore:
                     on_todo=lambda t: events.put(("todo", t)),
                     cancel_event=cancel_event,
                     images=images,
-                    on_reasoning=lambda _: events.put(("reason", "")),
+                    on_reasoning=lambda t: events.put(("reason", t)),
                     on_image=lambda tcid, urls: events.put(("image", {"id": tcid, "urls": urls})),
                     on_chain=lambda s: events.put(("chain", {"chain": s})),
                 )
