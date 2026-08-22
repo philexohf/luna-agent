@@ -47,14 +47,21 @@ class TodoList:
         self.items: list[dict] = []
 
     def update(self, todos: list[dict]) -> list[dict]:
-        """规范化并替换当前清单。status 仅接受 pending / doing / done / skipped。"""
+        """规范化并替换当前清单。status 仅接受 pending / doing / done / skipped。
+
+        v2.26：条目补 title（=content）与 id（序号）——前端 TodoPanel 渲染用；
+        content 保留（工具结果回传/事件总线等现有消费方不受影响）。
+        """
         normalized: list[dict] = []
         for entry in (todos or []):
             s = entry.get("status", "pending")
             if s not in ("pending", "doing", "done", "skipped"):
                 s = "pending"
+            content = str(entry.get("content", ""))
             normalized.append({
-                "content": str(entry.get("content", "")),
+                "id": f"t{len(normalized)}",
+                "content": content,
+                "title": content,
                 "status": s,
             })
         self.items = normalized

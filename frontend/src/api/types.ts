@@ -75,7 +75,8 @@ export interface ChainStatus {
 }
 
 export interface TodoItem {
-  id: string
-  title: string
+  id?: string
+  title?: string
+  content?: string // 后端 TodoList 原始字段（v2.26：与 title 同值，兼容旧数据）
   status: 'pending' | 'doing' | 'done' | 'skipped'
 }
