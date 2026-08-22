@@ -203,8 +203,12 @@ export function LearnPage() {
     if (!text) return
     setInput('')
     const attIds = chips.map((c) => c.file_id)
+    const imageUrls = chips
+      .filter((c) => c.file && /\.(png|jpe?g|webp|gif)$/i.test(c.name))
+      .map((c) => (c.file ? URL.createObjectURL(c.file) : ''))
+      .filter(Boolean)
     setChips([])
-    send(text, attIds)
+    send(text, attIds, imageUrls)
   }
 
   const onStyleChange = (s: string) => {
@@ -374,7 +378,25 @@ export function LearnPage() {
                 phase={phase}
                 style={style}
               >
-                {m.role === 'user' ? m.content : <MessageContent content={m.content} />}
+                {m.role === 'user' ? (
+                  <>
+                    {m.images && m.images.length > 0 && (
+                      <div className="mb-1.5 flex flex-wrap gap-2">
+                        {m.images.map((src, idx) => (
+                          <img
+                            key={idx}
+                            src={src}
+                            alt="图片附件"
+                            className="max-h-40 rounded-lg border border-accent/30 object-cover"
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {m.content}
+                  </>
+                ) : (
+                  <MessageContent content={m.content} />
+                )}
               </ChatBubble>
             ))}
             <TodoPanel />
@@ -405,7 +427,16 @@ export function LearnPage() {
               key={c.file_id}
               className="inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2 py-0.5 text-xs text-text"
             >
-              📎 {c.name}
+              {c.file && /\.(png|jpe?g|webp|gif)$/i.test(c.name) ? (
+                <img
+                  src={URL.createObjectURL(c.file)}
+                  alt={c.name}
+                  className="h-5 w-5 rounded object-cover"
+                />
+              ) : (
+                <span aria-hidden>📎</span>
+              )}
+              {c.name}
               <button
                 className="text-dim hover:text-text"
                 onClick={() => setChips(chips.filter((x) => x.file_id !== c.file_id))}

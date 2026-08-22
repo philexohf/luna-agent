@@ -4,6 +4,7 @@ import type { ChainStatus, TodoItem } from '../api/types'
 export interface UiChatMessage {
   role: 'user' | 'assistant'
   content: string
+  images?: string[] // 用户发送的图片预览 URL（对象 URL / data URL），仅回显用
 }
 
 export interface ToolEntry {
@@ -29,7 +30,7 @@ interface ChatState {
   queueLength: number
   chain: ChainStatus | null
   setMessages: (m: UiChatMessage[]) => void
-  addUser: (text: string) => void
+  addUser: (text: string, images?: string[]) => void
   addAssistant: (text: string) => void
   toolStart: (id: string, name: string, args: string) => void
   toolDone: (id: string, status: ToolEntry['status']) => void
@@ -64,7 +65,7 @@ export const useChatStore = create<ChatState>((set) => ({
   queueLength: 0,
   chain: null,
   setMessages: (messages) => set({ messages }),
-  addUser: (text) => set((s) => ({ messages: [...s.messages, { role: 'user', content: text }] })),
+  addUser: (text, images) => set((s) => ({ messages: [...s.messages, { role: 'user', content: text, images }] })),
   addAssistant: (text) => set((s) => ({ messages: [...s.messages, { role: 'assistant', content: text }] })),
   toolStart: (id, name, args) =>
     set((s) => ({ tools: [...s.tools, { id, name, args, status: 'pending' as const }] })),

@@ -1,4 +1,4 @@
-"""Agent 核心（引擎层）——领域无关的主循环与工具执行。
+﻿"""Agent 核心（引擎层）——领域无关的主循环与工具执行。
 
 机制清单：
   - 消息循环：chat / _chat_locked / _chat_loop / _step（1 请求 + 其工具）
@@ -29,6 +29,7 @@ from typing import Any, Callable
 from .audit import AuditLogger
 from .events import Event, EventBus, EventType
 from .logging_setup import setup_logger
+from .messages import content_text, has_image, is_image_part, strip_legacy_images
 from .meter import Meter
 from .orchestration import Chain, ChainRuntime, parse_outcome
 from .tools import TodoList, set_tool_cancel
@@ -262,15 +263,54 @@ class AgentCore:
         """当前是否有进行中的对话轮（Steer 注入判定：server 据此决定注入 vs 新轮）。"""
         return self._turn_active
 
-    def steer_input(self, message: str) -> bool:
+    def steer_input(self, message: str, images: list[str] | None = None) -> bool:
         """Steer 注入（v2.23）：turn 活跃时将用户消息入队，采样边界并入历史。
 
         调用方保证 turn 活跃（is_turn_active 判定后调用）。返回 True 表示已入队。
+        v2.24：images 为 data URL 列表（视觉模型），与文本一起组装为 user 消息 parts。
         """
+        content = self._build_user_content(message, images)
         with self._inputs_lock:
-            self._pending_inputs.append(message)
+            self._pending_inputs.append(content)
         self.logger.info("Steer 注入入队（当前队列 %d 条）", len(self._pending_inputs))
         return True
+
+    def _current_model_name(self) -> str:
+        """当前生效模型名（防御：测试替身 LLM 可能没有 config）。"""
+        cfg = getattr(self.llm, "config", None)
+        if cfg is None:
+            return ""
+        fn = getattr(cfg, "effective_model", None)
+        if fn is None:
+            return ""
+        try:
+            return str(fn() or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    @staticmethod
+    def _model_supports_images(model_name: str) -> bool:
+        """视觉能力约定：模型名含 "vision"（DeepSeek deepseek-v4-flash-vision-exp 等）。
+
+        Route 按 provider 维度配置、无法表达单模型能力，此处按模型名约定判断
+        （覆盖 DeepSeek/豆包等多模态模型均含 vision 字样的通用惯例）。
+        """
+        return "vision" in str(model_name or "").lower()
+
+    @staticmethod
+    def _build_user_content(message: str, images: list[str] | None) -> Any:
+        """组装 user 消息 content：无图=纯文本；有图=parts 数组（text + image_url）。
+
+        DeepSeek 限制图片仅限 user 消息——本方法只在用户入口调用，天然合规。
+        """
+        if not images:
+            return message
+        parts: list[dict[str, Any]] = []
+        if message:
+            parts.append({"type": "text", "text": message})
+        for url in images:
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+        return parts
 
     def _drain_pending_inputs(self) -> None:
         """采样边界 drain：把排队中的 Steer 消息逐条并入历史（先入先出）。"""
@@ -279,7 +319,8 @@ class AgentCore:
             self._pending_inputs.clear()
         for msg in pending:
             self.messages.append({"role": "user", "content": msg})
-            self._trace_event("user_msg", msg[:200], {"length": len(msg), "steered": True})
+            text = content_text(msg)
+            self._trace_event("user_msg", text[:200], {"length": len(text), "steered": True})
             self.logger.info("Steer 消息已并入历史（采样边界）")
 
     # ---------- 流程编排（声明式流程表集成）----------
@@ -766,7 +807,29 @@ class AgentCore:
                 else {**m, "content": "[旧工具结果已清理]"}
                 for m in tail
             ]
+        # 历史图片膨胀防护（v2.24）：每轮重发全部 base64 图会撑爆请求体且重复计费——
+        # 仅保留最近 KEEP_RECENT_IMAGE_MSGS 条含图 user 消息的图片 part，更早的降级为占位。
+        # 当前模型无视觉能力时全部图片降级（防止切回文本模型后历史图令请求 400）。
+        tail = self._strip_old_images(tail)
         return head + tail
+
+    # 仅保留最近 N 条含图 user 消息的图片 part（其余图片降级为 [图片] 文本占位）
+    _KEEP_RECENT_IMAGE_MSGS = 4
+
+    def _strip_old_images(self, tail: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        can_see_images = self._model_supports_images(self._current_model_name())
+        indices = [
+            i for i, m in enumerate(tail)
+            if m.get("role") == "user" and has_image(m.get("content"))
+        ]
+        keep = set(indices[-self._KEEP_RECENT_IMAGE_MSGS:]) if can_see_images else set()
+        out: list[dict[str, Any]] = []
+        for i, m in enumerate(tail):
+            if i in keep or not (m.get("role") == "user" and has_image(m.get("content"))):
+                out.append(m)
+            else:
+                out.append({**m, "content": strip_legacy_images(m.get("content"), keep_image=False)})
+        return out
 
     def _outbound_messages(self) -> list[dict[str, Any]]:
         """发送视图：canonical 历史永不被裁剪，裁剪只影响发给模型的部分。"""
@@ -817,7 +880,7 @@ class AgentCore:
 
     @staticmethod
     def _chars(messages: list[dict[str, Any]]) -> int:
-        return sum(len(str(m.get("content", ""))) for m in messages)
+        return sum(len(content_text(m.get("content", ""))) for m in messages)
 
     def _trim_history(
         self, on_text: Callable[[str], None] | None = None, allow_llm: bool = True,
@@ -967,8 +1030,12 @@ class AgentCore:
         on_reasoning: Callable[[str], None] | None = None,
         on_image: Callable[[str, list[str]], None] | None = None,
         on_chain: Callable[[dict | None], None] | None = None,
+        images: list[str] | None = None,
     ) -> str:
-        """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。全程持 _chat_lock。"""
+        """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。全程持 _chat_lock。
+
+        v2.24：images 为图片 data URL 列表（视觉模型），与文本一起组装为 user 消息 parts。
+        """
         with self._chat_lock:
             if cancel_event is not None and cancel_event.is_set():
                 self.logger.info("对话已取消（排队消息在开始前被取消），跳过")
@@ -978,6 +1045,7 @@ class AgentCore:
                 on_stream=on_stream, on_tool=on_tool, on_todo=on_todo,
                 on_tool_start=on_tool_start, cancel_event=cancel_event,
                 on_reasoning=on_reasoning, on_image=on_image, on_chain=on_chain,
+                images=images,
             )
             # 中断标记统一收尾（v2.23）：cancel 可能在任意退出路径置位（流中/step 内/
             # delay 等待）——此处兜底覆盖全部取消路径（幂等）
@@ -996,6 +1064,7 @@ class AgentCore:
         on_reasoning: Callable[[str], None] | None = None,
         on_image: Callable[[str, list[str]], None] | None = None,
         on_chain: Callable[[dict | None], None] | None = None,
+        images: list[str] | None = None,
     ) -> str:
         """chat 的锁内实现（调用方请走 chat()，锁与取消语义在那里）。"""
         # 用户跳出口令（方向 A 软链路，2026-08-21）：链路激活时用户可主动中断/跳过，
@@ -1022,11 +1091,16 @@ class AgentCore:
                     self.logger.info("用户口令「跳出环节」→ 流程已到终点，链路结束")
         on_text = on_stream or (lambda _: None)
         on_tool_cb = on_tool or (lambda *_: None)
-        self.messages.append({"role": "user", "content": user_message})
+        if images and not self._model_supports_images(self._current_model_name()):
+            raise ValueError(
+                "当前模型不支持图片，请在设置中切换为视觉模型（如 deepseek-v4-flash-vision-exp）后再发图"
+            )
+        content = self._build_user_content(user_message, images)
+        self.messages.append({"role": "user", "content": content})
         self._trace_event(
             "user_msg",
-            user_message[:200],
-            {"length": len(user_message)},
+            content_text(content)[:200],
+            {"length": len(content_text(content)), "images": len(images or [])},
         )
         self._trim_history(on_text)
         self._on_turn_start()
@@ -1305,7 +1379,7 @@ class AgentCore:
             return "（调试已达上限，已请模型总结现状）"
         return final_text
 
-    def stream(self, user_message: str, cancel_event=None, timeout: float | None = None, thread_setup=None):
+    def stream(self, user_message: str, cancel_event=None, timeout: float | None = None, thread_setup=None, images: list[str] | None = None):
         """生成器版流式响应，供 Web SSE 使用。"""
         import queue
         import threading
@@ -1323,6 +1397,7 @@ class AgentCore:
                     on_tool_start=lambda tcid, name, args: events.put(("tool_start", {"id": tcid, "name": name, "args": args})),
                     on_todo=lambda t: events.put(("todo", t)),
                     cancel_event=cancel_event,
+                    images=images,
                     on_reasoning=lambda _: events.put(("reason", "")),
                     on_image=lambda tcid, urls: events.put(("image", {"id": tcid, "urls": urls})),
                     on_chain=lambda s: events.put(("chain", {"chain": s})),

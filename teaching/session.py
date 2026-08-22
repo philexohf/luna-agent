@@ -27,6 +27,7 @@ from contextlib import closing
 from typing import Any
 
 from luna_agent.engine.db import open_db
+from luna_agent.engine.messages import content_text
 from luna_agent.engine.storage import SessionBackend
 
 _USER_SAFE_RE = re.compile(r"[^\w\u4e00-\u9fff-]+")
@@ -286,12 +287,16 @@ class SessionManager(SessionBackend):
 
     @staticmethod
     def _serialize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """序列化消息列表，截断过长内容。"""
+        """序列化消息列表，截断过长内容。
+
+        v2.24：content 可为 str（纯文本）或 list（图文 parts 数组）。列表原样序列化
+        （JSON 兼容），仅对 str 做长度截断；避免 str() 破坏多模态结构。
+        """
         out: list[dict[str, Any]] = []
         for m in messages:
             entry: dict[str, Any] = {"role": m.get("role", "")}
-            content = str(m.get("content") or "")
-            entry["content"] = content[:8000]  # 单条消息上限
+            content = m.get("content", "")
+            entry["content"] = content[:8000] if isinstance(content, str) else content
             if m.get("tool_calls"):
                 entry["tool_calls"] = m["tool_calls"]
             if m.get("tool_call_id"):
@@ -311,7 +316,7 @@ def _render_markdown(session: dict[str, Any]) -> str:
     lines.append("")
     for msg in session.get("messages", []):
         role = msg.get("role", "")
-        content = str(msg.get("content") or "").strip()
+        content = content_text(msg.get("content")).strip()
         if not content:
             continue
         if role == "user":

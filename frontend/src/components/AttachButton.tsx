@@ -8,6 +8,13 @@ export const ATTACH_MAX = 3
 export interface AttachmentChip {
   file_id: string
   name: string
+  file?: File
+}
+
+export const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
+
+export function isImageChip(chip: AttachmentChip): boolean {
+  return IMAGE_EXT_RE.test(chip.name)
 }
 
 /** 附件上传（v2.16 阶段 2）：多选/上限 3/随消息发送注入。
@@ -31,7 +38,7 @@ export function AttachButton({
       try {
         const d = await uploadFile(file)
         if (d.ok && d.file_id) {
-          setChips([...chips, { file_id: d.file_id, name: d.name || file.name }])
+          setChips([...chips, { file_id: d.file_id, name: d.name || file.name, file }])
         } else {
           message.error(`${file.name} 上传失败: ${d.error || '未知错误'}`)
         }
@@ -51,7 +58,7 @@ export function AttachButton({
           type="file"
           multiple
           hidden
-          accept=".pdf,.md,.py,.txt,.json,.yaml,.yml,.csv,.log"
+          accept=".pdf,.md,.py,.txt,.json,.yaml,.yml,.csv,.log,.png,.jpg,.jpeg,.webp,.gif"
           onChange={(e) => void onPick(e.target.files)}
         />
       </span>

@@ -19,7 +19,7 @@ export function useChatStream() {
   } | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
-  const queueRef = useRef<Array<{ text: string; attachments: string[] }>>([])
+  const queueRef = useRef<Array<{ text: string; attachments: string[]; images?: string[] }>>([])
 
   const handleEvent = useCallback((ev: StreamEvent) => {
     const store = useChatStore.getState()
@@ -68,18 +68,23 @@ export function useChatStream() {
         store.addNote('教学链路已结束，可继续对话（工具已恢复）或切换新链路', 'info')
       }
     } else if (ev.message) {
-      store.addNote(ev.message, 'error')
+      const msg = ev.message
+      // 视觉模型提示：图片发给不支持图片的模型 / 无效图片，DeepSeek 返回 400。
+      const friendly = /does not support image|image_url|unsupported image|invalid.*image|不支持.*图片/i.test(msg)
+        ? '当前模型不支持该图片（请切换视觉模型，或检查图片是否有效）'
+        : msg
+      store.addNote(friendly, 'error')
     } else if (ev.info) {
       store.addNote(ev.info, 'info')
     }
   }, [])
 
   const run = useCallback(
-    async (item: { text: string; attachments: string[] }) => {
+    async (item: { text: string; attachments: string[]; images?: string[] }) => {
       const store = useChatStore.getState()
       store.setBusy(true)
       store.setQueueLength(queueRef.current.length)
-      store.addUser(item.text)
+      store.addUser(item.text, item.images)
       store.addAssistant('')
       const controller = new AbortController()
       abortRef.current = controller
@@ -155,13 +160,13 @@ export function useChatStream() {
   )
 
   const send = useCallback(
-    (text: string, attachments: string[] = []) => {
-      const item = { text, attachments }
+    (text: string, attachments: string[] = [], images?: string[]) => {
+      const item = { text, attachments, images }
       if (useChatStore.getState().busy) {
         // Steer 注入（v2.23）：turn 活跃时消息立即进入当前轮（旧流继续输出），替代排队
         void steerChat(text, attachments).then((r) => {
           if (r.steered) {
-            useChatStore.getState().addUser(text)
+            useChatStore.getState().addUser(text, images)
             useChatStore.getState().removeNotes('queue')
             return
           }

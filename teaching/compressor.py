@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from luna_agent.engine.messages import content_text
+
 
 COMPRESSION_PROMPT = """请将以下教学对话历史压缩为结构化摘要。保留所有关键信息，不要遗漏任何决策和结论。
 
@@ -161,7 +163,7 @@ class ContextCompressor:
             content = m.get("content", "")
             if not content:
                 continue
-            text = str(content).strip()
+            text = content_text(content).strip()
             if not text:
                 continue
             if role == "user":

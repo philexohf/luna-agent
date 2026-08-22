@@ -5,10 +5,12 @@
 
 支持类型：文本类（.md/.py/.txt/.json/.yaml/.csv/.log 等，UTF-8→GBK→latin-1 编码探测）
 + PDF（pypdf 提取文本层；扫描件无文本层/缺依赖 → 明确提示）
-+ Word .docx（python-docx 按 body 顺序提取段落与表格文本，v2.18——试卷批改主流输入）。
++ Word .docx（python-docx 按 body 顺序提取段落与表格文本，v2.18——试卷批改主流输入）
++ 图片（.png/.jpg/.jpeg/.webp/.gif，v2.24 视觉模型输入：原图保留，组装时 base64 内联）。
 .doc（老式二进制）不支持：提示另存为 .docx / .md。
 """
 
+import base64
 import hashlib
 import re
 import time
@@ -22,7 +24,37 @@ TEXT_EXTS = {
 }
 DOCX_EXT = ".docx"
 PDF_EXT = ".pdf"
-ALLOWED_EXTS = TEXT_EXTS | {PDF_EXT, DOCX_EXT}
+# 视觉模型输入（v2.24）：JPEG/PNG/GIF/WebP，与 DeepSeek 视觉 API 支持格式对齐
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+ALLOWED_EXTS = TEXT_EXTS | {PDF_EXT, DOCX_EXT} | IMAGE_EXTS
+
+# MIME 映射（jpg/jpeg 归一 image/jpeg）——base64 data URL 内联用
+_IMAGE_MIME = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".gif": "image/gif",
+}
+# 内联图片上限（DeepSeek 内联单图 ≤32MiB；保守给 20MiB 留余量）
+_MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+# 图片魔数校验（v2.24 实测教训：无效图入库后会在会话历史中反复重发，
+# 每次请求都被 DeepSeek 400 "unsupported image" 炸掉——上传时即拦截）
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPG_MAGIC = b"\xff\xd8\xff"
+_GIF_MAGICS = (b"GIF87a", b"GIF89a")
+
+
+def _is_valid_image(data: bytes, ext: str) -> bool:
+    """按文件实际内容校验（与 DeepSeek 一致：格式看内容而非扩展名）。"""
+    head = data[:16]
+    if ext == ".png":
+        return head.startswith(_PNG_MAGIC)
+    if ext in (".jpg", ".jpeg"):
+        return head.startswith(_JPG_MAGIC)
+    if ext == ".gif":
+        return head.startswith(_GIF_MAGICS)
+    if ext == ".webp":
+        return head.startswith(b"RIFF") and head[8:12] == b"WEBP"
+    return False
 
 # 提取文本落盘上限（原文照存；提取截断防超长文件撑爆上下文与磁盘）
 MAX_TEXT_CHARS = 200_000
@@ -112,6 +144,20 @@ def save_upload(uploads_dir: str, name: str, data: bytes, config: dict) -> tuple
     safe_name = re.sub(r"[^\w.\-]+", "_", name)[:80]
     orig_path = base / f"{file_id}_{safe_name}"
     orig_path.write_bytes(data)
+    if ext in IMAGE_EXTS:
+        if not _is_valid_image(data, ext):
+            orig_path.unlink(missing_ok=True)
+            return False, "图片文件无效或已损坏（内容与扩展名不符）", None
+        # 图片不做文本提取——原图保留，落盘占位 .txt 供元信息/列表复用同一套逻辑
+        (base / f"{file_id}.txt").write_text(f"[图片附件 {name}]", encoding="utf-8")
+        return True, file_id, {
+            "file_id": file_id,
+            "name": name,
+            "size": len(data),
+            "ext": ext,
+            "chars": 0,
+            "preview": f"[图片] {name}",
+        }
     ok, text = extract_text(orig_path, ext)
     if not ok:
         orig_path.unlink(missing_ok=True)  # 提取失败不保留垃圾文件
@@ -151,8 +197,32 @@ def upload_meta(uploads_dir: str, file_id: str) -> dict | None:
         "name": name,
         "size": size,
         "chars": txt.stat().st_size,
+        "ext": Path(name).suffix.lower(),
         "mtime": int(txt.stat().st_mtime),
     }
+
+
+def image_data_url(uploads_dir: str, file_id: str) -> str | None:
+    """读取原图返回 base64 data URL（v2.24 视觉模型内联用）；非图片/超限/缺失返回 None。
+
+    Used by server 在组装 user 消息时把图片附件转为 OpenAI 兼容 image_url part。
+    """
+    if not _ID_RE.match(file_id):
+        return None
+    base = Path(uploads_dir)
+    origs = sorted(base.glob(f"{file_id}_*"))
+    if not origs:
+        return None
+    p = origs[0]
+    ext = p.suffix.lower()
+    mime = _IMAGE_MIME.get(ext)
+    if mime is None:
+        return None
+    data = p.read_bytes()
+    if len(data) > _MAX_IMAGE_BYTES:
+        return None
+    b64 = base64.b64encode(data).decode("ascii")
+    return f"data:{mime};base64,{b64}"
 
 
 def list_uploads(uploads_dir: str) -> list[dict]:

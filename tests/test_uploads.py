@@ -182,9 +182,10 @@ class TestServerCompose:
         monkeypatch.setattr(server_mod, "_upload_config", lambda: CFG)
         monkeypatch.setattr(server_mod, "_uploads_dir", lambda: Path(tmp_path))
         _, fid, _ = save_upload(str(tmp_path), "doc.txt", "附件全文内容".encode("utf-8"), CFG)
-        ok, msg, err = server_mod._compose_attachment_message([fid], "帮我解析")
+        ok, msg, image_urls, err = server_mod._compose_attachment_message([fid], "帮我解析")
         assert ok
         assert f"[附件 {fid}]" in msg and "帮我解析" in msg and "附件全文内容" in msg
+        assert image_urls == []
 
-        ok2, _, err2 = server_mod._compose_attachment_message(["a", "b", "c", "d"], "x")
+        ok2, _, _, err2 = server_mod._compose_attachment_message(["a", "b", "c", "d"], "x")
         assert not ok2 and "上限" in err2

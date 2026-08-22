@@ -45,9 +45,12 @@ from luna_agent.engine.llm import LLMClient, LLMConfig
 from luna_agent.engine.uploads import (
     build_attachment_block,
     delete_upload,
+    image_data_url,
     list_uploads,
     save_upload,
+    upload_meta,
     upload_text_path,
+    IMAGE_EXTS,
 )
 from luna_agent.teaching.grade_analysis import (
     build_report,
@@ -241,19 +244,36 @@ def _uploads_dir() -> Path:
     return p if p.is_absolute() else Path(__file__).resolve().parent / p
 
 
-def _compose_attachment_message(attachments: list[str], message: str) -> tuple[bool, str, str]:
-    """附件注入：(ok, 合成后的消息, 错误信息)。校验数量 + 拼附件标记块（截断 + 指引）。"""
+def _compose_attachment_message(attachments: list[str], message: str) -> tuple[bool, str, list[str], str]:
+    """附件注入：(ok, 文本消息, 图片 data-URL 列表, 错误信息)。
+
+    v2.24 视觉模型：文本类附件照旧拼标记块注入正文；图片附件转为 base64 data URL，
+    单独返回由 agent.chat(images=...) 组装成 user 消息的 image_url part（DeepSeek 限制
+    图片只能放 user 消息，系统/助手消息保持纯文本）。
+    """
     up_cfg = _upload_config()
     if not attachments:
-        return True, message, ""
+        return True, message, [], ""
     max_count = int(up_cfg.get("max_count", 3))
     if len(attachments) > max_count:
-        return False, message, f"附件数量超过上限（最多 {max_count} 个）"
-    blocks = [
-        build_attachment_block(str(_uploads_dir()), fid, int(up_cfg.get("max_excerpt_chars", 2000)))
-        for fid in attachments
-    ]
-    return True, "\n\n".join(blocks) + "\n\n" + message, ""
+        return False, message, [], f"附件数量超过上限（最多 {max_count} 个）"
+    text_blocks: list[str] = []
+    image_urls: list[str] = []
+    up_dir = str(_uploads_dir())
+    for fid in attachments:
+        meta = upload_meta(up_dir, fid) or {}
+        if meta.get("ext") in IMAGE_EXTS:
+            url = image_data_url(up_dir, fid)
+            if url:
+                image_urls.append(url)
+            else:
+                text_blocks.append(f"[附件 {fid}]（图片读取失败或超出大小上限）")
+        else:
+            text_blocks.append(
+                build_attachment_block(up_dir, fid, int(up_cfg.get("max_excerpt_chars", 2000)))
+            )
+    composed = ("\n\n".join(text_blocks) + "\n\n" + message).strip() if text_blocks else message
+    return True, composed, image_urls, ""
 
 
 # ── 安全中间件（v2.9）：速率限制 → token 认证 → CSP 头 ─────────────────
@@ -1815,19 +1835,19 @@ def steer(req: ChatRequest, request: Request) -> dict:
         return {"ok": False, "steered": False, "reason": "no_active_turn"}
     if _pending_asks or _pending_confirms:
         return {"ok": False, "steered": False, "reason": "blocked_prompt"}
-    ok, composed, err = _compose_attachment_message(req.attachments, req.message)
+    ok, composed, image_urls, err = _compose_attachment_message(req.attachments, req.message)
     if not ok:
         return {"ok": False, "steered": False, "reason": "bad_attachment", "error": err}
-    agent.steer_input(composed)
+    agent.steer_input(composed, images=image_urls)
     agent._audit.record("steer_inject", target=_request_user.get() or "default",
-                        detail={"len": len(composed)})
+                        detail={"len": len(composed), "images": len(image_urls)})
     return {"ok": True, "steered": True}
 
 
 @app.post("/api/chat")
 async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     agent = get_agent()
-    ok, composed, err = _compose_attachment_message(req.attachments, req.message)
+    ok, composed, image_urls, err = _compose_attachment_message(req.attachments, req.message)
     if not ok:
         return JSONResponse({"error": err}, status_code=400)
     cancel = threading.Event()
@@ -1869,7 +1889,7 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
             _stream_tls.user = uid
 
         try:
-            for kind, payload in agent.stream(composed, cancel_event=cancel, thread_setup=setup):
+            for kind, payload in agent.stream(composed, images=image_urls, cancel_event=cancel, thread_setup=setup):
                 loop.call_soon_threadsafe(q.put_nowait, (kind, payload))
         except Exception as e:  # noqa: BLE001
             loop.call_soon_threadsafe(q.put_nowait, ("error", str(e)))

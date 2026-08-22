@@ -64,6 +64,7 @@ _PRESET_MODELS: dict[str, tuple[tuple[str, str], ...]] = {
         ("deepseek-chat", "chat（快·默认）"),
         ("deepseek-v4-flash", "v4-flash（快·省）"),
         ("deepseek-v4-pro", "v4-pro（强）"),
+        ("deepseek-v4-flash-vision-exp", "V4-Flash 视觉（实验·可识图）"),
     ),
     "volcengine": (
         ("doubao-seed-2-1-pro-260628", "豆包Seed2.1 Pro（思考·256K）"),
