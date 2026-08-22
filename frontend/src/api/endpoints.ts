@@ -276,6 +276,38 @@ export async function uploadSheet(file: File): Promise<{ ok: boolean; error?: st
 export const toolboxExam = (body: { subject: string; count: number; kind: string }) =>
   apiPost<{ ok: boolean; error?: string; exam?: string; answer?: string }>('/api/toolbox/exam', body)
 
+export interface ExamTemplateSection {
+  title: string
+  type: string
+  sample_count?: number
+  score_per?: number | null
+  score_total?: number | null
+  count?: number
+}
+
+export interface ExamTemplatePreview {
+  title: string
+  mode: 'sample' | 'blank'
+  sections: ExamTemplateSection[]
+  question_count: number
+}
+
+export const examTemplateAnalyze = (body: { template_file_id: string }) =>
+  apiPost<{ ok: boolean; error?: string; preview?: ExamTemplatePreview }>(
+    '/api/toolbox/exam-template/analyze',
+    body,
+  )
+
+export const examTemplateGenerate = (body: { template_file_id: string; material_file_ids: string[] }) =>
+  apiPost<{
+    ok: boolean
+    error?: string
+    exam_url?: string
+    answer_url?: string
+    total_score?: number
+    sections?: ExamTemplateSection[]
+  }>('/api/toolbox/exam-template/generate', body)
+
 export interface GradeStats {
   n: number
   avg_score: number

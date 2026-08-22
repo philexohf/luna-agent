@@ -183,6 +183,14 @@ def upload_text_path(uploads_dir: str, file_id: str) -> Path | None:
     return p if p.is_file() else None
 
 
+def upload_orig_path(uploads_dir: str, file_id: str) -> Path | None:
+    """原始上传文件路径（模板出卷/图片等需要二进制的场景）。"""
+    if not _ID_RE.match(file_id):
+        return None
+    origs = sorted(Path(uploads_dir).glob(f"{file_id}_*"))
+    return origs[0] if origs else None
+
+
 def upload_meta(uploads_dir: str, file_id: str) -> dict | None:
     """从落盘文件重建元信息（管理区列表用）。"""
     base = Path(uploads_dir)

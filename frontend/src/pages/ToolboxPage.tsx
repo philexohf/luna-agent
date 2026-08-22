@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Alert, Button, Collapse, Input, InputNumber, Select, Statistic, Table, Tooltip, Upload } from 'antd'
+import { Alert, Button, Input, Select, Statistic, Table, Tooltip, Upload } from 'antd'
 import { BarChartOutlined, CloseOutlined, CopyOutlined, DownloadOutlined, FilePptOutlined, FileTextOutlined, ReadOutlined, SolutionOutlined, ToolOutlined } from '@ant-design/icons'
 import { message } from 'antd'
-import { analyzeGrades, toolboxExam, toolboxGrade, toolboxLessonPlan, uploadSheet, type GradeAnalysisStats, type GradeRow, type GradeStats } from '../api/endpoints'
+import { analyzeGrades, examTemplateAnalyze, examTemplateGenerate, toolboxGrade, toolboxLessonPlan, uploadFile, uploadSheet, type ExamTemplatePreview, type ExamTemplateSection, type GradeAnalysisStats, type GradeRow, type GradeStats } from '../api/endpoints'
 import { renderMarkdownHtml } from '../lib/markdown'
 
 const TOOLS = [
@@ -17,19 +17,6 @@ const TOOLS = [
 
 const SUBJECTS = ['数学', '语文', '英语', '编程', '通用']
 const STAGES = ['小学', '初中', '高中', '高职']
-const EXAM_SUBJECTS = [
-  { value: 'math', label: '数学' },
-  { value: 'chinese', label: '语文' },
-  { value: 'code', label: '编程' },
-]
-const EXAM_KINDS = [
-  { value: 'all', label: '综合' },
-  { value: 'linear', label: '解方程（一元一次）' },
-  { value: 'quadratic', label: '解方程（一元二次）' },
-  { value: 'fraction', label: '化简分数' },
-  { value: 'percent', label: '百分数' },
-  { value: 'arithmetic', label: '四则运算' },
-]
 
 function downloadText(filename: string, text: string) {
   const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
@@ -213,65 +200,172 @@ function LessonPlanCard() {
   )
 }
 
-/** 考试出卷：程序化真值组装试卷 + 答案。 */
+/** 考试出卷（v2.26 模板驱动）：上传 docx 模板 + 教学资料 → 按模板结构生成试卷/答案 docx。 */
 function ExamCard() {
-  const [subject, setSubject] = useState('math')
-  const [count, setCount] = useState(5)
-  const [kind, setKind] = useState('all')
-  const [exam, setExam] = useState('')
-  const [answer, setAnswer] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [tpl, setTpl] = useState<{ file_id: string; name: string } | null>(null)
+  const [mats, setMats] = useState<Array<{ file_id: string; name: string }>>([])
+  const [preview, setPreview] = useState<ExamTemplatePreview | null>(null)
+  const [result, setResult] = useState<{ exam_url?: string; answer_url?: string; total_score?: number; sections?: ExamTemplateSection[] } | null>(null)
+  const [analyzing, setAnalyzing] = useState(false)
+  const [generating, setGenerating] = useState(false)
+  const tplRef = useRef<HTMLInputElement>(null)
+  const matRef = useRef<HTMLInputElement>(null)
 
-  const gen = async () => {
-    setLoading(true)
+  const TYPE_LABEL: Record<string, string> = {
+    choice: '选择题', judge: '判断题', blank: '填空题', essay: '解答题', code: '编程题',
+  }
+
+  const pickTpl = async (files: FileList | null) => {
+    if (!files || !files.length) return
+    const d = await uploadFile(files[0])
+    if (d.ok && d.file_id) setTpl({ file_id: d.file_id, name: d.name || files[0].name })
+    else message.error(`模板上传失败: ${d.error || '未知错误'}`)
+    if (tplRef.current) tplRef.current.value = ''
+    setPreview(null)
+    setResult(null)
+  }
+
+  const pickMats = async (files: FileList | null) => {
+    if (!files || !files.length) return
+    for (const f of Array.from(files)) {
+      const d = await uploadFile(f)
+      if (d.ok && d.file_id) {
+        const chip = { file_id: d.file_id, name: d.name || f.name }
+        setMats((m) => [...m, chip])
+      } else message.error(`${f.name} 上传失败: ${d.error || '未知错误'}`)
+    }
+    if (matRef.current) matRef.current.value = ''
+  }
+
+  const analyze = async () => {
+    if (!tpl) return
+    setAnalyzing(true)
     try {
-      const r = await toolboxExam({ subject, count, kind })
-      if (!r.ok || !r.exam) {
-        message.error(r.error || '出卷失败')
+      const r = await examTemplateAnalyze({ template_file_id: tpl.file_id })
+      if (!r.ok || !r.preview) {
+        message.error(r.error || '模板解析失败')
         return
       }
-      setExam(r.exam)
-      setAnswer(r.answer ?? '')
-      message.success('试卷已生成')
+      setPreview(r.preview)
+      setResult(null)
+      message.success('模板结构解析完成')
     } finally {
-      setLoading(false)
+      setAnalyzing(false)
     }
   }
 
-  const examHtml = useMemo(() => renderMarkdownHtml(exam), [exam])
-  const answerHtml = useMemo(() => renderMarkdownHtml(answer), [answer])
+  const generate = async () => {
+    if (!tpl) return
+    if (!mats.length) {
+      message.warning('请至少上传一个教学资料附件（教程/题库等）')
+      return
+    }
+    setGenerating(true)
+    try {
+      const r = await examTemplateGenerate({ template_file_id: tpl.file_id, material_file_ids: mats.map((m) => m.file_id) })
+      if (!r.ok) {
+        message.error(r.error || '出卷失败')
+        return
+      }
+      setResult({ exam_url: r.exam_url, answer_url: r.answer_url, total_score: r.total_score, sections: r.sections })
+      message.success('试卷已生成（总分 100）')
+    } finally {
+      setGenerating(false)
+    }
+  }
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Select value={subject} onChange={setSubject} style={{ width: 100 }} options={EXAM_SUBJECTS} />
-        <InputNumber value={count} onChange={(v) => setCount(v ?? 5)} min={1} max={10} aria-label="题数" />
-        <Select value={kind} onChange={setKind} style={{ width: 190 }} options={EXAM_KINDS} />
-        <Button type="primary" icon={<SolutionOutlined />} loading={loading} onClick={() => void gen()}>
-          生成试卷
-        </Button>
-        <span className="text-xs text-dim">题目与答案由程序化生成器计算/执行得到，非 AI 编造</span>
+      {/* 模板 */}
+      <div className="rounded-lg border border-border bg-panel p-3">
+        <div className="mb-2 text-sm font-medium">① 试卷模板（.docx）</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button icon={<DownloadOutlined />} onClick={() => tplRef.current?.click()}>
+            上传模板
+          </Button>
+          <input ref={tplRef} type="file" accept=".docx" hidden onChange={(e) => void pickTpl(e.target.files)} />
+          {tpl && (
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-panel px-2 py-0.5 text-xs">
+              📄 {tpl.name}
+              <button className="text-dim hover:text-text" onClick={() => { setTpl(null); setPreview(null); setResult(null) }} aria-label="移除模板">×</button>
+            </span>
+          )}
+          <span className="text-xs text-dim">支持「完整样例卷」或「只有题型标题的空模板」（如「一、选择题」）</span>
+        </div>
       </div>
-      {exam && (
-        <div className="space-y-2 rounded-lg border border-border bg-panel p-4">
-          <div className="flex items-center gap-2">
-            <Button size="small" icon={<CopyOutlined />} onClick={() => copyText(exam)}>
-              复制试卷
+
+      {/* 资料 */}
+      <div className="rounded-lg border border-border bg-panel p-3">
+        <div className="mb-2 text-sm font-medium">② 教学资料（教程/题库，可多个）</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button icon={<DownloadOutlined />} onClick={() => matRef.current?.click()}>
+            上传资料
+          </Button>
+          <input ref={matRef} type="file" multiple accept=".txt,.md,.pdf,.docx,.json,.yaml,.yml,.csv,.log" hidden onChange={(e) => void pickMats(e.target.files)} />
+          {mats.map((m) => (
+            <span key={m.file_id} className="inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2 py-0.5 text-xs">
+              📎 {m.name}
+              <button className="text-dim hover:text-text" onClick={() => setMats(mats.filter((x) => x.file_id !== m.file_id))} aria-label={`移除资料 ${m.name}`}>×</button>
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="primary" icon={<SolutionOutlined />} loading={analyzing} disabled={!tpl} onClick={() => void analyze()}>
+          解析模板结构
+        </Button>
+        <Button type="primary" loading={generating} disabled={!tpl || !mats.length} onClick={() => void generate()}>
+          生成试卷（100 分）
+        </Button>
+        <span className="text-xs text-dim">题目由 AI 依据资料按模板结构生成，题号/分值/版式程序化保证</span>
+      </div>
+
+      {/* 结构预览 */}
+      {preview && (
+        <div className="rounded-lg border border-border bg-panel p-4">
+          <div className="mb-2 text-sm font-medium">
+            {preview.title}（{preview.mode === 'sample' ? '样例卷' : '空模板'} · 共 {preview.question_count} 道示例题）
+          </div>
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-border text-left text-dim">
+                <th className="py-1">分节</th><th>题型</th><th>示例题数</th><th>分值注</th>
+              </tr>
+            </thead>
+            <tbody>
+              {preview.sections.map((s) => (
+                <tr key={s.title} className="border-b border-border/50">
+                  <td className="py-1">{s.title}</td>
+                  <td>{TYPE_LABEL[s.type] || s.type}</td>
+                  <td>{s.sample_count ?? 0}</td>
+                  <td>
+                    {[s.score_per ? `每题 ${s.score_per} 分` : '', s.score_total ? `共 ${s.score_total} 分` : ''].filter(Boolean).join(' / ') || '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* 结果 */}
+      {result && result.exam_url && (
+        <div className="rounded-lg border border-border bg-panel p-4">
+          <div className="mb-2 text-sm font-medium">生成完成（总分 {result.total_score}）</div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="primary" size="small" icon={<DownloadOutlined />} href={result.exam_url} download>
+              下载试卷 .docx
             </Button>
-            <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadText('试卷.md', exam)}>
-              下载试卷 .md
-            </Button>
-            <Button size="small" icon={<CopyOutlined />} onClick={() => answer && copyText(answer)}>
-              复制答案
+            <Button size="small" icon={<DownloadOutlined />} href={result.answer_url} download>
+              下载答案 .docx
             </Button>
           </div>
-          <div className="rounded-md border border-border bg-panel p-3">
-            <div className="markdown-body text-sm" dangerouslySetInnerHTML={{ __html: examHtml }} />
-          </div>
-          <Collapse
-            ghost
-            items={[{ key: 'ans', label: '参考答案与解析', children: <div className="markdown-body text-sm" dangerouslySetInnerHTML={{ __html: answerHtml }} /> }]}
-          />
+          {result.sections && (
+            <div className="mt-2 text-xs text-dim">
+              {result.sections.map((s) => `${s.title} ${s.count} 题 / ${s.score_total} 分`).join(' ｜ ')}
+            </div>
+          )}
         </div>
       )}
     </div>

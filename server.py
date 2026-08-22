@@ -50,6 +50,7 @@ from luna_agent.engine.uploads import (
     list_uploads,
     save_upload,
     upload_meta,
+    upload_orig_path,
     upload_text_path,
     IMAGE_EXTS,
 )
@@ -62,6 +63,10 @@ from luna_agent.teaching.grade_analysis import (
 )
 from luna_agent.teaching.lesson_plan import build_plan_prompt, wrap_lesson_plan
 from luna_agent.teaching.exam_builder import build_exam
+from luna_agent.teaching.exam_template import (
+    collect_materials, generate_questions, load_spec, write_answer, write_exam,
+    _normalize_scores,
+)
 from luna_agent.teaching.grader import (
     build_grade_report,
     build_scores_csv,
@@ -924,6 +929,15 @@ class ExamRequest(BaseModel):
     kind: str = "all"
 
 
+class ExamTemplateAnalyzeRequest(BaseModel):
+    template_file_id: str
+
+
+class ExamTemplateGenerateRequest(BaseModel):
+    template_file_id: str
+    material_file_ids: list[str] = []
+
+
 class GradeFileRef(BaseModel):
     file_id: str
     name: str = ""
@@ -1020,6 +1034,94 @@ def toolbox_exam(req: ExamRequest) -> dict:
         )
         return {"ok": True, "exam": exam, "answer": answer}
     return {"ok": False, "error": exam}
+
+
+def _template_orig(req_file_id: str) -> tuple[bool, str, Path | None]:
+    """定位模板原文件：必须是已上传的 .docx（需要二进制原文件，不能走提取文本）。"""
+    up_dir = str(_uploads_dir())
+    orig = upload_orig_path(up_dir, req_file_id)
+    if orig is None:
+        return False, "模板文件不存在或已删除", None
+    if orig.suffix.lower() != ".docx":
+        return False, "模板必须是 .docx 文件（请上传 Word 试卷模板）", None
+    return True, "", orig
+
+
+@app.post("/api/toolbox/exam-template/analyze")
+def toolbox_exam_template_analyze(req: ExamTemplateAnalyzeRequest) -> dict:
+    """模板出卷（v2.26）·结构预览：解析模板分节/题型/示例题数（不调用 LLM）。"""
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可使用教学工具箱"}
+    ok, err, orig = _template_orig(req.template_file_id)
+    if not ok:
+        return {"ok": False, "error": err}
+    try:
+        spec = load_spec(str(orig))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"模板解析失败: {e}（请确认是有效的 .docx 且未加密）"}
+    if not spec.sections:
+        return {"ok": False, "error": "模板中未识别到题型分节（如「一、选择题」），请检查模板"}
+    get_agent()._audit.record(
+        "toolbox_exam_template_analyze", target=orig.name, detail=spec.to_preview(),
+    )
+    return {"ok": True, "preview": spec.to_preview()}
+
+
+@app.post("/api/toolbox/exam-template/generate")
+def toolbox_exam_template_generate(req: ExamTemplateGenerateRequest) -> dict:
+    """模板出卷（v2.26）：模板结构 + 资料 → LLM 出题 → 试卷/答案 docx（存 data/generated）。"""
+    if not _is_privileged(_request_user.get() or "default"):
+        return {"ok": False, "error": "仅管理员可使用教学工具箱"}
+    ok, err, orig = _template_orig(req.template_file_id)
+    if not ok:
+        return {"ok": False, "error": err}
+    try:
+        spec = load_spec(str(orig))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"模板解析失败: {e}（请确认是有效的 .docx 且未加密）"}
+    if not spec.sections:
+        return {"ok": False, "error": "模板中未识别到题型分节（如「一、选择题」），请检查模板"}
+    agent = get_agent()
+    materials = collect_materials(str(_uploads_dir()), req.material_file_ids)
+    if not materials.strip():
+        return {"ok": False, "error": "请至少提供一个教学资料附件（教程/题库等）"}
+    ok, data, gen_err = generate_questions(agent.llm, spec, materials)
+    if not ok:
+        return {"ok": False, "error": gen_err}
+    _normalize_scores(data, spec)  # 100 分约束（模板注分=权威；空模板按比例归一）
+    sections = data["sections"]
+    if any(not s.get("questions") for s in sections):
+        return {"ok": False, "error": "部分分节没有生成题目，请重试"}
+    try:
+        stem = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}"
+        exam_path = _GENERATED_DIR / f"{stem}-exam.docx"
+        answer_path = _GENERATED_DIR / f"{stem}-answer.docx"
+        write_exam(spec, sections, exam_path)
+        write_answer(spec, sections, answer_path)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"试卷文档生成失败: {e}"}
+    total = sum(int(s["score_total"]) for s in sections)
+    agent._audit.record(
+        "toolbox_exam_template_generate", target=orig.name,
+        detail={"materials": len(req.material_file_ids), "total": total,
+                "sections": [{"title": s["title"], "n": len(s["questions"])} for s in sections]},
+    )
+    return {
+        "ok": True,
+        "exam_url": f"/data/generated/{exam_path.name}",
+        "answer_url": f"/data/generated/{answer_path.name}",
+        "total_score": total,
+        "sections": [{"title": s["title"], "type": _section_type(s["title"], spec),
+                      "count": len(s["questions"]), "score_total": int(s["score_total"])}
+                     for s in sections],
+    }
+
+
+def _section_type(title: str, spec) -> str:
+    for s in spec.sections:
+        if s.title == title:
+            return s.type
+    return "essay"
 
 
 def _short_student_name(fname: str) -> str:
