@@ -800,12 +800,76 @@ _GENERATED_DIR = Path(__file__).resolve().parent / "data" / "generated"
 _GENERATED_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/data/generated", StaticFiles(directory=_GENERATED_DIR), name="generated")
 
+# 用户头像（v2.26）：按用户隔离存 data/avatars/{uid}.png（认证关闭时 uid=default）
+_AVATARS_DIR = Path(__file__).resolve().parent / "data" / "avatars"
+_AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/data/avatars", StaticFiles(directory=_AVATARS_DIR), name="avatars")
+
+_AVATAR_EXT = ".png"
+_AVATAR_UID_RE = re.compile(r"^[\w\-]{1,64}$")
+
+
+def _avatar_uid() -> str:
+    """当前用户的头像归属 uid（清洗防路径穿越；认证关闭/匿名 → default）。"""
+    uid = _request_user.get() or "default"
+    return uid if _AVATAR_UID_RE.match(uid) else "default"
+
+
+def _avatar_path(uid: str) -> Path:
+    return _AVATARS_DIR / f"{uid}{_AVATAR_EXT}"
+
+
+@app.post("/api/avatar")
+async def set_avatar(file: UploadFile = File(...)) -> dict:
+    """上传当前用户头像（v2.26）：校验图片魔数 → 原子写 data/avatars/{uid}.png。
+
+    覆盖式更新（不做删除）；按用户隔离（学员各自头像，认证关闭时 default 独立头像）。
+    """
+    data = await file.read()
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in IMAGE_EXTS:
+        return {"ok": False, "error": "头像仅支持 PNG/JPG/WebP/GIF"}
+    from luna_agent.engine.uploads import _is_valid_image
+
+    if not _is_valid_image(data, ext):
+        return {"ok": False, "error": "图片文件无效或已损坏"}
+    uid = _avatar_uid()
+    if ext != _AVATAR_EXT:
+        # 归一为 PNG 需 Pillow；无 Pillow 时拒绝（保持文件名统一——简单起见仅接受 PNG）
+        try:
+            from PIL import Image
+            import io as _io
+
+            img = Image.open(_io.BytesIO(data))
+            img = img.convert("RGB")
+            buf = _io.BytesIO()
+            img.save(buf, format="PNG")
+            data = buf.getvalue()
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "error": "头像格式转换失败（仅支持 PNG）"}
+    target = _avatar_path(uid)
+    tmp = target.with_suffix(".png.tmp")
+    tmp.write_bytes(data)
+    tmp.replace(target)  # 原子替换：中途崩溃不留半截
+    get_agent()._audit.record("avatar_set", target=uid, detail={"size": len(data)})
+    return {"ok": True, "url": f"/data/avatars/{uid}{_AVATAR_EXT}?v={int(time.time())}"}
+
+
+@app.get("/api/avatar")
+def get_avatar() -> dict:
+    """当前用户头像 URL；未设置返回 url=null（前端回退默认头像）。"""
+    uid = _avatar_uid()
+    p = _avatar_path(uid)
+    if not p.is_file():
+        return {"ok": True, "url": None}
+    return {"ok": True, "url": f"/data/avatars/{uid}{_AVATAR_EXT}?v={int(p.stat().st_mtime)}"}
+
 
 @app.middleware("http")
 async def no_cache_static(request, call_next):
     """静态资源（头像/背景等）一律 no-store，避免浏览器缓存旧文件。"""
     response = await call_next(request)
-    if request.url.path.startswith(("/images/", "/resources/")):
+    if request.url.path.startswith(("/images/", "/resources/", "/data/avatars/")):
         response.headers["Cache-Control"] = "no-store"
     return response
 

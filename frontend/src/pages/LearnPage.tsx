@@ -107,8 +107,9 @@ export function LearnPage() {
   const { messages, tools, notes, busy, setMessages, addNote, reset: resetChat } = useChatStore()
   const chain = useChatStore((s) => s.chain)
   const setChain = useChatStore((s) => s.setChain)
-  const setShowLogin = useAuthStore((s) => s.setShowLogin)
-  const token = useAuthStore((s) => s.token)
+const setShowLogin = useAuthStore((s) => s.setShowLogin)
+const token = useAuthStore((s) => s.token)
+const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
   const { send, stop, pendingConfirm, resolveConfirm, pendingAsk, resolveAsk } = useChatStream()
   const [input, setInput] = useState('')
   const [chips, setChips] = useState<AttachmentChip[]>([])
@@ -129,6 +130,15 @@ export function LearnPage() {
   const { data: info } = useQuery({ queryKey: ['info'], queryFn: endpoints.info })
   const { data: personasData } = useQuery({ queryKey: ['personas'], queryFn: endpoints.personas })
   const { data: history } = useQuery({ queryKey: ['history'], queryFn: endpoints.history })
+  // 用户头像（v2.26）：可设置；未设置回退默认图
+  const { data: avatarData } = useQuery({ queryKey: ['avatar'], queryFn: endpoints.avatar })
+  useEffect(() => {
+    if (avatarData && avatarData.url !== null) {
+      useAuthStore.getState().setAvatarUrl(avatarData.url)
+    } else if (avatarData && avatarData.url === null) {
+      useAuthStore.getState().setAvatarUrl(null)
+    }
+  }, [avatarData])
   // 进页兜底同步链路状态（SSE 事件为主，此查询用于刷新后恢复徽章）
   const { data: chainStatusData } = useQuery({ queryKey: ['chainStatus'], queryFn: endpoints.chainStatus })
   useEffect(() => {
@@ -389,6 +399,7 @@ export function LearnPage() {
                 mentorName={personas.find((p) => p.id === style)?.name}
                 phase={phase}
                 style={style}
+                userAvatar={userAvatar}
               >
                 {m.role === 'user' ? (
                   <>

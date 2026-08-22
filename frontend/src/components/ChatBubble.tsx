@@ -9,6 +9,7 @@ export function ChatBubble({
   mentorName,
   phase = 'plan',
   style = 'luna',
+  userAvatar,
 }: {
   role: 'user' | 'bot' | 'tool'
   children: ReactNode
@@ -16,6 +17,7 @@ export function ChatBubble({
   mentorName?: string
   phase?: 'plan' | 'execute'
   style?: string
+  userAvatar?: string // 用户头像（v2.26：可设置；未设置回退默认）
 }) {
   if (role === 'user') {
     return (
@@ -24,7 +26,7 @@ export function ChatBubble({
           {children}
         </div>
         <img
-          src="/resources/avatars/user3.png?v=2"
+          src={userAvatar || '/resources/avatars/user3.png?v=2'}
           alt="用户"
           className="mt-0.5 h-10 w-10 shrink-0 rounded-full object-cover ring-2 ring-border"
         />

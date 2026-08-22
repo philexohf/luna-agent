@@ -99,7 +99,7 @@ export const endpoints = {
   usageToday: () => api<UsageResponse>('/api/usage?today=1'),
   state: () => api<{ current: string; history: Array<{ from: string; to: string; reason: string }> }>('/api/state'),
   settings: () => api<SettingsResponse>('/api/settings'),
-  audit: (days = 7) => api<{ total: number; items: AuditItem[] }>(`/api/audit?days=${days}`),
+  avatar: () => api<{ ok: boolean; url: string | null }>('/api/avatar'),  audit: (days = 7) => api<{ total: number; items: AuditItem[] }>(`/api/audit?days=${days}`),
 
   setStyle: (style: string) => apiPost<{ ok: boolean }>('/api/style', { style }),
   setPhase: (phase: string) => apiPost<{ ok: boolean }>('/api/phase', { phase }),
@@ -186,6 +186,26 @@ export const endpoints = {
 }
 
 /** 附件上传（multipart）。 */
+export async function uploadAvatar(file: File): Promise<{ ok: boolean; error?: string; url?: string }> {
+  const form = new FormData()
+  form.append('file', file)
+  const headers = new Headers()
+  const token = getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const resp = await fetch('/api/avatar', { method: 'POST', headers, body: form })
+  if (!resp.ok) {
+    let err = `HTTP ${resp.status}`
+    try {
+      const d = await resp.json()
+      err = d.error || err
+    } catch {
+      /* 非 JSON */
+    }
+    return { ok: false, error: err }
+  }
+  return (await resp.json()) as { ok: boolean; error?: string; url?: string }
+}
+
 export async function uploadFile(file: File): Promise<{ ok: boolean; error?: string; file_id?: string; name?: string }> {
   const form = new FormData()
   form.append('file', file)

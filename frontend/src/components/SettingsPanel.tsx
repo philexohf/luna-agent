@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, ColorPicker, Divider, Drawer, Input, List, Select, Slider, Space, Typography, message } from 'antd'
+import { UploadOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { endpoints } from '../api/endpoints'
+import { endpoints, uploadAvatar } from '../api/endpoints'
 import { useAuthStore } from '../store/auth'
 import { useUIStore } from '../store/ui'
 import { THEMES, themeLabel, fetchBgImages, BG_IMAGES_FALLBACK } from '../lib/theme'
@@ -13,11 +14,32 @@ import { providerDisplayName } from '../lib/providers'
 export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
-  const { username, setSession } = useAuthStore()
+  const { username, setSession, avatarUrl, setAvatarUrl } = useAuthStore()
   const theme = useUIStore((s) => s.theme)
   const setTheme = useUIStore((s) => s.setTheme)
   const bg = useUIStore((s) => s.bg)
   const setBg = useUIStore((s) => s.setBg)
+  // 用户头像（v2.26）：上传覆盖，仅当前账号生效
+  const avatarRef = useRef<HTMLInputElement>(null)
+  const [avatarUpdating, setAvatarUpdating] = useState(false)
+  const onAvatarPick = async (files: FileList | null) => {
+    if (!files || !files.length) return
+    setAvatarUpdating(true)
+    try {
+      const d = await uploadAvatar(files[0])
+      if (d.ok && d.url) {
+        setAvatarUrl(d.url)
+        message.success('头像已更新')
+      } else {
+        message.error(d.error || '头像上传失败')
+      }
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setAvatarUpdating(false)
+      if (avatarRef.current) avatarRef.current.value = ''
+    }
+  }
   // 背景图案动态清单（v2.24：assets/bg/ 由端点拉取，新增图免改代码；失败回退内置）
   const [bgImages, setBgImages] = useState<string[]>(BG_IMAGES_FALLBACK)
   useEffect(() => {
@@ -158,6 +180,23 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           应用设置
         </Button>
       </Space>
+
+      <Divider />
+      <Typography.Title level={5}>用户头像</Typography.Title>
+      <div className="flex items-center gap-3">
+        <img
+          src={avatarUrl || '/resources/avatars/user3.png?v=2'}
+          alt="用户头像"
+          className="h-12 w-12 shrink-0 rounded-full object-cover ring-2 ring-border"
+        />
+        <Button icon={<UploadOutlined />} loading={avatarUpdating} onClick={() => avatarRef.current?.click()}>
+          上传头像
+        </Button>
+        <input ref={avatarRef} type="file" accept=".png,.jpg,.jpeg,.webp,.gif" hidden onChange={(e) => void onAvatarPick(e.target.files)} />
+        <Typography.Text type="secondary" className="text-xs">
+          仅对当前账号生效（PNG/JPG/WebP/GIF）
+        </Typography.Text>
+      </div>
 
       <Divider />
       <Typography.Title level={5}>外观</Typography.Title>
