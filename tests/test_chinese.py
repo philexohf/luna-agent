@@ -77,16 +77,16 @@ class TestChineseVerify:
 
 
 class TestLookalikeMask:
-    """v2.26：lookalike 泄底题干挖空——答案字不再出现在题干里。"""
+    """v2.26：lookalike 泄底题干挖空——答案字不再出现在题干里，措辞统一为纯挖空式。"""
 
     def test_first_char_masked(self):
-        assert mask_lookalike_question("「川流不息」中第一个字怎么写？", "川") == "「（）流不息」中第一个字怎么写？"
+        assert mask_lookalike_question("「川流不息」中第一个字怎么写？", "川") == "「（）流不息」中应填哪个字？"
 
     def test_second_char_masked(self):
-        assert mask_lookalike_question("「按部就班」中第二个字怎么写？", "部") == "「按（）就班」中第二个字怎么写？"
+        assert mask_lookalike_question("「按部就班」中第二个字怎么写？", "部") == "「按（）就班」中应填哪个字？"
 
     def test_last_char_masked(self):
-        assert mask_lookalike_question("「一诺千金」中最后一个字怎么写？", "金") == "「一诺千（）」中最后一个字怎么写？"
+        assert mask_lookalike_question("「一诺千金」中最后一个字怎么写？", "金") == "「一诺千（）」中应填哪个字？"
 
     def test_choice_style_untouched(self):
         # 选择式（写法正确）不匹配泄底正则 → 原样
@@ -109,6 +109,8 @@ class TestLookalikeMask:
             # 题干中不再包含答案字（挖空后答案字被（）替代）
             assert it["answer"] not in masked, f"{it['id']} 泄底未修复: {masked}"
             assert "（）" in masked, f"{it['id']} 未挖空: {masked}"
+            # 措辞统一为纯挖空式（不再保留「第N个字怎么写」双信息）
+            assert masked.endswith("中应填哪个字？"), f"{it['id']} 措辞未统一: {masked}"
 
 
 class TestToolRegistration:

@@ -47,7 +47,13 @@ _CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7,
 
 
 def mask_lookalike_question(question: str, answer: str) -> str:
-    """lookalike 泄底题干挖空：答案字 → （）。不匹配/位置不符时原样返回。"""
+    """lookalike 泄底题干挖空：答案字 → （），措辞统一为纯挖空式。
+
+    v2.26 方案 1：去掉「第N个字怎么写」措辞——挖空位置与"第N个"双信息重复，
+    全角（）占两字符宽易造成数位混淆（「迫不（）待」被数成第四位）。统一为
+    「「迫不（）待」中应填哪个字？」（与 idiom 挖空式风格一致，唯一信息源=挖空位置）。
+    不匹配/数据不一致时原样返回。
+    """
     m = _LOOKALIKE_MASK_RE.search(question or "")
     if not m or not answer:
         return question
@@ -63,7 +69,7 @@ def mask_lookalike_question(question: str, answer: str) -> str:
     if word[idx] != answer:
         return question  # 题库数据不一致：不强行挖空
     masked = word[:idx] + "（）" + word[idx + 1:]
-    return question.replace(word, masked, 1)
+    return f"「{masked}」中应填哪个字？"
 
 
 # 进程内已出题 id 集合：避免同一会话反复抽到同一道题
