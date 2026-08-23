@@ -9,7 +9,9 @@ import random
 import re
 from typing import Any
 
-from luna_agent.teaching.chinese import _CHINESE_KIND_LABEL, _load_chinese_bank
+from luna_agent.teaching.chinese import (
+    _CHINESE_KIND_LABEL, _load_chinese_bank, mask_lookalike_question,
+)
 from luna_agent.teaching.code import _execute_for_answer, code_quiz_handler
 from luna_agent.teaching.math import math_problem
 
@@ -61,8 +63,10 @@ def _chinese_questions(kind: str, count: int) -> list[dict[str, str]]:
         label = _CHINESE_KIND_LABEL.get(it["kind"], it["kind"])
         options = it.get("options") or []
         option_lines = "\n".join(f"   {o}" for o in options)
+        # v2.26：lookalike 泄底题干挖空（答案字 → （））——题目不再把答案写在题干里
+        question = mask_lookalike_question(it["question"], it.get("answer", "")) if it["kind"] == "lookalike" else it["question"]
         out.append({
-            "stem": f"[{label}] {it['question']}\n{option_lines}" if option_lines else f"[{label}] {it['question']}",
+            "stem": f"[{label}] {question}\n{option_lines}" if option_lines else f"[{label}] {question}",
             "answer": it.get("answer", ""),
             "solution": it.get("explanation", ""),
         })

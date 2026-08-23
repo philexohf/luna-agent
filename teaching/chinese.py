@@ -8,6 +8,7 @@ LLM 出过「四个选项全对」「判错正确答案」的事故（第 5/7/8 
 import json
 import os
 import random
+import re
 from typing import Any
 
 # 受控语文题库（五年级字词）：程序化出题/判题的权威数据源。
@@ -37,6 +38,34 @@ def _resolve_choice(answer: str, options: list[str]) -> str | None:
     return None
 
 
+# 泄底题掩码（v2.26）：lookalike 的「「川流不息」中第一个字怎么写？」把答案字直接写在
+# 题干里——学生照抄即可答对。出题渲染时把答案字挖空为「（）」：`「川（）不息」…`。
+# 覆盖「第N个/最后一个字」两种措辞；选择式题（写法正确）与数据不一致时不改动。
+_LOOKALIKE_MASK_RE = re.compile(r"「(.+?)」中(第[一二三四五六七八九十\d]+个|最后一个)字怎么写")
+
+_CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def mask_lookalike_question(question: str, answer: str) -> str:
+    """lookalike 泄底题干挖空：答案字 → （）。不匹配/位置不符时原样返回。"""
+    m = _LOOKALIKE_MASK_RE.search(question or "")
+    if not m or not answer:
+        return question
+    word = m.group(1)
+    pos = m.group(2)
+    if pos.startswith("第"):
+        num = pos[1:-1]
+        idx = _CN_NUM.get(num, int(num) - 1 if num.isdigit() else -1) - 1
+    else:  # 最后一个
+        idx = len(word) - 1
+    if not (0 <= idx < len(word)):
+        return question
+    if word[idx] != answer:
+        return question  # 题库数据不一致：不强行挖空
+    masked = word[:idx] + "（）" + word[idx + 1:]
+    return question.replace(word, masked, 1)
+
+
 # 进程内已出题 id 集合：避免同一会话反复抽到同一道题
 _CHINESE_ASKED: set[str] = set()
 
@@ -64,9 +93,10 @@ def chinese_quiz(args: dict[str, Any]) -> str:
     _CHINESE_ASKED.update(it["id"] for it in picked)
     parts = []
     for it in picked:
+        question = mask_lookalike_question(it["question"], it["answer"]) if it.get("kind") == "lookalike" else it["question"]
         parts.append(
             f"[题目 {it['id']} | {_CHINESE_KIND_LABEL.get(it['kind'], it['kind'])}]\n"
-            f"{it['question']}\n"
+            f"{question}\n"
             f"[选项] " + " / ".join(it["options"])
         )
     parts.append(

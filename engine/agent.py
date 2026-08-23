@@ -1202,6 +1202,9 @@ class AgentCore:
         chain_active = self._chain is not None and self._chain.active
         self._interrupt_marked = False  # 每轮复位（v2.23 中断标记）
         self._turn_active = True  # Steer 注入判定（v2.23）：turn 开始置位
+        # max-tokens sticky（v2.26）：本轮任一 step 输出触顶（finish_reason=length）后，
+        # 「这轮没写完」这个事实钉死——半截回答不再被当正常完成返回（对齐 DSH sticky 语义）
+        max_tokens_truncated = False
         my_chain = self._chain  # 本线程承载的运行时（并发下可能已被同用户新请求替换）
         try:
             for turn_idx in range(turn_start, self.max_turns):
@@ -1226,6 +1229,10 @@ class AgentCore:
                         continue
                 step = self._step(on_text, on_reasoning, on_tool_cb, on_todo, on_tool_start, turn_idx,
                                   cancel_event=cancel_event, on_image=on_image)
+                # max-tokens sticky（v2.26）：触顶即置位（DSH 语义——本 step 及之后的 step
+                # 即使"正常完成"也不得把半截回答降级为完成）
+                if step.finish_reason == "length":
+                    max_tokens_truncated = True
                 if chain_active:
                     produced = bool(step.text and step.text.strip())
                     if produced:
@@ -1285,6 +1292,15 @@ class AgentCore:
                                if repeat else "")
                         )
                 elif not step.tool_calls:
+                    if max_tokens_truncated and (not step.text or step.finish_reason == "length"):
+                        # 半截回答不当完成返回（v2.26）：本步又截断或无文本 → 注入纠正继续补完；
+                        # 本步完整写完（stop 且有文本）→ 正常返回（补完成功）
+                        self._inject_correction(
+                            "你上一步的回答因长度限制被截断，尚未写完。"
+                            "请直接继续补完剩余内容（不要重复已输出的部分）。"
+                        )
+                        self.logger.warning("回答被 max_tokens 截断，注入纠正要求继续补完")
+                        continue
                     return step.text
                 # 剩余轮次不足：执行本次工具后强制收尾，不再接受新的工具调用
                 if turn_idx >= self.max_turns - 2:
@@ -1314,6 +1330,8 @@ class AgentCore:
                     self.logger.info("run 失败，触发调试重试 %d/%d", debug_rounds, self.max_debug_rounds)
                 continue
             msg = "（已达到最大工具轮数，未得到文本响应）"
+            if max_tokens_truncated:
+                msg = "（已达到最大轮数，且回答曾因长度限制截断——内容可能不完整，可发送「继续」补完）"
             on_text(msg)
             return msg
         finally:

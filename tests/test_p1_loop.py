@@ -182,12 +182,20 @@ class TestFinishReasonTermination:
         assert any(m.get("role") == "tool" for m in agent.messages)  # 工具执行结果已落历史
 
     def test_length_finish_returns_text_without_tools(self, tmp_path, monkeypatch):
-        """finish=length（输出被上限截断）：无工具时按文本终止（截断有日志警告）。"""
+        """v2.26 max-tokens sticky：length 半截不当完成——注入纠正续写，完整后返回。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
-        llm = self.ScriptedLLM([[_finish_text_chunk("答案的一部分", "length")]])
+        llm = self.ScriptedLLM([
+            [_finish_text_chunk("答案第一半", "length")],
+            [_finish_text_chunk("答案第二半", "stop")],
+        ])
         agent.llm = llm
-        assert agent.chat("问") == "答案的一部分"
-        assert llm.calls == 1
+        streamed: list[str] = []
+        result = agent.chat("问", on_stream=lambda t: streamed.append(t))
+        assert llm.calls == 2  # 触顶后纠正续写一轮
+        assert "".join(streamed) == "答案第一半答案第二半"
+        assert result == "答案第二半"
+        # 纠正提示已注入历史
+        assert any(m["role"] == "system" and "被截断" in str(m.get("content", "")) for m in agent.messages)
 
     def test_finish_reason_captured_in_step_result(self, tmp_path, monkeypatch):
         """_stream_turn 四元组返回 finish_reason（供上层判定与可观测）。"""
@@ -218,15 +226,20 @@ class TestFinishReasonTermination:
         assert not any(m.get("role") == "assistant" and m.get("tool_calls") for m in agent.messages)
 
     def test_length_finish_with_incomplete_tools_terminates(self, tmp_path, monkeypatch):
-        """P2 补治：finish=length + 残缺工具 → 同样过滤终止，不空转。"""
+        """v2.26 max-tokens sticky：length + 残缺工具调用 → 不当完成终止，纠正续写（防半截降级）。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         agent._all_tools = []
         agent.tool_map = {}
-        llm = self.ScriptedLLM([[self._incomplete_tc_chunk("length")]])
+        llm = self.ScriptedLLM([
+            [self._incomplete_tc_chunk("length")],
+            [_finish_text_chunk("补完内容", "stop")],
+        ])
         agent.llm = llm
-        result = agent.chat("读一下")
-        assert llm.calls == 1
-        assert result == ""
+        streamed: list[str] = []
+        result = agent.chat("问一问", on_stream=lambda t: streamed.append(t))
+        assert llm.calls == 2  # 残缺工具 + 触顶 → 不终止，纠正后补完
+        assert result == "补完内容"
+        assert any(m["role"] == "system" and "被截断" in str(m.get("content", "")) for m in agent.messages)
 
 
 class TestFinalizeTurnExhausted:

@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import luna_agent.teaching.chinese as chinese_mod  # noqa: E402
-from luna_agent.teaching.chinese import chinese_quiz, chinese_verify  # noqa: E402
+from luna_agent.teaching.chinese import chinese_quiz, chinese_verify, mask_lookalike_question  # noqa: E402
 from luna_agent.teaching.tools import make_tools  # noqa: E402
 
 
@@ -74,6 +74,41 @@ class TestChineseVerify:
     def test_verify_missing_args(self):
         assert "缺少 id" in chinese_verify({"answer": "A"})
         assert "缺少 answer" in chinese_verify({"id": "poly-001"})
+
+
+class TestLookalikeMask:
+    """v2.26：lookalike 泄底题干挖空——答案字不再出现在题干里。"""
+
+    def test_first_char_masked(self):
+        assert mask_lookalike_question("「川流不息」中第一个字怎么写？", "川") == "「（）流不息」中第一个字怎么写？"
+
+    def test_second_char_masked(self):
+        assert mask_lookalike_question("「按部就班」中第二个字怎么写？", "部") == "「按（）就班」中第二个字怎么写？"
+
+    def test_last_char_masked(self):
+        assert mask_lookalike_question("「一诺千金」中最后一个字怎么写？", "金") == "「一诺千（）」中最后一个字怎么写？"
+
+    def test_choice_style_untouched(self):
+        # 选择式（写法正确）不匹配泄底正则 → 原样
+        assert mask_lookalike_question("下列哪个词写法正确？", "辨别") == "下列哪个词写法正确？"
+
+    def test_position_mismatch_untouched(self):
+        # 答案字不在题干预期位置（数据不一致）→ 不强行挖空
+        assert mask_lookalike_question("「川流不息」中第一个字怎么写？", "息") == "「川流不息」中第一个字怎么写？"
+
+    def test_quiz_render_masks_lookalike(self):
+        """chinese_quiz 渲染的 lookalike 题题干不再含答案字（抽查全部泄底题）。"""
+        import json
+        from pathlib import Path
+
+        bank = json.loads((Path(__file__).resolve().parent.parent / "data" / "chinese_words.json").read_text(encoding="utf-8"))
+        leaky = [it for it in bank["items"] if it.get("kind") == "lookalike" and ("字怎么写" in it.get("question", ""))]
+        assert leaky, "题库中应有泄底类 lookalike 题"
+        for it in leaky:
+            masked = mask_lookalike_question(it["question"], it["answer"])
+            # 题干中不再包含答案字（挖空后答案字被（）替代）
+            assert it["answer"] not in masked, f"{it['id']} 泄底未修复: {masked}"
+            assert "（）" in masked, f"{it['id']} 未挖空: {masked}"
 
 
 class TestToolRegistration:
