@@ -77,16 +77,24 @@ class TestChineseVerify:
 
 
 class TestLookalikeMask:
-    """v2.26：lookalike 泄底题干挖空——答案字不再出现在题干里，措辞统一为纯挖空式。"""
+    """v2.26：lookalike 泄底题干挖空——答案字不再出现在题干里；占位符单字符 □ 数位无歧义。"""
 
     def test_first_char_masked(self):
-        assert mask_lookalike_question("「川流不息」中第一个字怎么写？", "川") == "「（）流不息」中应填哪个字？"
+        assert mask_lookalike_question("「川流不息」中第一个字怎么写？", "川") == "「□流不息」中应填哪个字？"
 
     def test_second_char_masked(self):
-        assert mask_lookalike_question("「按部就班」中第二个字怎么写？", "部") == "「按（）就班」中应填哪个字？"
+        assert mask_lookalike_question("「按部就班」中第二个字怎么写？", "部") == "「按□就班」中应填哪个字？"
 
     def test_last_char_masked(self):
-        assert mask_lookalike_question("「一诺千金」中最后一个字怎么写？", "金") == "「一诺千（）」中应填哪个字？"
+        assert mask_lookalike_question("「一诺千金」中最后一个字怎么写？", "金") == "「一诺千□」中应填哪个字？"
+
+    def test_look006_position_consistency(self):
+        """用户反馈核查：look-006 挖空后空位在单字符第 3 位（与答案「及」一致），无双字符数位歧义。"""
+        masked = mask_lookalike_question("「迫不及待」中第三个字怎么写？", "及")
+        assert masked == "「迫不□待」中应填哪个字？"
+        # □ 是单字符：迫1 不2 □3 待4 —— 空位唯一对应第 3 位
+        assert len("迫不□待") == 4
+        assert "迫不□待".index("□") == 2
 
     def test_choice_style_untouched(self):
         # 选择式（写法正确）不匹配泄底正则 → 原样
@@ -106,9 +114,9 @@ class TestLookalikeMask:
         assert leaky, "题库中应有泄底类 lookalike 题"
         for it in leaky:
             masked = mask_lookalike_question(it["question"], it["answer"])
-            # 题干中不再包含答案字（挖空后答案字被（）替代）
+            # 题干中不再包含答案字（挖空后答案字被□替代）
             assert it["answer"] not in masked, f"{it['id']} 泄底未修复: {masked}"
-            assert "（）" in masked, f"{it['id']} 未挖空: {masked}"
+            assert "□" in masked, f"{it['id']} 未挖空: {masked}"
             # 措辞统一为纯挖空式（不再保留「第N个字怎么写」双信息）
             assert masked.endswith("中应填哪个字？"), f"{it['id']} 措辞未统一: {masked}"
 

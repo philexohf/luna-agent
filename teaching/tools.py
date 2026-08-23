@@ -423,7 +423,8 @@ def make_teaching_tools(
             "若题目有明确正确答案，必须在 correct 参数给出正确选项的完整文本（与 options 一致）"
             "——系统据此机械判定对错并输出 outcome 信号（教学链路靠它分流：答对/答错走不同环节）。",
             parameters={
-                "question": {"type": "string", "description": "问题文本，如「Transformer 的 Q、K、V 代表什么？」"},
+                "question": {"type": "string", "description": "问题文本，如「Transformer 的 Q、K、V 代表什么？」。"
+                            "题库题目（chinese_quiz 等）必须原样呈现——不得补全/还原/改写题面（挖空题的空位是设计）"},
                 "options": {
                     "type": "array",
                     "description": "选项列表，如 ['A. Query, Key, Value', 'B. Queue, Kernel, Vector']",

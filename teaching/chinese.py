@@ -47,11 +47,13 @@ _CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7,
 
 
 def mask_lookalike_question(question: str, answer: str) -> str:
-    """lookalike 泄底题干挖空：答案字 → （），措辞统一为纯挖空式。
+    """lookalike 泄底题干挖空：答案字 → □（单字符占位），措辞统一为纯挖空式。
 
-    v2.26 方案 1：去掉「第N个字怎么写」措辞——挖空位置与"第N个"双信息重复，
-    全角（）占两字符宽易造成数位混淆（「迫不（）待」被数成第四位）。统一为
-    「「迫不（）待」中应填哪个字？」（与 idiom 挖空式风格一致，唯一信息源=挖空位置）。
+    v2.26 两次修复：
+    1. 去掉「第N个字怎么写」措辞——与挖空位置双信息重复；
+    2. 占位符用单字符「□」而非全角「（）」——（）占两个字符宽，
+       「迫不（）待」的「）」会落在第 4 个字符位，视觉上像"第四个字的空"，
+       与答案"及=第三字"产生数位歧义。单字符 □ 数位唯一。
     不匹配/数据不一致时原样返回。
     """
     m = _LOOKALIKE_MASK_RE.search(question or "")
@@ -68,7 +70,7 @@ def mask_lookalike_question(question: str, answer: str) -> str:
         return question
     if word[idx] != answer:
         return question  # 题库数据不一致：不强行挖空
-    masked = word[:idx] + "（）" + word[idx + 1:]
+    masked = word[:idx] + "□" + word[idx + 1:]
     return f"「{masked}」中应填哪个字？"
 
 
@@ -108,6 +110,8 @@ def chinese_quiz(args: dict[str, Any]) -> str:
     parts.append(
         "[指令] 一次只出上面一道题。用 ask_user 工具呈现选项让学生点击作答"
         "（选项原样使用，不要改动、不要自己加选项）。"
+        "题干也必须原样呈现——不得补全、不得还原完整词语、不得根据选项或你的常识改写题面"
+        "（形近字题的空位 □ 是题目设计，禁止替学生把空位填回完整词语）。"
         "学生作答后必须调用 chinese_verify(id='<题目id>', answer='<学生选择>') 判定对错。"
         "严禁自己判定对错，严禁凭记忆补标准答案——你的判定历史上出过错。"
     )
