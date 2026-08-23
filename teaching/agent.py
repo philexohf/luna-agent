@@ -556,13 +556,17 @@ class TeachingAgent(AgentCore):
     # ---------- 策略 post hooks（reflect / rollback）----------
 
     def _reflect_hook(self, step: _StepResult, _turn_idx: int) -> None:
-        """post hook：执行自检（v3）——execute 阶段每步后内部复盘。
+        """post hook：执行自检（v3.1）——execute 阶段每步后内部复盘。
 
-        frequency 三档（config reflect.frequency）：
+        frequency 档位（config reflect.frequency）：
           milestone（默认）— 仅状态变更工具触发（run/edit/write/quiz/memory_save）；
           always         — 每步触发；
           anomaly        — milestone + 工具失败信号（read 错误/安全拦截/审批被拒等
-                            debug 闭环管不到的失败）；run 失败不重复触发（debug 已处理）。
+                            debug 闭环管不到的失败）；run 失败经 milestone 通道照常触发
+                            （debug 管重试、reflect 管方向，分工互补）；
+          never          — 关闭。
+        用户主动中断（status=interrupted）有意不触发 anomaly——打断不是需要反思的异常，
+        勿当 bug 修掉。
         """
         if not (self.reflect_enabled and self.phase == "execute"):
             return
@@ -582,27 +586,25 @@ class TeachingAgent(AgentCore):
         if not _should_reflect:
             return
         _tool_lines: list[str] = []
-        _status_by_name: dict[str, str] = {}
-        for tc, (name, status, snippet) in zip(step.tool_calls.values(), step.tool_statuses or []):
-            if not tc.get("name"):
-                continue
-            _status_by_name.setdefault(name, "")
-            # 结果概要（v3.1 anomaly）：失败/异常信号随摘要供模型自检时看到
-            # （如「grep 无匹配」「read 文件不存在」「审批被拒」）——不强制触发，只喂给反思
-            if snippet:
-                _status_by_name[name] = snippet
-        for tc in step.tool_calls.values():
+        # 关键参数白名单（v3.1 扩参：教学工具高频参数——math_calc expression / quiz topic /
+        # math_verify answer,expected / code_run code / quiz_answer question 等）；长参数截断防摘要膨胀
+        _key_params = ("path", "command", "regex", "pattern", "query",
+                       "expression", "topic", "question", "code", "answer", "expected")
+        for tc, (_name, _status, snippet) in zip(step.tool_calls.values(), step.tool_statuses or []):
             if not tc.get("name"):
                 continue
             try:
                 args = json.loads(tc["arguments"]) if tc.get("arguments") else {}
             except json.JSONDecodeError:
                 args = {}
-            _key_args = {k: v for k, v in args.items()
-                         if k in ("path", "command", "regex", "pattern", "query")}
+            _key_args = {k: v for k, v in args.items() if k in _key_params}
             _arg_str = json.dumps(_key_args, ensure_ascii=False) if _key_args else ""
+            if len(_arg_str) > 80:
+                _arg_str = _arg_str[:80] + "…"
             line = f"  {tc['name']} {_arg_str}".rstrip()
-            snippet = _status_by_name.get(tc["name"])
+            # 结果概要（v3.1 anomaly）：失败/异常信号随摘要供模型自检时看到
+            # （如「grep 无匹配」「read 文件不存在」「审批被拒」）——不强制触发，只喂给反思；
+            # 逐行带自己的 snippet（同名多次调用互不覆盖）
             if snippet:
                 line += f" → {snippet}"
             _tool_lines.append(line)

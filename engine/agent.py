@@ -29,7 +29,9 @@ from typing import Any, Callable
 from .audit import AuditLogger
 from .events import Event, EventBus, EventType
 from .logging_setup import setup_logger
-from .messages import content_text, has_image, is_image_part, strip_legacy_images
+from .messages import (
+    content_text, has_image, is_image_part, is_valid_image_url, strip_legacy_images,
+)
 from .meter import Meter
 from .orchestration import Chain, ChainRuntime, parse_outcome
 from .tools import TodoList, set_tool_cancel
@@ -835,10 +837,20 @@ class AgentCore:
         keep = set(indices[-self._KEEP_RECENT_IMAGE_MSGS:]) if can_see_images else set()
         out: list[dict[str, Any]] = []
         for i, m in enumerate(tail):
-            if i in keep or not (m.get("role") == "user" and has_image(m.get("content"))):
+            content = m.get("content")
+            if isinstance(content, list) and any(is_image_part(p) for p in content):
+                # v2.26 修复：无效图（历史遗留坏图，魔数校验前入库）即使最近也降级——
+                # 否则视觉模型每轮重发坏图 → DeepSeek 400（"vision 用不了"现象根因）
+                if not all(
+                    not is_image_part(p) or is_valid_image_url(p.get("image_url", {}).get("url"))
+                    for p in content
+                ):
+                    out.append({**m, "content": strip_legacy_images(content, keep_image=False)})
+                    continue
+            if i in keep or not (m.get("role") == "user" and has_image(content)):
                 out.append(m)
             else:
-                out.append({**m, "content": strip_legacy_images(m.get("content"), keep_image=False)})
+                out.append({**m, "content": strip_legacy_images(content, keep_image=False)})
         return out
 
     def _outbound_messages(self) -> list[dict[str, Any]]:

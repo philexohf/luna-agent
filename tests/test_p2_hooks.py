@@ -440,3 +440,69 @@ class TestReflectAnomaly:
             [("edit", "success", "已修改")],
         )
         assert checked2
+
+    def test_anomaly_ignores_interrupted(self, tmp_path, monkeypatch):
+        """用户主动中断（interrupted）有意不触发 anomaly——打断不是需要反思的异常。"""
+        agent = self._mk(tmp_path, monkeypatch)
+        checked = self._hook(
+            agent,
+            {0: {"id": "c0", "name": "read", "arguments": '{"path": "a.py"}'}},
+            None,
+            [("read", "interrupted", "")],
+        )
+        assert not checked, "interrupted 不应触发反思"
+
+    def test_anomaly_mixed_step_keeps_each_snippet(self, tmp_path, monkeypatch):
+        """混合 step（同名一成功一失败）：触发 + 摘要逐行保留各自 snippet（不覆盖）。"""
+        agent = self._mk(tmp_path, monkeypatch)
+        checked = self._hook(
+            agent,
+            {
+                0: {"id": "c0", "name": "read", "arguments": '{"path": "a.py"}'},
+                1: {"id": "c1", "name": "read", "arguments": '{"path": "b.py"}'},
+            },
+            None,
+            [("read", "success", "正常内容"), ("read", "failed", "文件不存在")],
+        )
+        assert checked, "混合 step 含失败应触发"
+        content = next(m["content"] for m in agent.messages
+                       if m["role"] == "system" and "执行自检" in str(m.get("content", "")))
+        assert "正常内容" in content and "文件不存在" in content, "同名工具 snippet 被覆盖"
+
+    def test_summary_includes_extended_params(self, tmp_path, monkeypatch):
+        """P1-4 白名单扩参：教学工具高频参数（expression/topic/answer）进入自检摘要。"""
+        agent = self._mk(tmp_path, monkeypatch)
+        checked = self._hook(
+            agent,
+            {0: {"id": "c0", "name": "math_calc", "arguments": '{"expression": "x**2 + 1"}'}},
+            None,
+            [("math_calc", "success", "计算结果")],
+        )
+        assert not checked  # math_calc 非 milestone 且 success → anomaly 档不触发；用 always 档验证摘要含参数
+        agent2 = self._mk(tmp_path, monkeypatch, frequency="always")
+        checked2 = self._hook(
+            agent2,
+            {0: {"id": "c0", "name": "math_calc", "arguments": '{"expression": "x**2 + 1"}'}},
+            None,
+            [("math_calc", "success", "计算结果")],
+        )
+        assert checked2
+        content = next(m["content"] for m in agent2.messages
+                       if m["role"] == "system" and "执行自检" in str(m.get("content", "")))
+        assert "expression" in content and "x**2 + 1" in content, "扩参后 expression 未入摘要"
+
+    def test_long_param_truncated(self, tmp_path, monkeypatch):
+        """长参数（code/expression）截断，防摘要膨胀。"""
+        agent = self._mk(tmp_path, monkeypatch, frequency="always")
+        long_code = "print(" + "'x'" * 300 + ")"  # 600+ 字符
+        checked = self._hook(
+            agent,
+            {0: {"id": "c0", "name": "code_run", "arguments": '{"code": "%s"}' % long_code}},
+            None,
+            [("code_run", "success", "ok")],
+        )
+        assert checked
+        content = next(m["content"] for m in agent.messages
+                       if m["role"] == "system" and "执行自检" in str(m.get("content", "")))
+        assert "…" in content, "长参数未截断"
+        assert len(content) < 400, "摘要过长"

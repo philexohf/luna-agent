@@ -147,6 +147,58 @@ class TestLegacyImageStrip:
         stripped = agent._strip_old_images(msgs)
         assert stripped[0]["content"][1] == {"type": "text", "text": "[图片]"}
 
+    def test_invalid_image_data_url_degraded_even_recent(self, tmp_path, monkeypatch):
+        """v2.26：无效图（魔数校验失败，历史遗留坏图）即使最近也降级——防每轮重发 400。"""
+        import base64
+
+        from luna_agent.engine.llm import LLMConfig, LLMClient
+
+        bad = base64.b64encode(b"\x00\x00\x00").decode()  # 3 字节假图
+        msgs = [
+            {"role": "user", "content": [{"type": "text", "text": "看图"},
+                                         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{bad}"}}]}
+        ]
+        agent = _mk_agent(tmp_path, monkeypatch)
+        agent.llm = LLMClient(LLMConfig(model="deepseek-v4-flash-vision-exp"))
+        stripped = agent._strip_old_images(msgs)
+        content = stripped[0]["content"]
+        assert content[1] == {"type": "text", "text": "[图片]"}, "无效图未降级"
+
+    def test_valid_image_data_url_kept_recent(self, tmp_path, monkeypatch):
+        """有效图（PNG 魔数正确）最近消息保留。"""
+        import base64
+
+        from luna_agent.engine.llm import LLMConfig, LLMClient
+
+        good = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 20).decode()
+        msgs = [
+            {"role": "user", "content": [{"type": "text", "text": "看图"},
+                                         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{good}"}}]}
+        ]
+        agent = _mk_agent(tmp_path, monkeypatch)
+        agent.llm = LLMClient(LLMConfig(model="deepseek-v4-flash-vision-exp"))
+        stripped = agent._strip_old_images(msgs)
+        assert stripped[0]["content"][1]["type"] == "image_url", "有效图被误降级"
+
+
+class TestImageUrlValidation:
+    def test_valid_png(self):
+        import base64
+
+        good = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8).decode()
+        assert msg_mod.is_valid_image_url(f"data:image/png;base64,{good}") is True
+
+    def test_invalid_png(self):
+        assert msg_mod.is_valid_image_url("data:image/png;base64,AAAA") is False
+
+    def test_garbage_base64(self):
+        assert msg_mod.is_valid_image_url("data:image/png;base64,!!!not-base64!!!") is False
+
+    def test_non_data_url_passthrough(self):
+        assert msg_mod.is_valid_image_url("u1") is True
+        assert msg_mod.is_valid_image_url("") is False
+        assert msg_mod.is_valid_image_url(None) is False
+
 
 class TestContentText:
     def test_list_with_image(self):
