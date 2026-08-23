@@ -216,10 +216,10 @@ traces:
 profile:
   enabled: true
   threshold: 20     # L3 画像合成阈值：累计 N 条事件后触发
-# -------- 执行反思（v2）--------
+# -------- 执行反思（v2 → v3.1 anomaly 档）--------
 reflect:
   enabled: true
-  frequency: milestone  # always | milestone(仅状态变更工具后触发) | never
+  frequency: milestone  # always | milestone(仅状态变更工具后触发) | anomaly(milestone+工具失败信号：read 错误/安全拦截/审批被拒等；run 失败由 debug 闭环处理不重复触发) | never
 # -------- 流量计量（v2.7）--------
 meter:
   enabled: true          # LLM 用量落 SQLite（llm_usage 表），商业计费/用量分析打底

@@ -344,3 +344,99 @@ class TestDefaultHooks:
         assert "已回滚重分析" in result
         assert undone == ["main.py"]
         assert any("自动回滚" in str(m.get("content", "")) for m in agent.messages)
+
+
+class TestReflectAnomaly:
+    """reflect_frequency=anomaly 档（v3.1）：milestone + 工具失败信号（debug 管不到的）。"""
+
+    def _mk(self, tmp_path, monkeypatch, frequency="anomaly"):
+        agent = _mk_agent(tmp_path, monkeypatch)
+        agent.phase = "execute"
+        agent.reflect_enabled = True
+        agent.reflect_frequency = frequency
+        return agent
+
+    def _hook(self, agent, tool_calls, run_failure, statuses):
+        from luna_agent.engine.agent import _StepResult
+
+        step = _StepResult(text="", tool_calls=tool_calls, run_failure=run_failure,
+                           tool_results=[], tool_statuses=statuses)
+        agent._reflect_hook(step, 0)
+        return [m for m in agent.messages
+                if m["role"] == "system" and "执行自检" in str(m.get("content", ""))]
+
+    def test_anomaly_triggers_on_tool_failure(self, tmp_path, monkeypatch):
+        """非 run 工具失败（read 文件不存在等）→ anomaly 档触发反思。"""
+        agent = self._mk(tmp_path, monkeypatch)
+        checked = self._hook(
+            agent,
+            {0: {"id": "c0", "name": "read", "arguments": '{"path": "a.py"}'}},
+            None,
+            [("read", "failed", "文件不存在")],
+        )
+        assert checked, "工具失败未触发 anomaly 反思"
+
+    def test_anomaly_run_failure_via_milestone(self, tmp_path, monkeypatch):
+        """run 失败 → 仍触发（run ∈ milestone，成败都反思方向；debug 管重试、reflect 管方向，分工互补）。"""
+        agent = self._mk(tmp_path, monkeypatch)
+        checked = self._hook(
+            agent,
+            {0: {"id": "c0", "name": "run", "arguments": '{"command": "pytest"}'}},
+            "[run-failed] 测试失败",
+            [("run", "failed", "[run-failed] 测试失败")],
+        )
+        assert checked, "run 失败经 milestone 语义应触发反思（debug 管重试，reflect 管方向）"
+
+    def test_anomaly_includes_milestone(self, tmp_path, monkeypatch):
+        """anomaly 档保留 milestone 语义：状态变更工具仍触发。"""
+        agent = self._mk(tmp_path, monkeypatch)
+        checked = self._hook(
+            agent,
+            {0: {"id": "c0", "name": "memory_save", "arguments": '{"topic": "t"}'}},
+            None,
+            [("memory_save", "success", "已保存")],
+        )
+        assert checked
+
+    def test_anomaly_skips_all_success(self, tmp_path, monkeypatch):
+        """全部成功且非状态变更工具 → 不触发（成本克制）。"""
+        agent = self._mk(tmp_path, monkeypatch)
+        checked = self._hook(
+            agent,
+            {0: {"id": "c0", "name": "read", "arguments": '{"path": "a.py"}'}},
+            None,
+            [("read", "success", "内容")],
+        )
+        assert not checked
+
+    def test_summary_includes_result_snippet(self, tmp_path, monkeypatch):
+        """结果概要随摘要注入（触发反思时模型能看到失败/异常信号——B/E 并入方案）。"""
+        agent = self._mk(tmp_path, monkeypatch)
+        checked = self._hook(
+            agent,
+            {0: {"id": "c0", "name": "edit", "arguments": '{"path": "a.py"}'}},
+            None,
+            [("edit", "success", "已修改")],
+        )
+        assert checked
+        assert any("已修改" in str(m.get("content", "")) for m in agent.messages)
+
+    def test_milestone_behavior_unchanged(self, tmp_path, monkeypatch):
+        """回归：milestone 档不因新增字段改变行为。"""
+        agent = self._mk(tmp_path, monkeypatch, frequency="milestone")
+        # read 失败但非状态变更工具 → milestone 不触发
+        checked = self._hook(
+            agent,
+            {0: {"id": "c0", "name": "read", "arguments": '{"path": "a.py"}'}},
+            None,
+            [("read", "failed", "文件不存在")],
+        )
+        assert not checked
+        # 状态变更工具 → milestone 触发
+        checked2 = self._hook(
+            agent,
+            {0: {"id": "c1", "name": "edit", "arguments": '{"path": "a.py"}'}},
+            None,
+            [("edit", "success", "已修改")],
+        )
+        assert checked2

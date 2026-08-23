@@ -65,10 +65,13 @@ class _StepResult:
     run_failure: str | None
     finish_reason: str = ""
     tool_results: list[str] = None  # type: ignore[assignment]  # 本 step 工具结果文本（流程 outcome 解析用）
+    tool_statuses: list[tuple[str, str, str]] = None  # type: ignore[assignment]  # (工具名, 终态, 结果概要)——anomaly 反思触发源，与 tool_calls 顺序对齐
 
     def __post_init__(self):
         if self.tool_results is None:
             self.tool_results = []
+        if self.tool_statuses is None:
+            self.tool_statuses = []
 
 
 class AgentCore:
@@ -611,9 +614,14 @@ class AgentCore:
         on_tool_start: Callable[[str, str, str], None] | None = None,
         cancel_event: threading.Event | None = None,
         on_image: Callable[[str, list[str]], None] | None = None,
-    ) -> tuple[list[tuple[str, str]], str | None]:
-        """执行工具并把结果追加进消息历史。返回 (结果摘要列表, run_失败错误信息)。"""
+    ) -> tuple[list[tuple[str, str]], str | None, list[tuple[str, str, str]]]:
+        """执行工具并把结果追加进消息历史。
+
+        返回 (结果摘要列表, run_失败错误信息, 工具终态三元组列表 (name, status, 结果概要))。
+        statuses 与 tool_calls 顺序一一对应（interrupted 也占位）——anomaly 反思与摘要对齐用。
+        """
         results: list[tuple[str, str]] = []
+        statuses: list[tuple[str, str, str]] = []
         run_failure: str | None = None
         for tc in tool_calls.values():
             if not tc["id"] or not tc["name"]:
@@ -637,6 +645,7 @@ class AgentCore:
                     "id": tcid, "name": name, "args": args_str, "result": "", "status": "interrupted",
                 }))
                 results.append((name, "interrupted by user"))
+                statuses.append((name, "interrupted", ""))
                 self.logger.info("工具 %s 未执行（已停止，补中断结果）", name)
                 continue
 
@@ -646,6 +655,7 @@ class AgentCore:
 
             result = self._execute_tool(name, arguments, cancel_event=cancel_event)
             status = self._tool_status(result)
+            statuses.append((name, status, result[:150]))
 
             if on_tool:
                 on_tool(tcid, name, args_str, status)
@@ -665,7 +675,7 @@ class AgentCore:
                 self.events.emit(Event(EventType.TODO_CHANGE, {"items": self.todo_list.items}))
             if name == "run" and self._is_run_failure(result):
                 run_failure = run_failure or result
-        return results, run_failure
+        return results, run_failure, statuses
 
     @staticmethod
     def _tool_status(result: str) -> str:
@@ -1168,9 +1178,10 @@ class AgentCore:
             )
         run_failure: str | None = None
         tool_results: list[str] = []
+        tool_statuses: list[str] = []
         if tool_calls:
             before = len(self.messages)
-            _, run_failure = self._append_tool_results(
+            _, run_failure, tool_statuses = self._append_tool_results(
                 tool_calls, on_tool=on_tool, on_todo=on_todo, on_tool_start=on_tool_start,
                 cancel_event=cancel_event, on_image=on_image,
             )
@@ -1178,7 +1189,8 @@ class AgentCore:
             tool_results = [m["content"] for m in self.messages[before:]
                             if m.get("role") == "tool" and isinstance(m.get("content"), str)]
         return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure,
-                           finish_reason=finish_reason, tool_results=tool_results)
+                           finish_reason=finish_reason, tool_results=tool_results,
+                           tool_statuses=tool_statuses)
 
     def _chat_loop(
         self,

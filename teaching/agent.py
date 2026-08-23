@@ -556,20 +556,41 @@ class TeachingAgent(AgentCore):
     # ---------- 策略 post hooks（reflect / rollback）----------
 
     def _reflect_hook(self, step: _StepResult, _turn_idx: int) -> None:
-        """post hook：执行自检（v3）——execute 阶段每步后内部复盘。"""
+        """post hook：执行自检（v3）——execute 阶段每步后内部复盘。
+
+        frequency 三档（config reflect.frequency）：
+          milestone（默认）— 仅状态变更工具触发（run/edit/write/quiz/memory_save）；
+          always         — 每步触发；
+          anomaly        — milestone + 工具失败信号（read 错误/安全拦截/审批被拒等
+                            debug 闭环管不到的失败）；run 失败不重复触发（debug 已处理）。
+        """
         if not (self.reflect_enabled and self.phase == "execute"):
             return
         _stateful_tools = {
             "run", "edit", "write", "quiz_start", "quiz_answer", "memory_save",
         }
-        _should_reflect = self.reflect_frequency == "always" or (
-            self.reflect_frequency == "milestone"
-            and any(tc["name"] in _stateful_tools
-                    for tc in step.tool_calls.values() if tc.get("name"))
+        _milestone = any(tc["name"] in _stateful_tools
+                         for tc in step.tool_calls.values() if tc.get("name"))
+        # run 失败由 debug 闭环处理重试；run ∈ milestone（成败都反思方向），其他工具失败
+        # （read 错误/安全拦截/审批被拒）由 anomaly 补触发——两侧天然互补，无需显式排除
+        _anomaly = any(s == "failed" for _, s, _ in (step.tool_statuses or []))
+        _should_reflect = (
+            self.reflect_frequency == "always"
+            or (self.reflect_frequency == "milestone" and _milestone)
+            or (self.reflect_frequency == "anomaly" and (_milestone or _anomaly))
         )
         if not _should_reflect:
             return
         _tool_lines: list[str] = []
+        _status_by_name: dict[str, str] = {}
+        for tc, (name, status, snippet) in zip(step.tool_calls.values(), step.tool_statuses or []):
+            if not tc.get("name"):
+                continue
+            _status_by_name.setdefault(name, "")
+            # 结果概要（v3.1 anomaly）：失败/异常信号随摘要供模型自检时看到
+            # （如「grep 无匹配」「read 文件不存在」「审批被拒」）——不强制触发，只喂给反思
+            if snippet:
+                _status_by_name[name] = snippet
         for tc in step.tool_calls.values():
             if not tc.get("name"):
                 continue
@@ -580,7 +601,11 @@ class TeachingAgent(AgentCore):
             _key_args = {k: v for k, v in args.items()
                          if k in ("path", "command", "regex", "pattern", "query")}
             _arg_str = json.dumps(_key_args, ensure_ascii=False) if _key_args else ""
-            _tool_lines.append(f"  {tc['name']} {_arg_str}".rstrip())
+            line = f"  {tc['name']} {_arg_str}".rstrip()
+            snippet = _status_by_name.get(tc["name"])
+            if snippet:
+                line += f" → {snippet}"
+            _tool_lines.append(line)
         _tool_summary = "\n".join(_tool_lines) if _tool_lines else "（上一步无关键操作）"
         self.messages.append({
             "role": "system",
