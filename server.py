@@ -1867,7 +1867,14 @@ def browse_folder() -> dict:
 
 @app.post("/api/project")
 def set_project(req: ProjectRequest) -> dict:
-    """切换教学项目：重建 agent（保留人格/阶段/API Key），对话与 RAG 索引重置。"""
+    """切换教学项目：重建 agent（保留人格/阶段/API Key），对话与 RAG 索引重置。
+
+    v2.26 评审修复（P1-1）：补管理员门控——此前任何学员可把 project_root 切到
+    服务器任意目录（含包根）再经 read/grep 读取 api_key.json 等敏感文件；
+    对齐 /api/model、/api/key、batch-delete 的口径。认证关闭时 default 恒特权（单用户零影响）。
+    """
+    if not _is_privileged(_request_user.get() or "default"):
+        return JSONResponse({"ok": False, "error": "仅管理员可切换项目"}, status_code=403)
     path = (req.path or "").strip().strip('"').strip("'")
     if not path:
         return {"ok": False, "error": "项目路径不能为空"}

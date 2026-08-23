@@ -62,6 +62,60 @@ def test_set_project_rejects_missing_dir(tmp_path, monkeypatch):
     assert "路径不存在" in resp["error"]
 
 
+class TestSetProjectPermission:
+    """v2.26 评审修复（P1-1）：/api/project 补管理员门控——学员不可切项目根读敏感文件。"""
+
+    def _req(self, path):
+        req = type("R", (), {})()
+        req.path = path
+        return req
+
+    def test_learner_denied_403(self, tmp_path, monkeypatch):
+        """学员（非特权）→ 403，且不触发 agent 重建。"""
+        built = []
+
+        def fake_build(**kw):
+            built.append(kw)
+            return Mock()
+
+        monkeypatch.setattr(server_mod, "_build_agent", fake_build)
+        monkeypatch.setattr(server_mod, "_is_privileged", lambda uid: False)
+        from fastapi.responses import JSONResponse
+
+        resp = server_mod.set_project(self._req(str(tmp_path)))
+        assert isinstance(resp, JSONResponse) and resp.status_code == 403
+        assert built == [], "学员被拒时不得重建 agent"
+
+    def test_default_user_allowed(self, tmp_path, monkeypatch, fake_agents):
+        """default 用户（单用户模式）→ 正常切换（回归：门控不影响默认账户）。"""
+        new_root, fake_old, fake_new = fake_agents
+        monkeypatch.setattr(server_mod, "get_agent", lambda: fake_old)
+        monkeypatch.setattr(server_mod, "_is_privileged", lambda uid: True)
+        monkeypatch.setattr(server_mod, "_build_agent",
+                            lambda **kw: (setattr(fake_new, "project_root", new_root) or fake_new))
+        resp = server_mod.set_project(self._req(new_root))
+        assert resp["ok"] is True
+
+    def test_auth_disabled_default_privileged(self, tmp_path, monkeypatch):
+        """认证关闭（uid 默认 default）→ _is_privileged 恒 True（单用户零影响）。"""
+        from unittest.mock import Mock
+
+        monkeypatch.setattr(server_mod, "get_agent", lambda: Mock(project_root="x", phase="plan", style="luna"))
+        new_root = tmp_path / "n"
+        new_root.mkdir()
+        fake_new = Mock()
+        fake_new.project_root = str(new_root)
+        fake_new.phase = "plan"
+        fake_new.style = "luna"
+        fake_new.tools_enabled = True
+        fake_new.rag_enabled = False
+        fake_new.tools = []
+        monkeypatch.setattr(server_mod, "_build_agent", lambda **kw: fake_new)
+        assert server_mod._is_privileged(server_mod._request_user.get()) is True
+        resp = server_mod.set_project(self._req(str(new_root)))
+        assert resp["ok"] is True
+
+
 def test_chat_history_filters_internal_messages(monkeypatch):
     """/api/history：只返回 user/assistant 可见消息，system/tool 内部消息不外泄。"""
     fake = Mock(style="luna", phase="plan")
