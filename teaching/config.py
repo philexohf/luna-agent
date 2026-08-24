@@ -128,6 +128,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "reflect": {
         "enabled": True,  # execute 阶段工具调用后自检，动态调整教学策略
         "frequency": "milestone",  # always | milestone（仅状态变更工具后触发）| anomaly（milestone+工具失败信号：read 错误/安全拦截/审批被拒等；run 失败由 debug 闭环处理不重复触发）| never
+        "sediment_every_n": 5,  # 连续 N 轮教学后注入「沉淀反思」提示（露3 主动反思）；0=关闭
     },
     "quiz": {
         "enabled": True,  # 结构化测验系统（quiz_start / quiz_answer / quiz_review）

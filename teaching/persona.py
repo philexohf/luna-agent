@@ -53,6 +53,7 @@ KNOWN_TOOL_NAMES = (
     "code_quiz",
     "render",
     "rag_search",
+    "teaching_skill_save",
 )
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")

@@ -223,6 +223,7 @@ profile:
 reflect:
   enabled: true
   frequency: milestone  # always | milestone(仅状态变更工具后触发) | anomaly(milestone+工具失败信号：read 错误/安全拦截/审批被拒等；run 失败由 debug 闭环处理不重复触发) | never
+  sediment_every_n: 5   # 露3 主动反思：连续 N 轮教学后注入「沉淀反思」提示（0=关闭）
 # -------- 流量计量（v2.7）--------
 meter:
   enabled: true          # LLM 用量落 SQLite（llm_usage 表），商业计费/用量分析打底

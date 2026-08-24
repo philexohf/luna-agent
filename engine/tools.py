@@ -31,6 +31,47 @@ MAX_GREP_FILES = 20000  # grep 单次扫描文件数预算（防扫进巨型 ven
 _tool_local = threading.local()
 
 
+class AvailabilityCache:
+    """check_fn 结果缓存（v2.27 吸收 hermes L4）：TTL 30s + last-good 60s 宽限。
+
+    - TTL 内直接返回缓存结果（探测有成本：RAG 加载/进程检查，不应每轮 LLM 请求都探）
+    - TTL 外探测失败时：若 60s 内有 last-good，仍按可用——一次瞬态失败不剥掉整个工具集
+      （对齐 hermes tools/registry.py 的 TTL/last-good 语义；工具级「横跳」比「偶尔不可见」糟）
+    """
+
+    def __init__(self, ttl: float = 30.0, grace: float = 60.0):
+        self._ttl = ttl
+        self._grace = grace
+        self._cache: dict[str, tuple[float, bool]] = {}  # key -> (checked_at, ok)
+        self._last_good: dict[str, float] = {}  # key -> 最近一次探测成功的时刻
+
+    def get(self, key: str, probe: Callable[[], bool]) -> bool:
+        now = time.monotonic()
+        hit = self._cache.get(key)
+        if hit is not None and now - hit[0] < self._ttl:
+            return hit[1]
+        try:
+            ok = bool(probe())
+        except Exception:  # noqa: BLE001 — 探测失败按不可用处理（交给 last-good 宽限）
+            ok = False
+        if ok:
+            self._last_good[key] = now
+        else:
+            last = self._last_good.get(key)
+            if last is not None and now - last < self._grace:
+                ok = True  # last-good 宽限：瞬态失败不剥工具集
+        self._cache[key] = (now, ok)
+        return ok
+
+    def clear(self) -> None:
+        self._cache.clear()
+        self._last_good.clear()
+
+
+# 全工具共享的可用性缓存（key=工具名）；进程级，天然随 TTL 衰减
+_tool_avail_cache = AvailabilityCache()
+
+
 def set_tool_cancel(event: Any) -> None:
     """注入当前线程的工具取消信号（agent 每次 handler 调用前后设置/清理）。"""
     _tool_local.cancel = event
@@ -77,6 +118,9 @@ class Tool:
     handler: Callable[[dict[str, Any]], str]
     # 只读工具：不修改磁盘/系统状态。规划阶段只暴露只读工具。
     readonly: bool = False
+    # 可用性门控（v2.27 吸收 hermes L4 check_fn）：返回 False 时工具从 LLM schema 隐藏
+    # （零 schema 占用）；None = 恒可用。判定结果经 AvailabilityCache TTL 缓存 + last-good 宽限。
+    check_fn: Callable[[], bool] | None = None
 
     def schema(self) -> dict[str, Any]:
         required = [n for n, s in self.parameters.items() if not s.get("optional")]
@@ -92,6 +136,16 @@ class Tool:
                 },
             },
         }
+
+    def is_available(self) -> bool:
+        """可用性判定（TTL 30s 缓存 + last-good 60s 宽限，对齐 hermes registry）。
+
+        瞬态探测失败（如 RAG 加载抖动）在宽限期内不剥掉工具集——
+        模型侧表现为偶尔不可见，好过工具集反复横跳。
+        """
+        if self.check_fn is None:
+            return True
+        return _tool_avail_cache.get(self.name, self.check_fn)
 
     def validate(self, args: dict[str, Any]) -> str | None:
         """校验入参：必填缺失、类型不匹配时返回错误信息，否则返回 None。
@@ -153,6 +207,45 @@ def _approval_family(cmd: str) -> str:
     return tokens[0]
 
 
+# 永久白名单文件（v2.27 吸收 hermes L2）：permissions.approved_families 列表。
+# 独立于 config.yaml（agent 自身工具被 protected_substrings("data") 拦截，不能改它）——
+# 落 data/ 受保护且 gitignore，用户审批的 always 白名单是运行时数据不是配置。
+_WHITELIST_FILENAME = "approved_families.yaml"
+
+
+def _load_approved_families(path: str | None) -> set[str]:
+    """加载永久白名单：{permissions: {approved_families: [...]}} → set。"""
+    if not path or not os.path.isfile(path):
+        return set()
+    try:
+        import yaml
+
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        families = (data.get("permissions", {}) or {}).get("approved_families", []) or []
+        return {str(x).strip().lower() for x in families if str(x).strip()}
+    except Exception:  # noqa: BLE001 — 白名单文件损坏不阻断启动，视同空白名单
+        return set()
+
+
+def _persist_approved_family(path: str | None, family: str, cache: set[str]) -> None:
+    """把命令族写入永久白名单（always 作用域）。path 为 None 时降级为仅会话。"""
+    if not path:
+        return
+    cache.add(family)
+    try:
+        import yaml
+
+        os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(
+                {"permissions": {"approved_families": sorted(cache)}},
+                f, allow_unicode=True, sort_keys=False,
+            )
+    except OSError:  # 落盘失败降级为会话级，不阻塞审批
+        pass
+
+
 # 工具结果失败前缀（v2.26 评审：单一事实来源）——agent._tool_status 与 audit 判定共用。
 # 前缀与实际拦截/失败返回文本对齐（2026-08-24 修正两处历史问题）：
 #   ① "受保护区域" 原为死标记——实际文本是「该路径位于受保护区域」，导致受保护拦截
@@ -185,17 +278,23 @@ def make_engine_tools(
     approve_token_ttl: float = 0,
     rag_kb=None,
     clarify: Callable[[str, list[str] | None], str] | None = None,
+    approve_whitelist_path: str | None = None,
 ) -> list[Tool]:
     """装配引擎通用工具（read/grep/list/run/edit/write/memory/todo_write/rag_search）。
 
     领域专用工具由应用层工厂（teaching/tools.py）装配，与本列表合并。
     clarify（v2.22）：引擎澄清协议回调（agent.request_clarification）——工具参数
-    缺失/含糊时主动向用户提问，不依赖模型瞎猜；None = 无通道，按参数错误处理。
+    缺失/含糊时主动提问，不依赖模型瞎猜；None = 无通道，按参数错误处理。
+    approve_whitelist_path（v2.27 吸收 hermes L2）：审批「always」作用域的永久白名单
+    文件（YAML: permissions.approved_families）；None = 不持久化（always 降级会话）。
     """
     root = os.path.abspath(project_root)
     policy = policy or SafetyPolicy()
     # 审批令牌缓存：命令族 → 到期时刻（monotonic）。批准一次，ttl 内同类命令免确认。
     _approval_cache: dict[str, float] = {}
+    # L2 审批作用域（v2.27）：session=进程内存免确认；always=永久白名单文件
+    _session_approved: set[str] = set()
+    _approved_families: set[str] = _load_approved_families(approve_whitelist_path)
 
     def _guard_rel(path: str) -> str | None:
         """返回相对「受保护根」的路径段用于清单匹配；不在受保护根内返回 None（不拦截）。
@@ -365,14 +464,31 @@ def make_engine_tools(
         if verdict == "ask":
             family = _approval_family(cmd)
             now = time.monotonic()
-            if approve_token_ttl > 0 and _approval_cache.get(family, 0.0) > now:
-                approved = True  # 同类命令审批令牌未过期，直接放行
+            # L2 审批作用域判定顺序（v2.27 吸收 hermes approval.py）：
+            #   1. always 永久白名单（跨进程持久化）
+            #   2. session 进程内免确认
+            #   3. 旧 TTL 令牌（approve_token_ttl 兼容路径）
+            #   4. 弹窗审批（confirm 可返回 True/"once"/"session"/"always"）
+            if family and family in _approved_families:
+                approved = True  # always：永久白名单，静默放行
+            elif family and family in _session_approved:
+                approved = True  # session：本进程免确认
+            elif approve_token_ttl > 0 and _approval_cache.get(family, 0.0) > now:
+                approved = True  # TTL 令牌未过期
             elif approve_commands and confirm is not None:
-                approved = confirm("run", args)
+                decision = confirm("run", args)
+                approved = decision is True or decision in ("once", "session", "always")
                 if not approved:
                     return "用户拒绝了命令审批"
-                if approve_token_ttl > 0 and family:
-                    # 写 token 前清理过期条目，防 cache 无限增长
+                scope = decision if isinstance(decision, str) else ""
+                if scope == "always":
+                    # 永久白名单：落盘（无路径时降级会话）。白名单文件在 data/ 受保护区，
+                    # agent 自身工具改不了它——写入只可能来自用户审批（对齐 hermes）
+                    _persist_approved_family(approve_whitelist_path, family, _approved_families)
+                elif scope == "session":
+                    _session_approved.add(family)
+                elif approve_token_ttl > 0 and family:
+                    # 旧语义：bool True → 写 TTL 令牌（60s 内同类免确认）
                     if len(_approval_cache) >= 32:
                         expired = [k for k, exp in _approval_cache.items() if exp <= now]
                         for k in expired:
@@ -587,6 +703,7 @@ def make_engine_tools(
             },
             handler=memory_search,
             readonly=True,
+            check_fn=lambda: memory_store is not None,
         ),
         Tool(
             name="memory_save",
@@ -602,6 +719,7 @@ def make_engine_tools(
                 "overwrite": {"type": "boolean", "description": "true 时覆盖同话题旧内容", "optional": True},
             },
             handler=memory_save,
+            check_fn=lambda: memory_store is not None,
         ),
         Tool(
             name="todo_write",
@@ -624,6 +742,7 @@ def make_engine_tools(
             },
             handler=todo_write,
             readonly=True,
+            check_fn=lambda: todo_list is not None,
         ),
     ]
     if rag_kb is not None:

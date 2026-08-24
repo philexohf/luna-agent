@@ -652,6 +652,8 @@ def make_teaching_tools(
                 "evidence": {"type": "string", "description": "效果证据（学生反应/正确率变化，可选）", "optional": True},
             },
             handler=teaching_skill_save_handler(skill_store),
+            # L4 门控（v2.27）：技能卡存储未装配时从 schema 隐藏
+            check_fn=lambda: skill_store is not None,
         ),
     ]
 
@@ -689,6 +691,7 @@ def make_tools(
     learner_store=None,
     clarify: Callable[[str, list[str] | None], str] | None = None,
     skill_store=None,
+    approve_whitelist_path: str | None = None,
 ) -> list[Tool]:
     """组合完整工具集（Phase B P7 后正典位置：教学装配层）。
 
@@ -724,6 +727,7 @@ def make_tools(
         approve_token_ttl=approve_token_ttl,
         rag_kb=rag_kb,
         clarify=clarify,
+        approve_whitelist_path=approve_whitelist_path,
     )
     teaching = make_teaching_tools(
         project_root,

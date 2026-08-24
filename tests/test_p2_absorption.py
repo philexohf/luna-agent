@@ -1,0 +1,347 @@
+"""P2 吸收测试（v2.27）：露3 反思 nudge / L6 压缩召回 harness / L4 门控 / L2 审批作用域。"""
+
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
+class TestReflectNudge:
+    """露3 N 轮反思钩子：每 sediment_every_n 轮注入沉淀提示；已沉淀/未到期/关闭均不触发。"""
+
+    def _mk(self, tmp_path, monkeypatch, interval=None):
+        import luna_agent.teaching.agent as agent_mod
+
+        monkeypatch.setattr(agent_mod, "agent_root", lambda: str(tmp_path / "agent_root"))
+        from luna_agent.teaching.agent import TeachingAgent
+
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+        config_path = None
+        if interval is not None:
+            config_path = str(tmp_path / "config.yaml")
+            (tmp_path / "config.yaml").write_text(
+                f"reflect:\n  sediment_every_n: {interval}\n", encoding="utf-8")
+        return TeachingAgent(
+            project_root=str(tmp_path / "proj"),
+            config_path=config_path,
+            fresh=True,
+        )
+
+    @staticmethod
+    def _nudges(agent):
+        return [m for m in agent.messages
+                if m.get("role") == "system" and "沉淀反思" in str(m.get("content", ""))]
+
+    def test_no_nudge_before_interval(self, tmp_path, monkeypatch):
+        agent = self._mk(tmp_path, monkeypatch, interval=5)
+        for _ in range(4):
+            agent._on_turn_end()
+        assert self._nudges(agent) == [], "未到 N 轮不应注入 nudge"
+
+    def test_nudge_at_interval_and_reset(self, tmp_path, monkeypatch):
+        agent = self._mk(tmp_path, monkeypatch, interval=5)
+        for _ in range(5):
+            agent._on_turn_end()
+        assert len(self._nudges(agent)) == 1, "第 N 轮应注入一次 nudge"
+        for _ in range(4):
+            agent._on_turn_end()
+        assert len(self._nudges(agent)) == 1, "计数应已重置，未到下一个 N 轮不再提示"
+        agent._on_turn_end()
+        assert len(self._nudges(agent)) == 2, "下一个 N 轮再提示"
+
+    def test_disabled_when_zero(self, tmp_path, monkeypatch):
+        agent = self._mk(tmp_path, monkeypatch, interval=0)
+        for _ in range(10):
+            agent._on_turn_end()
+        assert self._nudges(agent) == [], "0=关闭，永不提示"
+
+    def test_skip_when_already_sedimented(self, tmp_path, monkeypatch):
+        agent = self._mk(tmp_path, monkeypatch, interval=3)
+        # 第 3 轮到期但该轮已调用 memory_save → 免提示且计数清零
+        agent.messages.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "c1", "type": "function",
+                 "function": {"name": "memory_save", "arguments": "{}"}},
+            ],
+        })
+        for _ in range(3):
+            agent._on_turn_end()
+        assert self._nudges(agent) == [], "已沉淀过不应重复提示"
+        # 下一轮起重新计数，再走 3 轮（无沉淀）→ 提示
+        agent.messages = []
+        for _ in range(3):
+            agent._on_turn_end()
+        assert len(self._nudges(agent)) == 1
+
+    def test_teaching_skill_save_also_exempts(self, tmp_path, monkeypatch):
+        agent = self._mk(tmp_path, monkeypatch, interval=2)
+        agent.messages.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "c1", "type": "function",
+                 "function": {"name": "teaching_skill_save", "arguments": "{}"}},
+            ],
+        })
+        for _ in range(2):
+            agent._on_turn_end()
+        assert self._nudges(agent) == []
+
+    def test_reset_context_clears_counter(self, tmp_path, monkeypatch):
+        agent = self._mk(tmp_path, monkeypatch, interval=2)
+        agent._on_turn_end()
+        agent._reset_context_state()
+        for _ in range(2):
+            agent._on_turn_end()
+        assert len(self._nudges(agent)) == 1, "重置后从 0 计数"
+
+    def test_nudge_text_mentions_do_not_capture(self, tmp_path, monkeypatch):
+        agent = self._mk(tmp_path, monkeypatch, interval=1)
+        agent._on_turn_end()
+        text = str(self._nudges(agent)[0]["content"])
+        assert "memory_save" in text and "teaching_skill_save" in text
+        assert "瞬态错误" in text, "nudge 应联动露1 反模式清单，防止沉淀污染"
+
+
+class TestToolAvailabilityGate:
+    """L4 check_fn 门控：依赖缺失的工具从 schema 隐藏；TTL/last-good 缓存语义。"""
+
+    @pytest.fixture(autouse=True)
+    def _clear_avail_cache(self):
+        from luna_agent.engine.tools import _tool_avail_cache
+
+        _tool_avail_cache.clear()
+        yield
+        _tool_avail_cache.clear()
+
+    def test_tool_available_without_dep_is_false(self, tmp_path):
+        from luna_agent.engine.tools import make_engine_tools
+
+        tools = {t.name: t for t in make_engine_tools(str(tmp_path))}
+        assert tools["memory_save"].is_available() is False, "无 memory_store 应不可用"
+        assert tools["todo_write"].is_available() is False, "无 todo_list 应不可用"
+        assert tools["read"].is_available() is True, "无依赖工具恒可用"
+
+    def test_tool_available_with_dep_is_true(self, tmp_path):
+        from luna_agent.engine.tools import TodoList, make_engine_tools
+        from luna_agent.teaching.memory import MemoryStore
+
+        mem = MemoryStore(str(tmp_path), namespace="luna", user_id="u1")
+        tools = {t.name: t for t in make_engine_tools(
+            str(tmp_path), memory_store=mem, todo_list=TodoList())}
+        assert tools["memory_save"].is_available() is True
+        assert tools["todo_write"].is_available() is True
+
+    def test_agent_schema_hides_gated_tools(self, tmp_path, monkeypatch):
+        import luna_agent.teaching.agent as agent_mod
+
+        monkeypatch.setattr(agent_mod, "agent_root", lambda: str(tmp_path / "agent_root"))
+        from luna_agent.teaching.agent import TeachingAgent
+
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+        config_path = str(tmp_path / "config.yaml")
+        (tmp_path / "config.yaml").write_text("memory:\n  enabled: false\n", encoding="utf-8")
+        agent = TeachingAgent(
+            project_root=str(tmp_path / "proj"),
+            config_path=config_path,
+            fresh=True,
+            phase="execute",
+        )
+        names = {t.name for t in agent.tools}
+        assert "memory_save" not in names, "记忆禁用时 memory_save 应隐藏"
+        assert "teaching_skill_save" in names, "技能卡存储启用时应可见"
+
+    def test_teaching_skill_save_hidden_without_store(self, tmp_path):
+        from luna_agent.engine.tools import _tool_avail_cache
+        from luna_agent.teaching.tools import make_tools
+
+        tools = {t.name: t for t in make_tools(str(tmp_path))}
+        assert tools["teaching_skill_save"].is_available() is False
+        # 门控判定经进程级 TTL 缓存（对齐 hermes 进程缓存语义）——切换装配状态前清缓存
+        _tool_avail_cache.clear()
+        with_skill = {t.name: t for t in make_tools(
+            str(tmp_path), skill_store=object())}
+        assert with_skill["teaching_skill_save"].is_available() is True
+
+
+class TestAvailabilityCache:
+    """AvailabilityCache：TTL 内缓存结果；last-good 宽限覆盖瞬态探测失败。"""
+
+    def test_ttl_caches_result(self):
+        from luna_agent.engine.tools import AvailabilityCache
+
+        cache = AvailabilityCache(ttl=60.0, grace=60.0)
+        calls = {"n": 0}
+
+        def probe():
+            calls["n"] += 1
+            return True
+
+        assert cache.get("k", probe) is True
+        assert cache.get("k", probe) is True
+        assert calls["n"] == 1, "TTL 内应复用缓存，不再探测"
+
+    def test_ttl_expiry_reprobes(self):
+        import time as _time
+
+        from luna_agent.engine.tools import AvailabilityCache
+
+        cache = AvailabilityCache(ttl=0.05, grace=0.0)
+        assert cache.get("k", lambda: True) is True
+        _time.sleep(0.06)
+        assert cache.get("k", lambda: False) is False, "TTL 过期后按新探测结果为准"
+
+    def test_last_good_grace_covers_transient_failure(self):
+        import time as _time
+
+        from luna_agent.engine.tools import AvailabilityCache
+
+        cache = AvailabilityCache(ttl=0.05, grace=60.0)
+        assert cache.get("k", lambda: True) is True
+        _time.sleep(0.06)
+        assert cache.get("k", lambda: False) is True, "宽限期内瞬态失败仍按可用"
+
+    def test_no_last_good_fails_fast(self):
+        from luna_agent.engine.tools import AvailabilityCache
+
+        cache = AvailabilityCache(ttl=0.0, grace=0.0)
+        assert cache.get("k", lambda: False) is False
+
+
+class TestApprovalScope:
+    """L2 审批作用域三档（once/session/always）：判定顺序 + 白名单持久化。"""
+
+    CMD = "python -c \"print(1)\""  # 非白名单（ask 类）、shell=False 可执行、无副作用
+
+    def _tools(self, tmp_path, confirm=None, ttl=0.0, whitelist_path=None):
+        from luna_agent.engine.tools import make_engine_tools
+
+        calls = []
+        cb = confirm or (lambda name, args: calls.append(name) or True)
+        tools = {t.name: t for t in make_engine_tools(
+            str(tmp_path / "proj"),
+            approve_commands=True,
+            confirm=cb,
+            approve_token_ttl=ttl,
+            approve_whitelist_path=whitelist_path,
+        )}
+        return tools, cb, calls
+
+    def test_once_scope_reasks(self, tmp_path):
+        calls = []
+
+        def confirm(name, args):
+            calls.append(1)
+            return True  # 旧回调语义：本次（TTL=0 时仅本次）
+
+        tools, _, _ = self._tools(tmp_path, confirm=confirm, ttl=0.0)
+        tools["run"].handler({"command": self.CMD})
+        tools["run"].handler({"command": self.CMD})
+        assert len(calls) == 2, "once：每次都要确认"
+
+    def test_ttl_keeps_old_semantics(self, tmp_path):
+        calls = []
+
+        def confirm(name, args):
+            calls.append(1)
+            return True
+
+        tools, _, _ = self._tools(tmp_path, confirm=confirm, ttl=60.0)
+        tools["run"].handler({"command": self.CMD})
+        tools["run"].handler({"command": self.CMD})
+        assert len(calls) == 1, "TTL 令牌：批准后 60s 内同类免确认（旧行为保留）"
+
+    def test_session_scope_in_process(self, tmp_path):
+        calls = []
+
+        def confirm(name, args):
+            calls.append(1)
+            return "session"
+
+        tools, _, _ = self._tools(tmp_path, confirm=confirm)
+        tools["run"].handler({"command": self.CMD})
+        tools["run"].handler({"command": self.CMD})
+        assert len(calls) == 1, "session：本进程内免确认"
+        assert not (tmp_path / "proj" / "approved_families.yaml").exists(), "session 不落盘"
+
+    def test_always_scope_persists_across_instances(self, tmp_path):
+        whitelist = str(tmp_path / "proj" / "approved_families.yaml")
+        calls = []
+
+        def confirm(name, args):
+            calls.append(1)
+            return "always"
+
+        tools, _, _ = self._tools(tmp_path, confirm=confirm, whitelist_path=whitelist)
+        tools["run"].handler({"command": self.CMD})
+        assert len(calls) == 1
+        # 新实例（模拟新进程）：白名单文件加载后静默放行
+        tools2, _, calls2 = self._tools(tmp_path, confirm=lambda *_: calls2.append(1) or True,
+                                        whitelist_path=whitelist)
+        out = tools2["run"].handler({"command": self.CMD})
+        assert calls2 == [], "always：白名单内命令不再询问"
+        assert "1" in out
+
+    def test_reject(self, tmp_path):
+        tools, _, _ = self._tools(tmp_path, confirm=lambda name, args: False)
+        out = tools["run"].handler({"command": self.CMD})
+        assert "用户拒绝了命令审批" in out
+
+    def test_deny_never_asks(self, tmp_path):
+        calls = []
+        tools, _, _ = self._tools(tmp_path, confirm=lambda *_: calls.append(1) or True)
+        out = tools["run"].handler({"command": "taskkill /F /IM test.exe"})
+        assert "不可审批放行" in out and calls == [], "危险命令直接拦截，不弹审批"
+
+    def test_whitelist_file_in_protected_area(self, tmp_path):
+        """白名单文件落在 data/ 受保护区：agent edit/write 工具改不了（对齐 hermes 审批写入）。"""
+        from luna_agent.engine.tools import make_engine_tools
+
+        proj = tmp_path / "proj"
+        wl = proj / "data" / "approved_families.yaml"
+        wl.parent.mkdir(parents=True, exist_ok=True)
+        wl.write_text("permissions:\n  approved_families: []\n", encoding="utf-8")
+        tools = {t.name: t for t in make_engine_tools(str(proj))}
+        out = tools["edit"].handler({
+            "path": "data/approved_families.yaml",
+            "old_string": "x", "new_string": "y",
+        })
+        assert "受保护区域" in out
+        out2 = tools["write"].handler({"path": "data/approved_families.yaml", "content": "x"})
+        assert "受保护区域" in out2
+
+
+class TestCompressionRecallHarness:
+    """L6 压缩召回评测 harness（hermes evals/compaction 教学版简化）：金标事实抽取/判分。"""
+
+    def test_extract_golden_facts(self):
+        from scripts.compression_recall_eval import extract_golden_facts, make_fixture
+
+        transcript = make_fixture(n_turns=12)
+        facts = extract_golden_facts(transcript)
+        assert len(facts) >= 3
+        regions = {f["region"] for f in facts}
+        assert "head" in regions and "middle" in regions and "tail" in regions
+
+    def test_score_recall(self):
+        from scripts.compression_recall_eval import score_recall
+
+        facts = [
+            {"id": "f1", "question": "判别式是什么？", "answer": "b²-4ac"},
+            {"id": "f2", "question": "根是多少？", "answer": "1 和 2"},
+        ]
+        answers = {"f1": "b²-4ac", "f2": "完全答错"}
+        score = score_recall(facts, answers)
+        assert score["exact"] == 1 and score["miss"] == 1
+        assert score["total"] == 2 and 0 <= score["score"] <= 2
+
+    def test_region_buckets(self):
+        from scripts.compression_recall_eval import region_buckets
+
+        counts = region_buckets({"head": 5, "middle": 3, "tail": 2})
+        assert counts == {"head": 5, "middle": 3, "tail": 2}

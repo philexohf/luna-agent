@@ -39,7 +39,7 @@ class TeachingAgent(AgentCore):
         project_root: str | None = None,
         config_path: str | None = None,
         interactive_confirm: bool | None = None,
-        confirm_callback: Callable[[str, dict[str, Any]], bool] | None = None,
+        confirm_callback: Callable[[str, dict[str, Any]], bool | str] | None = None,
         ask_callback: Callable[[str, list[str], bool, bool], dict] | None = None,
         phase: str = "plan",
         style: str = "luna",
@@ -175,6 +175,8 @@ class TeachingAgent(AgentCore):
         reflect_cfg = cfg.get("reflect").to_dict()
         self.reflect_enabled = bool(reflect_cfg.get("enabled", True))
         self.reflect_frequency = reflect_cfg.get("frequency", "milestone")
+        # 露3 主动反思（v2.26 吸收 hermes）：N 轮教学结束注入沉淀 nudge 的轮次计数
+        self._turns_since_reflect = 0
 
         # 权限策略与工具
         perm = cfg.get("permissions").to_dict()
@@ -195,6 +197,9 @@ class TeachingAgent(AgentCore):
             todo_list=self.todo_list,
             ask_callback=self._ask_callback,
             approve_token_ttl=float(perm.get("approve_token_ttl", 0)),
+            # L2 审批永久白名单（v2.27 吸收 hermes）：data/ 受保护且 gitignore——
+            # agent 工具改不了它，always 作用域只可能来自用户审批
+            approve_whitelist_path=os.path.join(self.agent_root, "data", "approved_families.yaml"),
             english_grades=cfg.get("english").get("grades").to_dict(),
             uploads_dir=os.path.join(self.agent_root, str(cfg.get("upload").get("dir", "data/uploads"))),
             learner_store=self.learner,
@@ -228,6 +233,9 @@ class TeachingAgent(AgentCore):
             base = list(self._all_tools)
         else:
             base = [t for t in self._all_tools if t.readonly]
+        # L4 可用性门控（v2.27 吸收 hermes check_fn）：依赖未装配的工具从 schema 隐藏
+        # （零 schema 占用，模型不会拿到必失败的调用面）
+        base = [t for t in base if t.is_available()]
         if not self._rag_enabled:
             base = [t for t in base if t.name != "rag_search"]
         manifest = self._persona_manifest(self.style)
@@ -260,6 +268,43 @@ class TeachingAgent(AgentCore):
         self._maybe_synthesize_profile()
         # L4 技能卡命中检测（v2.26 对1 接线）：本轮回复引用了注入的教法 → 保活命中计时
         self._hit_skills_from_turn()
+        # 露3 主动反思（v2.26 吸收 hermes）：每 N 轮教学结束提示模型自评是否值得沉淀
+        self._maybe_reflect_nudge()
+
+    def _maybe_reflect_nudge(self) -> None:
+        """N 轮反思钩子（露3）：连续教学 sediment_every_n 轮后注入沉淀自检提示。
+
+        语义对齐 hermes `_on_turn_end` 到期检查：只提示不自写——沉淀与否由模型
+        调用 memory_save / teaching_skill_save 决定；近期已沉淀过则免提示（噪音降级）。
+        提示注入为 system 消息（与 verify-on-stop 同模式），只影响下一轮 LLM 上下文。
+        """
+        interval = int(self.config.get("reflect").get("sediment_every_n", 0) or 0)
+        if interval <= 0:
+            return
+        self._turns_since_reflect += 1
+        if self._turns_since_reflect < interval:
+            return
+        self._turns_since_reflect = 0
+        if self._turn_used_sediment_tool():
+            return
+        self._inject_correction(
+            "【沉淀反思】已连续教学若干轮。自检本段教学：有没有验证有效、值得沉淀的经验？\n"
+            "有 → 调用 memory_save 或 teaching_skill_save 沉淀（教法有效性优先 teaching_skill_save）；"
+            "没有 → 忽略本条提示，继续当前教学即可。\n"
+            "不要沉淀：环境依赖失败、负面声明、瞬态错误、一次性任务、未解决的失败。"
+        )
+        self.logger.info("反射 nudge：连续 %d 轮到期，注入沉淀自检提示", interval)
+
+    def _turn_used_sediment_tool(self) -> bool:
+        """最近几轮内是否已调用沉淀工具（memory_save / teaching_skill_save）。"""
+        for m in self.messages[-8:]:
+            if m.get("role") != "assistant":
+                continue
+            for tc in m.get("tool_calls", []) or []:
+                name = tc.get("function", {}).get("name", "")
+                if name in ("memory_save", "teaching_skill_save"):
+                    return True
+        return False
 
     def _hit_skills_from_turn(self) -> None:
         """扫描最近一条 assistant 回复：命中注入技能卡的 topic 或教法片段 → hit_skill。
@@ -431,6 +476,7 @@ class TeachingAgent(AgentCore):
         self._pruned_tools = set()
         self._tool_call_history.clear()
         self._pending_correction = None
+        self._turns_since_reflect = 0
         self._on_context_reset()
 
     def reset(self) -> None:
@@ -563,13 +609,21 @@ class TeachingAgent(AgentCore):
 
     # ---------- 默认交互回调（CLI）----------
 
-    def _default_confirm(self, name: str, args: dict[str, Any]) -> bool:
-        """默认确认回调：CLI 场景用 input() 交互，Web 可注入自己的回调替代。"""
+    def _default_confirm(self, name: str, args: dict[str, Any]) -> bool | str:
+        """默认确认回调：CLI 场景用 input() 交互，Web 可注入自己的回调替代。
+
+        L2 审批作用域（v2.27）：返回 True（本次）/ "session"（本会话免确认）/
+        "always"（永久白名单，落 data/approved_families.yaml）/ False（拒绝）。
+        """
         detail = args.get("command") or args.get("path") or json.dumps(args, ensure_ascii=False)
         try:
-            resp = input(f"[确认] 执行 {name}: {detail}\n[y/N] ").strip().lower()
+            resp = input(f"[确认] 执行 {name}: {detail}\n[y=本次 / s=本会话 / a=永久白名单 / N=拒绝] ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             return False
+        if resp in ("s", "session"):
+            return "session"
+        if resp in ("a", "always"):
+            return "always"
         return resp in ("y", "yes")
 
     def _default_ask(self, question: str, options: list[str], multi: bool, allow_skip: bool) -> dict:
