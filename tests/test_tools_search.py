@@ -99,6 +99,20 @@ class TestGrepSkipsVendorDirs:
         for d in ("memory", "sessions", "snapshots", "logs", "rag_index", "dist", "imported_personas"):
             assert f"{d}\\x" not in out and f"{d}/x" not in out
 
+    def test_skips_all_docs_mirror_trees(self, tmp_path, tools):
+        """2026-08-25 补全：docs/ 下其余调研镜像树（codex/crewAI/deepagents/hermes/langchain）
+        必须 skip——曾致全项目 grep 超预算提前停止，engine/teaching/tests 后序目录搜不到。"""
+        mirrors = ("codex-main", "crewAI-main", "deepagents-main", "hermes-agent-main", "langchain-master")
+        for d in mirrors:
+            p = tmp_path / "docs" / d
+            p.mkdir(parents=True, exist_ok=True)
+            (p / "x.py").write_text("needle in mirror\n", encoding="utf-8")
+        (tmp_path / "zz_keep.py").write_text("needle in src\n", encoding="utf-8")
+        out = tools["grep"].handler({"pattern": "needle"})
+        assert "zz_keep.py" in out  # 字母序排在 docs 后的文件仍能命中
+        for d in mirrors:
+            assert d not in out
+
     def test_scan_budget_halts(self, tmp_path, tools):
         """扫描文件数超预算 → 停止并提示收窄（防大目录无限扫）。
 
@@ -117,6 +131,32 @@ class TestGrepSkipsVendorDirs:
         finally:
             engine_tools_mod.MAX_GREP_FILES = 20000
         assert "已停止" in out and "收窄范围" in out
+
+
+class TestGrepPathAsFile:
+    """2026-08-25：path 传文件路径时提示而非静默「无匹配」（模型常把文件当目录传）。"""
+
+    def test_path_as_file_returns_hint(self, tmp_path, tools):
+        (tmp_path / "a.py").write_text("needle\n", encoding="utf-8")
+        out = tools["grep"].handler({"pattern": "needle", "path": "a.py"})
+        assert "文件而非目录" in out and "read" in out
+
+
+class TestGrepReachesCoreDirs:
+    """真实仓库守卫（2026-08-25 露娜事故回归）：全项目 grep 必须能命中 teaching/。
+
+    修复前 docs/ 下未 skip 的调研镜像树（约 4.8 万文件）先于 engine/teaching 被遍历，
+    扫描文件数超预算提前停止 → 核心目录永远搜不到。"""
+
+    def test_full_scan_hits_teaching(self):
+        import luna_agent.engine.tools as engine_tools_mod
+        from luna_agent.engine.tools import make_engine_tools
+
+        root = str(Path(engine_tools_mod.__file__).resolve().parent.parent)
+        tools = {t.name: t for t in make_engine_tools(root)}
+        out = tools["grep"].handler({"pattern": "TeachingSkillStore"})
+        assert "已停止" not in out, "全项目扫描不应超预算停止（docs 镜像树未 skip？）"
+        assert "teaching\\teaching_skill.py" in out or "teaching/teaching_skill.py" in out
 
 
 class TestGrepCancel:

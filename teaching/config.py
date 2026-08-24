@@ -1,4 +1,4 @@
-"""luna_agent 配置 — 单一 YAML 管控 + CLI 参数覆盖。
+﻿"""luna_agent 配置 — 单一 YAML 管控 + CLI 参数覆盖。
 
 对齐项目习惯（gleamlm/utils/config.py 的 extends/_deep_merge/_DictWrapper 模式）：
   - 默认配置内嵌（DEFAULT_CONFIG），用户可用 luna_agent/config.yaml 覆盖
@@ -75,7 +75,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules", "engine", "teaching", "prompts", "api_key.json", "rag_index", "config.yaml", "memory", "snapshots", "RAG", "server.py", "cli.py", "scripts", "docs", "logs", "luna_agent.egg-info", ".pytest_cache", ".vscode", "math-bench.json", "README.md"],
         "deny_fragments": [
             "rm -rf", "del /s", "format", "shutdown", "taskkill",
-            ">", ">>", "|", "&&", "||", "&",
+            "iex (",
+            "reg delete", "cipher /w", "diskpart", "bcdedit /set",
+            "vssadmin delete", "wbadmin delete",
         ],
         "readonly_prefixes": [
             "git log", "git status", "git diff", "git show", "git branch",
@@ -120,6 +122,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "compression": {
             "enabled": True,  # 对话过长时 LLM 生成摘要替代简单截断
             "keep_recent": 6,  # 保留最近 N 条消息不压缩
+            "aux_model": None,  # 压缩等后台任务用弱模型；null=主模型（v2.26 对2）
         },
     },
     "reflect": {

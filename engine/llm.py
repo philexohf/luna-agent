@@ -194,14 +194,20 @@ class LLMClient:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
+        model: str | None = None,
     ):
         """流式对话，返回 OpenAI 流对象。调用方迭代 chunk，自行组合 delta.content / delta.tool_calls。
 
         内部经 _wrap_stream 包装：流结束（含取消）时提取 usage chunk 上报 usage_callback。
         连接类失败（网络抖动/API 间歇性不可达）在建立连接阶段自动重试——此时尚无输出，
         重试安全；流中途失败不重试（避免把半截输出再发一遍）。
+
+        model（v2.26 aux 路由）：per-call 模型覆盖（后台任务如压缩/画像用弱模型省钱）；
+        None 时用 route 模型。
         """
         kwargs = _build_chat_request(self.config, messages, tools)
+        if model:
+            kwargs["model"] = model
         client = self._ensure_client()
         for attempt in range(1, _MAX_CONNECT_RETRIES + 1):
             try:
@@ -257,14 +263,16 @@ class LLMClient:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
+        model: str | None = None,
     ) -> str:
         """非流式对话（压缩器 / 画像合成用）：聚合流式文本为完整字符串。
 
         仅聚合文本内容；模型返回 tool_calls 时其结果不在此聚合（会得到空串）——
         调用方不应传 tools，需要工具调用请用 chat_stream()。
+        model：per-call 模型覆盖（v2.26 aux 路由）。
         """
         parts: list[str] = []
-        for chunk in self.chat_stream(messages, tools=tools):
+        for chunk in self.chat_stream(messages, tools=tools, model=model):
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta

@@ -264,6 +264,9 @@ def make_engine_tools(
         root_abs = os.path.realpath(root)
         if not (search_root.startswith(root_abs + os.sep) or search_root == root_abs):
             return f"路径越出项目根目录: {sub}"
+        if os.path.isfile(search_root):
+            # 模型常把文件路径当目录传——os.walk 对文件返回空，会静默「无匹配」（露娜事故）
+            return f"path 指向的是文件而非目录（{sub}）——grep 只搜索目录；查看文件内容请用 read 工具"
         results: list[str] = []
         try:
             regex = re.compile(pattern)
@@ -274,6 +277,10 @@ def make_engine_tools(
             ".git", ".pytest_cache", "__pycache__", ".venv", "node_modules", "checkpoints", "data",
             # vendor 镜像/第三方源码（docs 下 deepseek-harness/opencode/openworker 等 GB 级）
             "deepseek-harness-master", "opencode-dev", "openworker", "claw-code", "vendor",
+            # 2026-08-25 补全：docs/ 下其余调研镜像树（codex/crewAI/deepagents/hermes/langchain 共约 4.8 万文件）
+            # ——曾致全项目 grep 扫描文件数超 MAX_GREP_FILES 预算提前停止，engine/teaching/tests 等
+            # 后序目录（字母序 docs < engine < teaching）永远搜不到（露娜 grep 命中不了事故根因）
+            "codex-main", "crewAI-main", "deepagents-main", "hermes-agent-main", "langchain-master",
             # 运行时数据（搜索代码不该扫进这些）
             "memory", "sessions", "snapshots", "logs", "rag_index", "dist", "imported_personas",
         }
@@ -460,10 +467,13 @@ def make_engine_tools(
         content = args["content"]
         if not memory_store:
             return "记忆功能未启用"
+        kind = args.get("kind", "fact")
+        if kind not in ("fact", "procedure"):
+            return "参数错误: kind 仅支持 fact / procedure"
         if args.get("overwrite"):
-            path = memory_store.save(topic, content, append=False)
+            path = memory_store.save(topic, content, append=False, kind=kind)
         else:
-            path = memory_store.save(topic, content, append=True)
+            path = memory_store.save(topic, content, append=True, kind=kind)
         return f"已保存记忆: {os.path.relpath(path, root)}"
 
     def todo_write(args: dict[str, Any]) -> str:
@@ -581,10 +591,14 @@ def make_engine_tools(
         Tool(
             name="memory_save",
             description="沉淀一条经验到记忆库：当解决了一个有价值的报错/坑/案例时调用，"
-            "供以后同类问题复用。topic 为话题关键词（如 dpo-rejected），content 为完整经验。",
+            "供以后同类问题复用。topic 为话题关键词（如 dpo-rejected），content 为完整经验。"
+            "【禁止沉淀（Do NOT capture）】① 环境依赖失败（装不上库/pip 报错——环境问题非可复用经验）；"
+            "② 负面声明（“我做不到 X”——能力边界不是经验）；③ 瞬态错误（一次性超时/偶发——不可复现）；"
+            "④ 一次性任务（特定路径的一次性修复——无复用价值）；⑤ 未解决的失败（没搞定——只有结论才沉淀）。",
             parameters={
                 "topic": {"type": "string", "description": "话题关键词"},
                 "content": {"type": "string", "description": "要记录的经验内容"},
+                "kind": {"type": "string", "description": "fact=关于用户的事实；procedure=可复用的做法/排查流程（检索加权优先）。默认 fact", "optional": True},
                 "overwrite": {"type": "boolean", "description": "true 时覆盖同话题旧内容", "optional": True},
             },
             handler=memory_save,

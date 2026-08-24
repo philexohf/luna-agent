@@ -46,13 +46,39 @@ DENY_FRAGMENTS = (
     "format",
     "shutdown",
     "taskkill",
-    ">",
-    ">>",
-    "|",
-    "&&",
-    "||",
-    "&",
+    # v2.26 L1（P1-3）：超宽单 token（> / >> / | / && / || / &）已移除——任何管道/重定向被
+    # 全 deny 属误伤（拆 token 后各命令仍被独立判定，危险命令照拦）。
+    # 混淆执行（curl X | bash 跨 token 形态）由 _classify_pipe_exec 独立判定（见下）；
+    # eval $( 由 _classify_eval_subst 判定（shlex 会把 "$(curl" 粘连成单 token，连续匹配失效）；
+    # 本表只保留可连续子序列匹配的项：
+    "iex (",
+    # Windows 原生破坏性（对齐 hermes approval.py 危险模式库）
+    "reg delete", "cipher /w", "diskpart", "bcdedit /set",
+    "vssadmin delete", "wbadmin delete",
 )
+
+# 管道喂解释器混淆执行（跨 token 匹配——"curl http://x | bash" 中 curl 与 | 不相邻）：
+# 下载/解码工具经管道把不可信内容喂给解释器（hermes 危险模式库的 curl|bash 家族）
+_PIPE_EXEC_DANGER_HEAD = (
+    ("curl",), ("wget",), ("base64", "-d"), ("xxd", "-r"),
+    ("iwr",), ("invoke-webrequest",), ("certutil", "-urlcache"),
+)
+_PIPE_EXEC_TARGETS = ("bash", "sh", "dash", "zsh", "python", "python3", "perl", "ruby", "iex", "powershell")
+
+
+def _classify_pipe_exec(tokens: list[str]) -> bool:
+    """检测「下载/解码工具 | 解释器」形态：管道前的 token 序列命中危险头部且管道后紧跟解释器。"""
+    for i, t in enumerate(tokens):
+        if t == "|" and i + 1 < len(tokens) and tokens[i + 1].lower() in _PIPE_EXEC_TARGETS:
+            head = tokens[:i]
+            if any(_is_token_subsequence(head, p) for p in _PIPE_EXEC_DANGER_HEAD):
+                return True
+    return False
+
+
+def _classify_eval_subst(tokens: list[str]) -> bool:
+    """eval + 命令替换（$()）组合（shlex 会把「$(curl」粘连成单 token，连续匹配失效）。"""
+    return bool(tokens) and tokens[0].lower() == "eval" and any(t.startswith("$(") for t in tokens)
 
 # git 只读子命令：直接 allow。
 GIT_READONLY_SUBCOMMANDS = {
@@ -198,6 +224,12 @@ class SafetyPolicy:
         for frag in self.deny_fragments:
             if _is_token_subsequence(lowered, _frag_to_pattern(frag)):
                 return "deny"
+        # 1b. 管道喂解释器混淆执行（跨 token 形态，v2.26 L1）
+        if _classify_pipe_exec(lowered):
+            return "deny"
+        # 1c. eval + $() 命令替换（shlex 粘连 token，v2.26 L1）
+        if _classify_eval_subst(lowered):
+            return "deny"
         # 2. git 命令族
         if lowered[0] == "git":
             return _git_classify(lowered)

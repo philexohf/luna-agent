@@ -15,9 +15,11 @@ from .compressor import ContextCompressor
 from .config import load_config
 from luna_agent.engine.context import agent_root, build_system_prompt, find_project_root
 from luna_agent.engine.events import Event, EventType
+from luna_agent.engine.messages import content_text
 from .learner_store import LearnerStore, migrate_legacy_memory, safe_name
 from .memory import MemoryStore
 from .memory_v2 import LearnerProfile, TraceEvent, TraceWriter
+from .teaching_skill import TeachingSkillStore
 from .persona import ManifestError, PersonaManifest, format_persona_block, list_personas, parse_persona
 from luna_agent.engine.rag import KnowledgeBase
 from luna_agent.engine.safety import SafetyPolicy
@@ -92,7 +94,11 @@ class TeachingAgent(AgentCore):
             log_level=log_cfg.get("level", "INFO"),
             log_enabled=bool(log_cfg.get("enabled", True)),
         )
-        self._compressor = ContextCompressor(self.llm) if self.compression_enabled else None
+        # aux 模型路由（v2.26 对2）：压缩等后台任务可用弱模型（配置 context.compression.aux_model）
+        _aux_model = self.config.get("context").get("compression").get("aux_model") or None
+        self._compressor = (
+            ContextCompressor(self.llm, aux_model=_aux_model) if self.compression_enabled else None
+        )
 
         self.interactive_confirm = (
             interactive_confirm
@@ -144,6 +150,8 @@ class TeachingAgent(AgentCore):
         user_learner_dir = os.path.join(self.agent_root, "memory", "learner", safe_name(self.user_id))
         self.tracer = TraceWriter(user_learner_dir, user_id=self.user_id)
         self.profile = LearnerProfile(user_learner_dir, user_id=self.user_id)
+        # L4 教学技能层（v2.26 吸收 hermes 对1）：教法有效性技能卡，会话开始经画像旁路注入
+        self.skill_store = TeachingSkillStore(user_learner_dir)
         for err in persona_errors:
             self.logger.warning("Persona manifest 问题: %s", err)
 
@@ -191,6 +199,7 @@ class TeachingAgent(AgentCore):
             uploads_dir=os.path.join(self.agent_root, str(cfg.get("upload").get("dir", "data/uploads"))),
             learner_store=self.learner,
             clarify=self.request_clarification,
+            skill_store=self.skill_store,
         )
         self.tool_map: dict[str, Tool] = {t.name: t for t in self._all_tools}
         self._rag_enabled = bool(rag_enabled) and self.rag is not None
@@ -249,6 +258,31 @@ class TeachingAgent(AgentCore):
             self.state_machine.transit(AgentState.IDLE, reason="本轮任务结束")
         self.events.emit(Event(EventType.TURN_END, {}))
         self._maybe_synthesize_profile()
+        # L4 技能卡命中检测（v2.26 对1 接线）：本轮回复引用了注入的教法 → 保活命中计时
+        self._hit_skills_from_turn()
+
+    def _hit_skills_from_turn(self) -> None:
+        """扫描最近一条 assistant 回复：命中注入技能卡的 topic 或教法片段 → hit_skill。
+
+        卡片量 ≤5、文本量小，直接子串匹配即可：topic 精确出现为主信号，
+        approach 任意 ≥6 字连续片段出现为次信号（模型可能改写措辞）。
+        """
+        text = ""
+        for m in reversed(self.messages):
+            if m.get("role") == "assistant" and m.get("content"):
+                text = content_text(m["content"])
+                break
+        if not text:
+            return
+        for card in self.skill_store.list_active_skills():
+            topic = str(card.get("topic", ""))
+            approach = str(card.get("approach", "")).strip()
+            if topic and topic in text:
+                self.skill_store.hit_skill(topic)
+            elif len(approach) >= 6 and any(
+                approach[i:i + 6] in text for i in range(len(approach) - 5)
+            ):
+                self.skill_store.hit_skill(topic)
 
     def _on_context_reset(self) -> None:
         self.state_machine.reset()
@@ -481,10 +515,13 @@ class TeachingAgent(AgentCore):
                 "检索结果会带来源文档/章节。若 rag_search 无结果，再改用 read 读源码或文档。"
             )
         profile_block = self.profile.as_prompt_block()
+        skills_block = self.skill_store.render_skills_block()
+        if skills_block:
+            skills_block = "\n\n" + skills_block
         return build_system_prompt(
             self.project_root,
             identity=persona,
-            extra_skills=skills + style_block + memory_block + rag_block + profile_block + self.phase_prompt,
+            extra_skills=skills + style_block + memory_block + rag_block + profile_block + skills_block + self.phase_prompt,
         )
 
     def _load_style(self, style: str) -> str:

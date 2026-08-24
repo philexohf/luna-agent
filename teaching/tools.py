@@ -34,6 +34,24 @@ from luna_agent.teaching.math import math_calc, math_problem, math_verify
 from luna_agent.teaching.render import render_handler
 
 
+def teaching_skill_save_handler(skill_store):
+    """教法技能卡沉淀 handler（skill_store 由装配层注入；None 时提示未启用）。"""
+
+    def _save(args: dict[str, Any]) -> str:
+        if skill_store is None:
+            return "技能卡存储未启用"
+        topic = str(args.get("topic", "")).strip()
+        approach = str(args.get("approach", "")).strip()
+        if not topic or not approach:
+            return "参数错误: topic 与 approach 必填"
+        card = skill_store.record_skill(
+            topic, approach, evidence=str(args.get("evidence", "")).strip()
+        )
+        return f"已沉淀技能卡: {topic}（当前命中 {card['hit_count']} 次）"
+
+    return _save
+
+
 def make_teaching_tools(
     project_root: str,
     rag_kb=None,
@@ -42,6 +60,7 @@ def make_teaching_tools(
     english_grades: dict | None = None,
     uploads_dir: str | None = None,
     generated_dir: str | None = None,
+    skill_store=None,
 ) -> list[Tool]:
     """装配教学专用工具（ask_user/quiz_*/learning_path/学科桥/附件/绘图）。"""
     root = os.path.abspath(project_root)
@@ -621,6 +640,19 @@ def make_teaching_tools(
             handler=lambda args: render_handler(args, generated_dir=generated_dir, project_root=root),
             readonly=True,
         ),
+        Tool(
+            name="teaching_skill_save",
+            description="沉淀「对当前学生/知识点有效的教法」为技能卡（v2.26 对1 L4）："
+            "当某种讲法被学生接受（听懂/做对题/反馈积极）时调用，下次同类知识点自动注入复用。"
+            "topic 为知识点，approach 为有效教法描述，evidence 为效果证据。"
+            "只沉淀验证有效的教法——效果未知或失败的不沉淀。",
+            parameters={
+                "topic": {"type": "string", "description": "知识点"},
+                "approach": {"type": "string", "description": "有效教法描述"},
+                "evidence": {"type": "string", "description": "效果证据（学生反应/正确率变化，可选）", "optional": True},
+            },
+            handler=teaching_skill_save_handler(skill_store),
+        ),
     ]
 
 
@@ -632,7 +664,7 @@ _TOOL_ORDER = [
     "math_calc", "math_verify", "math_problem",
     "chinese_quiz", "chinese_verify", "english_quiz",
     "read_upload", "code_run", "code_quiz", "render",
-    "rag_search",
+    "rag_search", "teaching_skill_save",
 ]
 
 
@@ -656,6 +688,7 @@ def make_tools(
     generated_dir: str | None = None,
     learner_store=None,
     clarify: Callable[[str, list[str] | None], str] | None = None,
+    skill_store=None,
 ) -> list[Tool]:
     """组合完整工具集（Phase B P7 后正典位置：教学装配层）。
 
@@ -700,6 +733,7 @@ def make_tools(
         english_grades=english_grades,
         uploads_dir=uploads_dir,
         generated_dir=generated_dir,
+        skill_store=skill_store,
     )
 
     by_name = {t.name: t for t in base + teaching}

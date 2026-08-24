@@ -19,6 +19,7 @@ context:
   compression:
     enabled: true          # 开关：对话过长时 LLM 生成摘要替代简单截断
     keep_recent: 6         # 保留最近 N 条消息不压缩
+    aux_model: null        # 压缩等后台任务用弱模型（省成本/降延迟）；null=用主模型（v2.26 对2）
 mentors:
   luna:
     role: 导师
@@ -137,12 +138,14 @@ permissions:
   - format
   - shutdown
   - taskkill
-  - '>'
-  - '>>'
-  - '|'
-  - '&&'
-  - '||'
-  - '&'
+
+  - iex (
+  - reg delete
+  - cipher /w
+  - diskpart
+  - bcdedit /set
+  - vssadmin delete
+  - wbadmin delete
   readonly_prefixes:
   - git log
   - git status

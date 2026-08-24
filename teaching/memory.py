@@ -79,12 +79,38 @@ class MemoryStore(MemoryBackend):
     def _invalidate(self, topic: str) -> None:
         self._content_cache.pop(self._topic_path(topic), None)
 
-    def save(self, topic: str, content: str, append: bool = True) -> str:
-        """保存记忆条目。append=True 时在已有文件末尾追加（用于迭代沉淀）。"""
+    def save(self, topic: str, content: str, append: bool = True, kind: str = "fact") -> str:
+        """保存记忆条目。append=True 时在已有文件末尾追加（用于迭代沉淀）。
+
+        kind（v2.26 露2 记忆/技能分离）：fact=关于用户的事实；procedure=可复用的做法/排查流程。
+        procedure 条目在检索时加权（教学策略上下文优先）。
+        drift guard（v2.26 L8）：append 前检测外部修改（磁盘 mtime 与缓存不一致）→ 拒写 +
+        `.bak.<ts>` 快照，防外部编辑内容被静默覆盖丢失。
+        """
         path = self._topic_path(topic)
         os.makedirs(self.base, exist_ok=True)
+        # drift guard：缓存见过该文件但磁盘已被外部修改（mtime 漂移）→ 拒写并留快照
+        if append and os.path.isfile(path):
+            cached = self._content_cache.get(path)
+            try:
+                disk_mtime = os.path.getmtime(path)
+            except OSError:
+                disk_mtime = None
+            if cached is not None and disk_mtime is not None and cached[0] != disk_mtime:
+                bak = f"{path}.bak.{int(__import__('time').time())}"
+                import shutil
+                try:
+                    shutil.copy2(path, bak)
+                except OSError:
+                    pass
+                self._invalidate(topic)
+                raise RuntimeError(
+                    f"记忆文件已被外部修改（{os.path.basename(path)}），本次写入已拒绝；"
+                    f"外部版本快照: {os.path.basename(bak)}"
+                )
         header = f"# {topic}\n"
-        block = f"\n## {__import__('time').strftime('%Y-%m-%d %H:%M')}\n{content.strip()}\n"
+        kind_tag = f"[kind: {kind}]" if kind != "fact" else ""
+        block = f"\n## {__import__('time').strftime('%Y-%m-%d %H:%M')} {kind_tag}\n{content.strip()}\n"
         if not os.path.isfile(path):
             body = header + block
             with open(path, "w", encoding="utf-8") as f:
@@ -135,6 +161,9 @@ class MemoryStore(MemoryBackend):
             for kw in re.findall(r"[\w\u4e00-\u9fff]{2,}", query.lower()):
                 if kw in content.lower():
                     score += 1
+            # v2.26 露2：procedure（可复用做法）条目加权——教学策略上下文优先
+            if "[kind: procedure]" in content:
+                score += 2
             if score > 0:
                 hits.append(MemoryHit(topic=topic, content=content, score=score))
         hits.sort(key=lambda h: h.score, reverse=True)
