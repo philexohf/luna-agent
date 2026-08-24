@@ -400,7 +400,8 @@ def make_engine_tools(
                 content = f.read()
             backed_up = bool(snapshot_manager and snapshot_manager.backup_before_edit(path))
             with open(path, "a", encoding="utf-8") as f:
-                f.write(new if not new.startswith("\n") else new)
+                # v2.26 评审 P2-4：原三元表达式两分支恒等（死代码误导）——清理，保持原样追加
+                f.write(new)
             return f"已追加内容到 {args['path']}（快照备份: {backed_up}）"
         if not old:
             return "缺少 old_string（要替换的原文）或 append=True"

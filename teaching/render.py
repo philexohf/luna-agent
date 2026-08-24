@@ -18,7 +18,7 @@ import uuid
 from typing import Any
 
 from luna_agent.engine.path_scope import validate_path_scope
-from luna_agent.engine.process_guard import apply_process_memory_limit
+from luna_agent.engine.process_guard import apply_process_memory_limit, release_process_handle
 
 MAX_CODE_CHARS = 4000
 DEFAULT_TIMEOUT = 15
@@ -154,7 +154,7 @@ def _run_plot_code(code: str, out_path: str, timeout: int, image_path: str | Non
     """
     preamble = _IMG_PREAMBLE.format(image_path=image_path) if image_path else ""
     wrapped = _WRAPPER_TEMPLATE.format(img_preamble=preamble, code=code, out_path=out_path)
-    with tempfile.TemporaryDirectory(prefix="luna_plot_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="luna_plot_", ignore_cleanup_errors=True) as tmp:
         with open(os.path.join(tmp, _PLOT_FILENAME), "w", encoding="utf-8") as f:
             f.write(wrapped)
         try:
@@ -192,14 +192,26 @@ def _run_plot_code(code: str, out_path: str, timeout: int, image_path: str | Non
         t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
         t_out.start()
         t_err.start()
+        timed_out = False
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            timed_out = True
             proc.kill()
             proc.wait()
-            return False, f"绘图执行超时（>{timeout}s）"
+        # 统一收尾（v2.26 评审 P2-3）：join drain 线程 + 关闭流 + 释放 Job 句柄——
+        # 否则已死进程的 cwd（临时目录）句柄滞留，TemporaryDirectory rmtree 报 WinError 32
         t_out.join(timeout=2)
         t_err.join(timeout=2)
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                if stream:
+                    stream.close()
+            except OSError:
+                pass
+        release_process_handle(proc)
+        if timed_out:
+            return False, f"绘图执行超时（>{timeout}s）"
         stderr = "".join(err_buf).strip()
         if overflow.is_set():
             return False, "绘图代码输出超限，已终止"

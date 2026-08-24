@@ -55,3 +55,6 @@ dist/
 build/
 # 会话运行时数据（自动保存/手动保存）
 sessions/
+
+# uv 锁文件（本项目用 pip/requirements.txt 工作流，uv 产物不入库）
+uv.lock

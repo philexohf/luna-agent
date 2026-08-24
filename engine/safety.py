@@ -10,6 +10,7 @@ v2.6 重构（命令分类验证，吸收 claw-code bash_validation 思路）：
 - 写类命令表（del/move/copy/powershell 等）一律 ask。
 """
 
+import locale
 import shlex
 import subprocess
 from dataclasses import dataclass
@@ -247,7 +248,9 @@ def run_command(cmd: str, cwd: str, timeout: int = 10, policy: SafetyPolicy | No
             capture_output=True,
             text=True,
             timeout=timeout,
-            encoding="utf-8",
+            # v2.26 评审 P3：Windows 控制台输出多为 GBK——硬编码 utf-8 会输出 � 乱码；
+            # 按系统首选编码兜底（utf-8 环境不变）
+            encoding=locale.getpreferredencoding(False) or "utf-8",
             errors="replace",
         )
         output = (proc.stdout or "") + (proc.stderr or "")

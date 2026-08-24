@@ -69,3 +69,23 @@ def apply_process_memory_limit(proc: Any, limit_bytes: int) -> None:
         proc._memory_job = job
     except Exception:  # noqa: BLE001 - 防护失败不阻断执行
         return
+
+
+def release_process_handle(proc: Any) -> None:
+    """主动释放挂载的 Job 句柄（v2.26 评审 P2-3）。
+
+    进程已退出但 Job 句柄仍存活时，Job 对已死进程的引用会滞留其 cwd 目录句柄，
+    导致 TemporaryDirectory 清理 rmtree 报 WinError 32（%TEMP% 泄漏）。调用方在
+    kill/wait 后调用；非 Windows / 未挂载时 no-op。
+    """
+    if os.name != "nt":
+        return
+    job = getattr(proc, "_memory_job", None)
+    if not job:
+        return
+    try:
+        import ctypes
+        ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(job)
+    except Exception:  # noqa: BLE001 - 释放失败不阻断
+        return
+    proc._memory_job = None

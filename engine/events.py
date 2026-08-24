@@ -11,9 +11,12 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
 
 
 class EventType(str, Enum):
@@ -60,8 +63,9 @@ class EventBus:
         for handler in self._handlers.get(event.type.value, ()):
             try:
                 handler(event)
-            except Exception:  # noqa: BLE001 — 单个订阅者异常不阻断其他订阅者
-                pass
+            except Exception as e:  # noqa: BLE001 — 单个订阅者异常不阻断其他订阅者
+                # v2.26 评审 P3：记录异常——审计/追踪回调失败此前完全静默，排查困难
+                logger.warning("事件订阅者异常（%s → %s）: %s", event.type.value, getattr(handler, "__name__", handler), e)
 
     def clear(self) -> None:
         self._handlers.clear()
