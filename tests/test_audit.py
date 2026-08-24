@@ -23,11 +23,37 @@ def test_record_inserts_row(tmp_path):
 
 
 def test_post_tool_hook_outcome_detection(tmp_path):
+    """v2.26 评审方案 B：审计消费 TOOL_DONE 的 status（权威判定），失败/interrupted/ok 三态。"""
+    bus = EventBus()
     audit = AuditLogger(str(tmp_path / "meter.db"))
-    audit.post_tool_hook("run", {"cmd": "ls"}, "[run-failed] 命令执行失败")
-    audit.post_tool_hook("read", {"path": "x.py"}, "文件内容")
+    audit.subscribe(bus)
+    bus.emit(Event(EventType.TOOL_DONE, {"id": "c0", "name": "run", "args": "{}", "result": "[run-failed] 命令执行失败", "status": "failed"}))
+    bus.emit(Event(EventType.TOOL_DONE, {"id": "c1", "name": "read", "args": "{}", "result": "文件内容", "status": "success"}))
+    bus.emit(Event(EventType.TOOL_DONE, {"id": "c2", "name": "read", "args": "{}", "result": "", "status": "interrupted"}))
     items = audit.query()
-    assert {i["outcome"] for i in items} == {"ok", "failed"}
+    assert {i["outcome"] for i in items} == {"ok", "failed", "interrupted"}
+
+
+def test_audit_failed_covers_all_markers(tmp_path):
+    """v2.26 评审（P1）：安全拦截类失败必须记 failed——doom-loop/路径越出/受保护/参数校验等。"""
+    from luna_agent.engine.tools import FAILED_MARKERS, is_failed_result
+
+    # 单一事实来源清单完整（评审要求 11 条）
+    assert len(FAILED_MARKERS) == 11
+    for marker in ("[doom-loop]", "路径越出", "该路径位于受保护区域", "参数校验失败", "用户拒绝了命令审批"):
+        assert marker in FAILED_MARKERS, f"缺失标记: {marker}"
+    # 各类拦截文本（agent._execute_tool 实际返回）都应判 failed
+    for sample in (
+        "[doom-loop] 已连续 3 次以相同参数调用 run",
+        "路径越出项目根目录: ../x",
+        "该路径位于受保护区域，禁止修改: engine/agent.py",
+        "参数校验失败: path 必填",
+        "用户拒绝了命令审批: del",
+        "[run-failed] 命令执行失败",
+    ):
+        assert is_failed_result(sample), f"未识别失败: {sample}"
+    # 正常结果不误判
+    assert is_failed_result("文件内容") is False
 
 
 def test_subscribe_records_bus_events(tmp_path):

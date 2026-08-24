@@ -34,7 +34,7 @@ from .messages import (
 )
 from .meter import Meter
 from .orchestration import Chain, ChainRuntime, parse_outcome
-from .tools import TodoList, set_tool_cancel
+from .tools import TodoList, is_failed_result, set_tool_cancel
 
 # 内置 hook 保留键：框架拥有（reflect/rollback/audit），外部覆盖/移除会与配置双通道漂移
 _PROTECTED_HOOK_NAMES = ("reflect", "rollback", "audit")
@@ -158,7 +158,9 @@ class AgentCore:
             keep_days=int(audit_keep_days),
             user_id=self.user_id,
         )
-        self._tool_hooks_post["audit"] = self._audit.post_tool_hook  # 框架直挂（保留键）
+        # v2.26 评审（方案 B）：审计改消费 TOOL_DONE 事件的 status（权威判定来自
+        # _tool_status，覆盖 interrupted/veto 等全部路径）——post_tool_hook 不再挂载。
+        # "audit" 保留键语义不变：外部仍不可注册/覆盖该 hook 名。
         self._audit.subscribe(self.events)
 
         self.logger = setup_logger(
@@ -681,15 +683,12 @@ class AgentCore:
 
     @staticmethod
     def _tool_status(result: str) -> str:
-        """工具结果终态判定：失败前缀标记 → failed，其余 success。"""
-        failed_markers = (
-            "[run-failed]", "工具执行异常", "参数错误", "参数校验失败",
-            "该命令包含被禁止", "用户拒绝了命令审批", "安全拒绝",
-            "[doom-loop]", "路径越出", "受保护区域", "禁止修改此类型文件",
-        )
-        if any(result.startswith(m) for m in failed_markers):
-            return "failed"
-        return "success"
+        """工具结果终态判定：失败前缀标记 → failed，其余 success。
+
+        v2.26 评审：判定统一走 tools.is_failed_result（FAILED_MARKERS 单一事实来源——
+        原本地清单与 audit 各自演化致安全拦截在审计里记成 ok）。
+        """
+        return "failed" if is_failed_result(result) else "success"
 
     @staticmethod
     def _is_run_failure(result: str) -> bool:

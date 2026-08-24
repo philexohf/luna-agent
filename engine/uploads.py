@@ -71,6 +71,14 @@ def _decode_text(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def is_binary_head(data: bytes) -> bool:
+    """二进制嗅探（单一事实来源）：前 512 字节含 null 字节即视为二进制（不能当文本读）。
+
+    曾把 meter.db 等运行时数据喂给模型（2026-08 事故）——read/grep/uploads 共用此判定。
+    """
+    return b"\x00" in data[:512]
+
+
 def _extract_docx(path: Path) -> tuple[bool, str]:
     """python-docx 提取：按 body 顺序遍历段落与表格（表格单元格逐行提取），
     保持版面顺序——document.paragraphs 不含表格内文本，试卷答案常在表格中。"""
@@ -104,7 +112,7 @@ def extract_text(path: Path, ext: str) -> tuple[bool, str]:
     """(ok, 文本或错误提示)。text 类解码；pdf 类 pypdf 提取；docx 类 python-docx 提取。"""
     if ext in TEXT_EXTS:
         raw = path.read_bytes()
-        if b"\x00" in raw[:512]:
+        if is_binary_head(raw):
             return False, "二进制文件（无法作为文本读取）"
         return True, _decode_text(raw)
     if ext == DOCX_EXT:

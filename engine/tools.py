@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from .path_scope import validate_command_paths
 from .safety import SafetyPolicy, _cmd_tokens, run_command
+from .uploads import is_binary_head
 
 MAX_READ_LINES = 2000
 MAX_GREP_MATCHES = 40
@@ -152,6 +153,23 @@ def _approval_family(cmd: str) -> str:
     return tokens[0]
 
 
+# 工具结果失败前缀（v2.26 评审：单一事实来源）——agent._tool_status 与 audit 判定共用。
+# 前缀与实际拦截/失败返回文本对齐（2026-08-24 修正两处历史问题）：
+#   ① "受保护区域" 原为死标记——实际文本是「该路径位于受保护区域」，导致受保护拦截
+#      从未被判 failed（终态判定失真）；② "参数错误" 前缀过宽——收紧为 "参数错误: "
+#      防误判「参数错误地处理了」类正常文本。
+FAILED_MARKERS = (
+    "[run-failed]", "工具执行异常", "参数错误: ", "参数校验失败",
+    "该命令包含被禁止", "用户拒绝了命令审批", "安全拒绝",
+    "[doom-loop]", "路径越出", "该路径位于受保护区域", "禁止修改此类型文件",
+)
+
+
+def is_failed_result(result: str) -> bool:
+    """工具结果是否失败终态（前缀匹配 FAILED_MARKERS）。"""
+    return any(result.startswith(m) for m in FAILED_MARKERS)
+
+
 def make_engine_tools(
     project_root: str,
     interactive_confirm: bool = False,
@@ -192,6 +210,18 @@ def make_engine_tools(
             return None
         return rel
 
+    def _guard_path(path: str, verb: str) -> str | None:
+        """受保护清单判定：返回拒绝原因文本；未命中返回 None。
+
+        单一事实来源（v2.26 评审发现 5）：edit/write 共用——原两处逐字重复。
+        """
+        guard_rel = _guard_rel(path)
+        if guard_rel is not None and any(
+            seg in guard_rel.split(os.sep) for seg in protected_substrings if seg in guard_rel
+        ):
+            return f"该路径位于受保护区域，禁止{verb}: {path}"
+        return None
+
     def read_file(args: dict[str, Any]) -> str:
         raw = str(args.get("path", "") or "").strip()
         if not raw:
@@ -210,7 +240,7 @@ def make_engine_tools(
             return f"文件过大（>2MB），请用 grep 或缩小读取范围: {args['path']}"
         # 二进制嗅探：含 null 字节的文件不能当文本读（曾把 meter.db 等运行时数据喂给模型）
         with open(path, "rb") as fb:
-            if b"\x00" in fb.read(512):
+            if is_binary_head(fb.read(512)):
                 return f"二进制文件（无法作为文本读取）: {args['path']}"
         line_range = args.get("line_range", "")
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -265,7 +295,7 @@ def make_engine_tools(
                 try:
                     # 二进制嗅探：含 null 字节的文件（未知扩展名）直接跳过
                     with open(full, "rb") as fb:
-                        if b"\x00" in fb.read(512):
+                        if is_binary_head(fb.read(512)):
                             continue
                     with open(full, encoding="utf-8", errors="replace") as f:
                         for i, line in enumerate(f, 1):
@@ -357,11 +387,9 @@ def make_engine_tools(
         ext = os.path.splitext(path)[1].lower()
         if ext not in editable_exts:
             return f"禁止修改此类型文件（{ext}）。可编辑类型: {', '.join(editable_exts)}"
-        guard_rel = _guard_rel(path)
-        if guard_rel is not None and any(
-            seg in guard_rel.split(os.sep) for seg in protected_substrings if seg in guard_rel
-        ):
-            return f"该路径位于受保护区域，禁止修改: {args['path']}"
+        guard_err = _guard_path(path, "修改")
+        if guard_err:
+            return guard_err
         if interactive_confirm and confirm and not confirm("edit", args):
             return "用户取消了文件修改"
 
@@ -396,11 +424,9 @@ def make_engine_tools(
         rel = os.path.relpath(path, root)
         if rel.startswith(".."):
             return f"路径越出项目根目录: {args['path']}"
-        guard_rel = _guard_rel(path)
-        if guard_rel is not None and any(
-            seg in guard_rel.split(os.sep) for seg in protected_substrings if seg in guard_rel
-        ):
-            return f"该路径位于受保护区域，禁止写入: {args['path']}"
+        guard_err = _guard_path(path, "写入")
+        if guard_err:
+            return guard_err
         ext = os.path.splitext(path)[1].lower()
         if ext and ext not in editable_exts:
             return f"禁止创建此类型文件（{ext}）。可创建类型: {', '.join(editable_exts)}"

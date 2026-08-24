@@ -224,9 +224,10 @@ class TestHotPlugHardening:
             agent.remove_step_hook("post", "reflect")
         with pytest.raises(ValueError, match="受保护"):
             agent.remove_tool_hook("post", "audit")
-        # 内置 hook 未被破坏
+        # 内置 hook 未被破坏（v2.26：audit 改走事件通道，不再挂 _tool_hooks_post——
+        # "audit" 保留键语义由 _PROTECTED_HOOK_NAMES 保护，remove 仍被拒）
         assert "reflect" in agent._step_hooks_post and "rollback" in agent._step_hooks_post
-        assert "audit" in agent._tool_hooks_post
+        assert "audit" not in agent._tool_hooks_post
 
     def test_anonymous_hooks_auto_numbered(self, tmp_path, monkeypatch):
         """匿名 lambda 的 __name__ 是 '<lambda>'——自动编号，多次注册不互相覆盖。"""
@@ -290,7 +291,7 @@ class TestDisposer:
             agent.add_step_hook("pre", lambda _t: None, name="a"),
             agent.add_tool_hook("post", lambda n, a, r: None, name="b"),
         ]
-        assert len(agent._step_hooks_pre) == 1 and len(agent._tool_hooks_post) == 2  # b + audit 内置
+        assert len(agent._step_hooks_pre) == 1 and len(agent._tool_hooks_post) == 1  # 仅 b（v2.26：audit 改走事件通道）
         for d in disposers:
             d()
         assert "a" not in agent._step_hooks_pre

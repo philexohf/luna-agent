@@ -37,22 +37,34 @@ class AuditLogger:
 
     # ---------- 接入点 ----------
 
-    def post_tool_hook(self, name: str, arguments: dict[str, Any], result: str) -> None:
-        """PostToolUse hook：记录工具执行结果（失败标记从结果文本推断）。"""
-        failed = result.startswith(("[run-failed] ", "参数错误", "工具执行异常", "安全拒绝"))
-        self.record(
-            "tool_done", name,
-            outcome="failed" if failed else "ok",
-            detail={"args": _summarize(arguments), "result": result[:300]},
-        )
-
     def subscribe(self, bus) -> None:
-        """订阅 EventBus 状态类事件（phase/style/confirm/veto/error）。"""
+        """订阅 EventBus 事件（v2.26 评审方案 B：工具记录改消费 TOOL_DONE 的 status）。
+
+        单一事实来源：失败判定不再由审计自行推断（原 post_tool_hook 只列 4 个前缀，
+        doom-loop/路径越出/受保护区域/参数校验失败 等安全拦截被记成 ok）——
+        权威判定来自 agent._tool_status（FAILED_MARKERS），且覆盖全部路径
+        （含 interrupted——原 hook 挂在 _execute_tool 内不覆盖）。
+        """
         bus.on("phase_change", lambda e: self.record("phase_change", e.data.get("to", ""), detail={"from": e.data.get("from", "")}))
         bus.on("style_change", lambda e: self.record("style_change", e.data.get("to", ""), detail={"from": e.data.get("from", "")}))
         bus.on("confirm_required", lambda e: self.record("confirm_required", e.data.get("tool", ""), detail={"args": _summarize(e.data.get("arguments", {}))}))
         bus.on("tool_veto", lambda e: self.record("tool_start", e.data.get("name", ""), outcome="veto", detail={"args": _summarize(e.data.get("arguments", {})), "reason": str(e.data.get("reason", ""))[:300]}))
         bus.on("error", lambda e: self.record("error", e.data.get("source", ""), outcome="failed", detail={"message": str(e.data.get("message", ""))[:300]}))
+        bus.on("tool_done", lambda e: self._record_tool_done(e))
+
+    def _record_tool_done(self, e) -> None:
+        """消费 TOOL_DONE 事件：status 为权威终态（failed/interrupted/success）。"""
+        data = e.data or {}
+        status = str(data.get("status", "success"))
+        outcome = {
+            "failed": "failed",
+            "interrupted": "interrupted",
+        }.get(status, "ok")
+        self.record(
+            "tool_done", str(data.get("name", "")),
+            outcome=outcome,
+            detail={"args": str(data.get("args", ""))[:300], "result": str(data.get("result", ""))[:300]},
+        )
 
     # ---------- 核心 ----------
 

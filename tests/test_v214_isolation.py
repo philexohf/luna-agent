@@ -29,7 +29,12 @@ from luna_agent.engine.meter import Meter, UsageRecord  # noqa: E402
 def test_audit_record_defaults_to_instance_user(tmp_path):
     audit = AuditLogger(str(tmp_path / "meter.db"), user_id="alice")
     audit.record("tool_done", "read")
-    audit.post_tool_hook("run", {"command": "ls"}, "ok")
+    # v2.26 评审方案 B：工具记录改消费 TOOL_DONE 事件（post_tool_hook 已移除）
+    from luna_agent.engine.events import Event, EventBus, EventType
+
+    bus = EventBus()
+    audit.subscribe(bus)
+    bus.emit(Event(EventType.TOOL_DONE, {"id": "c", "name": "run", "args": "{}", "result": "ok", "status": "success"}))
     items = audit.query()
     assert len(items) == 2
     assert all(i["user_id"] == "alice" for i in items)
