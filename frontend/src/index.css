@@ -58,7 +58,7 @@ html[data-theme="artemis"] {
   --text: #e8eefc;      /* 冰雪白 */
   --dim: #8fa3c7;
   --accent: #7fb2ff;    /* 冰蓝 */
-  --plan: #d8e6ff;      /* 霜白 */
+  --plan: #e8c86a;      /* 冰黄（冬金，与文字白区分） */
   --execute: #5aa7f0;
   --err: #f2a3b8;
   --warn: #e8d9a0;
@@ -72,7 +72,7 @@ html[data-theme="ishtar"] {
   --dim: #a3927c;
   --accent: #d4a24c;    /* 沙漠金 */
   --plan: #e0b66a;
-  --execute: #c05b3c;   /* 深红 */
+  --execute: #5fb05f;   /* 绿（深底上清晰可辨） */
   --err: #f0a5a5;
   --warn: #eccf8f;
 }
@@ -98,7 +98,7 @@ html[data-theme="yaoji"] {
   --dim: #93a49c;
   --accent: #4a9e8f;    /* 石绿 */
   --plan: #c17f4e;      /* 赭石 */
-  --execute: #37897c;
+  --execute: #55b7a3;   /* 青玉亮绿（深底上保持对比度） */
   --err: #d99a9a;
   --warn: #d9b36a;      /* 金箔 */
 }
