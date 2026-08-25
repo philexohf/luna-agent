@@ -212,7 +212,7 @@ class TestAvailabilityCache:
 
         cache = AvailabilityCache(ttl=0.05, grace=0.0)
         assert cache.get("k", lambda: True) is True
-        _time.sleep(0.06)
+        _time.sleep(0.15)  # 3× TTL 余量：sleep 0.06 与阈值 0.05 贴边曾抖动
         assert cache.get("k", lambda: False) is False, "TTL 过期后按新探测结果为准"
 
     def test_last_good_grace_covers_transient_failure(self):
@@ -222,7 +222,7 @@ class TestAvailabilityCache:
 
         cache = AvailabilityCache(ttl=0.05, grace=60.0)
         assert cache.get("k", lambda: True) is True
-        _time.sleep(0.06)
+        _time.sleep(0.15)  # 3× TTL 余量（sleep 与阈值贴边曾抖动）
         assert cache.get("k", lambda: False) is True, "宽限期内瞬态失败仍按可用"
 
     def test_no_last_good_fails_fast(self):

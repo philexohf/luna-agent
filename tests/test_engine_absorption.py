@@ -76,7 +76,7 @@ class TestInterruptMarker:
 
 
 class TestTokenLedger:
-    """机制 3：token 账本（prefill 基线 + 增量口径）。"""
+    """机制 3：token 账本（prefill 基线 + 增量口径；数据源 _main_usage，v2.27 P2-2）。"""
 
     def _agent(self, tmp_path, monkeypatch, context_tokens=1000):
         agent = _mk_agent(tmp_path, monkeypatch)
@@ -86,21 +86,49 @@ class TestTokenLedger:
 
     def test_first_request_records_baseline_no_trigger(self, tmp_path, monkeypatch):
         agent = self._agent(tmp_path, monkeypatch)
-        agent.llm.last_usage = SimpleNamespace(prompt_tokens=500)
+        agent._main_usage = SimpleNamespace(prompt_tokens=500)
         assert agent._token_budget_exceeded() is False
         assert agent._prefill_baseline == 500
 
     def test_growth_over_budget_triggers(self, tmp_path, monkeypatch):
         agent = self._agent(tmp_path, monkeypatch)
         agent._prefill_baseline = 500
-        agent.llm.last_usage = SimpleNamespace(prompt_tokens=905)  # 增长 405 >= 400(0.8*500)
+        agent._main_usage = SimpleNamespace(prompt_tokens=905)  # 增长 405 >= 400(0.8*500)
         assert agent._token_budget_exceeded() is True
 
     def test_growth_under_budget_no_trigger(self, tmp_path, monkeypatch):
         agent = self._agent(tmp_path, monkeypatch)
         agent._prefill_baseline = 500
-        agent.llm.last_usage = SimpleNamespace(prompt_tokens=800)  # 增长 300 < 400
+        agent._main_usage = SimpleNamespace(prompt_tokens=800)  # 增长 300 < 400
         assert agent._token_budget_exceeded() is False
+
+    def test_background_usage_overwrite_ignored(self, tmp_path, monkeypatch):
+        """P2-2：后台调用（压缩/画像）覆盖 llm.last_usage 不污染压缩判定。"""
+        agent = self._agent(tmp_path, monkeypatch)
+        agent._prefill_baseline = 500
+        agent._main_usage = SimpleNamespace(prompt_tokens=800)  # 主对话：不触发
+        agent.llm.last_usage = SimpleNamespace(prompt_tokens=950)  # 后台调用覆盖
+        assert agent._token_budget_exceeded() is False, "账本只认主对话快照"
+        agent._main_usage = SimpleNamespace(prompt_tokens=950)
+        assert agent._token_budget_exceeded() is True
+
+    def test_stream_turn_snapshots_main_usage(self, tmp_path, monkeypatch):
+        """流结束后 _stream_turn 快照 llm.last_usage 到 _main_usage。"""
+        agent = self._agent(tmp_path, monkeypatch)
+        usage = SimpleNamespace(prompt_tokens=700, completion_tokens=50, total_tokens=750)
+        agent.llm.last_usage = usage
+
+        def gen():
+            yield _chunk(_delta(content="hi", reasoning_content=None, tool_calls=None))
+
+        agent.llm.chat_stream = Mock(side_effect=lambda messages, tools=None: gen())
+        agent.system_prompt = ""
+        agent._tools_enabled = False
+        agent._outbound_messages = Mock(return_value=[])
+        agent._repair_messages = Mock()
+        agent._repair_list = Mock(side_effect=lambda x: x)
+        agent._stream_turn(lambda _: None, allow_tools=False)
+        assert agent._main_usage is usage
 
     def test_baseline_excludes_fixed_overhead(self, tmp_path, monkeypatch):
         """大上下文模型：系统提示占 40% 窗口时不因固定开销误触发。"""
@@ -223,3 +251,24 @@ class TestSteerEndpoint:
         resp = server_mod.steer(server_mod.ChatRequest(message="继续"), None)
         assert resp["steered"] is False
         fake.steer_input.assert_not_called()
+
+
+class TestRunFailureMarker:
+    """P3-3：_is_run_failure 结构化优先，剔除高误报子串（Error/error:）。"""
+
+    def test_structured_prefixes_true(self, tmp_path, monkeypatch):
+        agent = _mk_agent(tmp_path, monkeypatch)
+        for r in ("[run-failed] 命令执行失败", "[run-failed] 命令超时（10s）",
+                  "安全拒绝: 命令不在白名单中", "用户拒绝了命令审批"):
+            assert agent._is_run_failure(r) is True, r
+
+    def test_high_specificity_fallback_true(self, tmp_path, monkeypatch):
+        agent = _mk_agent(tmp_path, monkeypatch)
+        for r in ("命令执行失败", "执行出错: 权限不足", "命令不存在: xyz", "Traceback (most recent call last)"):
+            assert agent._is_run_failure(r) is True, r
+
+    def test_error_substring_in_normal_output_false(self, tmp_path, monkeypatch):
+        """正常输出含 Error/error: 不再误判失败（v2.27 P3-3）。"""
+        agent = _mk_agent(tmp_path, monkeypatch)
+        for r in ("测试通过：Error 0 个", "no error: all good", "ErrorCount=0"):
+            assert agent._is_run_failure(r) is False, r

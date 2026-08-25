@@ -76,6 +76,10 @@ def _classify_pipe_exec(tokens: list[str]) -> bool:
     return False
 
 
+# 复合命令分隔符（v2.27 评审 P2-1）：各段独立判定——破坏性后段不再被前缀匹配短路
+_COMMAND_SEPARATORS = ("&&", "||", "&", ";", "|")
+
+
 def _classify_eval_subst(tokens: list[str]) -> bool:
     """eval + 命令替换（$()）组合（shlex 会把「$(curl」粘连成单 token，连续匹配失效）。"""
     return bool(tokens) and tokens[0].lower() == "eval" and any(t.startswith("$(") for t in tokens)
@@ -209,11 +213,9 @@ class SafetyPolicy:
         """三态判定：allow（只读命令）/ deny（危险模式，不可审批）/ ask（其余，可审批）。
 
         判定顺序：
-          1. token 级危险模式（含操作符 token `>`/`&&` 等）→ deny
-          2. git 命令族 → 只读子命令 allow / 写与未知 ask
-          3. 只读前缀白名单 → allow
-          4. 精确白名单 → allow
-          5. 其余（含写类命令）→ ask
+          1. 全串 token 级危险模式（deny_fragments / 管道喂解释器 / eval $()）→ deny
+          2. 复合命令拆段（&&/||/&/;/|）逐段判定：任一段 ask → ask；全 allow → allow
+          3. 单段：git 命令族 / 只读前缀白名单 / 精确白名单 → allow，其余 → ask
         """
         if not cmd.strip():
             return "deny"
@@ -230,21 +232,64 @@ class SafetyPolicy:
         # 1c. eval + $() 命令替换（shlex 粘连 token，v2.26 L1）
         if _classify_eval_subst(lowered):
             return "deny"
-        # 2. git 命令族
+        # 2. 复合命令拆段聚合（v2.27 P2-1）
+        segments = self._split_segments(lowered)
+        if len(segments) > 1:
+            if any(self._classify_single(seg) == "ask" for seg in segments):
+                return "ask"
+            return "allow"
+        return self._classify_single(lowered)
+
+    @staticmethod
+    def _split_segments(lowered: list[str]) -> list[list[str]]:
+        """按 &&/||/&/;/| 拆分命令段。
+
+        分隔符为独立 token（前后有空格）时直接切段；`;` 粘连在 token 尾/头
+        （`x;rm`）也拆——PowerShell/POSIX 语义无需空格。
+        有意不拆粘连的 `&`/`&&`/`|`：会误伤 `2>&1` 这类重定向惯用形
+        （当前 shell=False 下粘连形态不执行；若未来引入 shell=True 需重新评估）。
+        """
+        segs: list[list[str]] = []
+        cur: list[str] = []
+        for t in lowered:
+            if t in _COMMAND_SEPARATORS:
+                if cur:
+                    segs.append(cur)
+                    cur = []
+                continue
+            if ";" in t:
+                parts = t.split(";")
+                for i, part in enumerate(parts):
+                    if i > 0 and cur:
+                        segs.append(cur)
+                        cur = []
+                    if part:
+                        cur.append(part)
+                continue
+            cur.append(t)
+        if cur:
+            segs.append(cur)
+        return segs
+
+    def _classify_single(self, lowered: list[str]) -> str:
+        """单段命令判定（不含全串 deny 检查）：git 族 / 只读前缀 / 精确白名单 / ask。"""
+        if not lowered:
+            return "ask"
+        # git 命令族
         if lowered[0] == "git":
             return _git_classify(lowered)
-        # 3. 只读前缀白名单（argv 级精确前缀：token 序列匹配，非字符串前缀——
+        # 只读前缀白名单（argv 级精确前缀：token 序列匹配，非字符串前缀——
         # 字符串前缀会误放行 "wherex" 命中 "where" 之类，2026-08-15 升级）
         for p in self.readonly_prefixes:
             pattern = _frag_to_pattern(p)
             if len(lowered) >= len(pattern) and tuple(lowered[:len(pattern)]) == pattern:
                 return "allow"
-        # 4. 精确白名单
+        # 精确白名单
         first = lowered[0]
         joined2 = " ".join(lowered[:2]) if len(lowered) >= 2 else ""
         if first in self.allowed_exact or joined2 in self.allowed_exact:
             return "allow"
-        # 5. 其余（含写类命令）→ ask 可审批
+        # 其余（含写类命令）→ ask 可审批
         return "ask"
 
     def _deny_frag(self, cmd: str) -> str:

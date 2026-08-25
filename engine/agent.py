@@ -118,6 +118,9 @@ class AgentCore:
         self._interrupt_marked = False
         # token 账本（v2.23）：首个请求的 prompt_tokens = 系统固定开销基线（压缩触发增量口径）
         self._prefill_baseline: int | None = None
+        # 主对话 usage 快照（v2.27 评审 P2-2）：后台 LLM 调用（压缩/画像合成）与主对话
+        # 共享 llm.last_usage 会污染压缩判定——每次主请求流结束单独快照，账本只读它
+        self._main_usage = None
         # Steer 注入（v2.23，对齐 Codex pending-input）：turn 活跃时用户消息入队，
         # 采样边界 drain 并入历史（顺序保持）——替代"同用户新消息=放弃旧流"
         self._pending_inputs: list[str] = []
@@ -543,6 +546,9 @@ class AgentCore:
                         entry["arguments"] += tc.function.arguments
         if finish_reason == "length":
             self.logger.warning("LLM 输出被 max_tokens 截断（finish_reason=length）")
+        # 主对话 usage 快照（v2.27 P2-2）：流结束（含取消提前 break）即快照——
+        # 后台任务随后覆盖 llm.last_usage 不再影响 token 账本
+        self._main_usage = getattr(self.llm, "last_usage", None)
         return tool_calls, "".join(text_parts), finish_reason, "".join(reasoning_parts)
 
     def _is_context_overflow_error(self, exc: Exception) -> bool:
@@ -692,10 +698,15 @@ class AgentCore:
 
     @staticmethod
     def _is_run_failure(result: str) -> bool:
-        """判断 run 工具结果是否失败（用于调试闭环）。"""
-        if result.startswith("[run-failed] "):
+        """判断 run 工具结果是否失败（用于调试闭环）。
+
+        v2.27 评审 P3-3：结构化前缀（FAILED_MARKERS，[run-failed]/安全拒绝等）为
+        第一判定；兜底子串仅保留与正常输出无冲突的高特异性标记——剔除 "Error"/
+        "error:"（命令正常输出含该词会误判失败、触发无谓调试重试）。
+        """
+        if is_failed_result(result):
             return True
-        markers = ("安全拒绝", "超时", "命令执行失败", "执行出错", "命令不存在", "Traceback", "Error", "error:")
+        markers = ("超时", "命令执行失败", "执行出错", "命令不存在", "Traceback")
         return any(m in result for m in markers)
 
     # ---------- 工具执行 ----------
@@ -889,8 +900,10 @@ class AgentCore:
         增量口径：对话增长量（排除系统 prompt+工具 schema 的固定开销）占
         可用窗口（排除基线）的 80% 才压缩——大上下文模型不再因固定系统开销
         误触发早期压缩。基线 = 首个请求的 prompt_tokens（此时无对话增长）。
+        数据源 = _main_usage（主对话流结束快照，v2.27 P2-2）——后台 LLM 调用
+        （压缩器自身/画像合成）覆盖 llm.last_usage 不再使压缩时机失真。
         """
-        usage = getattr(self.llm, "last_usage", None)
+        usage = getattr(self, "_main_usage", None)
         if usage is None or usage.prompt_tokens <= 0:
             return False
         if self._prefill_baseline is None:
