@@ -3,7 +3,8 @@
 /* ── 露娜主题系统（v2.16）：CSS 变量 = 唯一事实源 ──
    Tailwind 自由区用 var(--color-*) 映射 utility；AntD 组件经
    src/lib/theme.ts 的 antdTokens() 从同一组变量生成 token。
-   三主题：moon（月夜）/ dawn（晨曦）/ plain（简约）。
+   七主题：moon（月夜）/ dawn（晨曦）/ plain（简约）+ 四女神
+   （artemis 阿尔忒弥斯 / ishtar 伊什塔尔 / ostara 奥斯塔拉 / yaoji 瑶姬，v2.27）。
    主题切换 = html[data-theme] 换类，仅此一处。 */
 
 :root,
@@ -46,6 +47,60 @@ html[data-theme="plain"] {
   --execute: #16a34a;
   --err: #dc2626;
   --warn: #b45309;
+}
+
+/* ── 四女神主题（v2.27）：阿尔忒弥斯/伊什塔尔/奥斯塔拉/瑶姬——每套一套色系+配套背景图 ── */
+
+html[data-theme="artemis"] {
+  --bg: #0c1220;        /* 寒冬：暗夜冰蓝底 */
+  --panel: #131c2e;
+  --border: #22304a;
+  --text: #e8eefc;      /* 冰雪白 */
+  --dim: #8fa3c7;
+  --accent: #7fb2ff;    /* 冰蓝 */
+  --plan: #d8e6ff;      /* 霜白 */
+  --execute: #5aa7f0;
+  --err: #f2a3b8;
+  --warn: #e8d9a0;
+}
+
+html[data-theme="ishtar"] {
+  --bg: #161009;        /* 两河星夜：暗赭底 */
+  --panel: #201812;
+  --border: #33291d;
+  --text: #f0e6d6;
+  --dim: #a3927c;
+  --accent: #d4a24c;    /* 沙漠金 */
+  --plan: #e0b66a;
+  --execute: #c05b3c;   /* 深红 */
+  --err: #f0a5a5;
+  --warn: #eccf8f;
+}
+
+html[data-theme="ostara"] {
+  --bg: #ffebf2;        /* 春日：柔粉底 */
+  --panel: #fff5f9;
+  --border: #f0d6e0;
+  --text: #4a3341;      /* 深梅子 */
+  --dim: #9c818d;
+  --accent: #4da15c;    /* 嫩绿 */
+  --plan: #e2709d;      /* 粉 */
+  --execute: #2f8f5b;   /* 深绿 */
+  --err: #c2413c;
+  --warn: #d9557f;      /* 玫粉 */
+}
+
+html[data-theme="yaoji"] {
+  --bg: #12202b;        /* 青绿山水：黛青夜底 */
+  --panel: #182a36;
+  --border: #29404e;
+  --text: #e9e4d6;      /* 宣纸米白 */
+  --dim: #93a49c;
+  --accent: #4a9e8f;    /* 石绿 */
+  --plan: #c17f4e;      /* 赭石 */
+  --execute: #37897c;
+  --err: #d99a9a;
+  --warn: #d9b36a;      /* 金箔 */
 }
 
 html, body, #root {

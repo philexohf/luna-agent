@@ -3,13 +3,17 @@ import type { ThemeConfig } from 'antd'
 /** 露娜主题：名称 → CSS 变量族 + AntD token（v2.16）。
  *  CSS 变量是唯一事实源（index.css 定义）；AntD token 从同组变量派生，
  *  保证「换主题只动一处」——Tailwind 自由区与 AntD 组件视觉一致。 */
-export const THEMES = ['moon', 'dawn', 'plain'] as const
+export const THEMES = ['moon', 'dawn', 'plain', 'artemis', 'ishtar', 'ostara', 'yaoji'] as const
 export type ThemeName = (typeof THEMES)[number]
 
 const THEME_LABELS: Record<ThemeName, string> = {
   moon: '月夜',
   dawn: '晨曦',
   plain: '简约',
+  artemis: '寒夜',
+  ishtar: '星沙',
+  ostara: '花信',
+  yaoji: '青绿',
 }
 
 export function themeLabel(name: ThemeName): string {
@@ -79,7 +83,7 @@ const BG_KEY = 'luna_bg'
 
 // v2.24：背景图迁至 resources/bg/，列表由 GET /api/resources/bg 动态拉取（新增图免改代码）；
 // 拉取失败回退内置清单（不阻塞外观渲染）
-export const BG_IMAGES_FALLBACK = ['moon', 'back', 'logo', 'luna_title', 'luna_end']
+export const BG_IMAGES_FALLBACK = ['moon', 'back', 'logo', 'luna_title', 'luna_end', 'artemis', 'ishtar', 'ostara', 'yaoji']
 
 let _bgCache: string[] | null = null
 
