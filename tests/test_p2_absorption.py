@@ -107,6 +107,25 @@ class TestReflectNudge:
         assert "memory_save" in text and "teaching_skill_save" in text
         assert "瞬态错误" in text, "nudge 应联动露1 反模式清单，防止沉淀污染"
 
+    def test_render_turn_skips_nudge(self, tmp_path, monkeypatch):
+        """绘图/创作类 turn（用过 render）免反思 nudge——迭代不打断。"""
+        agent = self._mk(tmp_path, monkeypatch, interval=3)
+        agent.messages.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "c1", "type": "function",
+                 "function": {"name": "render", "arguments": "{}"}},
+            ],
+        })
+        for _ in range(3):
+            agent._on_turn_end()
+        assert self._nudges(agent) == [], "render turn 后不应注入反思 nudge"
+        agent.messages = []
+        for _ in range(3):
+            agent._on_turn_end()
+        assert len(self._nudges(agent)) == 1, "非绘图 turn 到期仍提示"
+
 
 class TestToolAvailabilityGate:
     """L4 check_fn 门控：依赖缺失的工具从 schema 隐藏；TTL/last-good 缓存语义。"""
@@ -314,6 +333,51 @@ class TestApprovalScope:
         assert "受保护区域" in out
         out2 = tools["write"].handler({"path": "data/approved_families.yaml", "content": "x"})
         assert "受保护区域" in out2
+
+
+class TestRenderCodeLimit:
+    """v2.27 render 上限：工具描述告知限制 / max_code_chars 参数化 / 超限文案引导。"""
+
+    def test_tool_desc_mentions_limit(self, tmp_path):
+        from luna_agent.teaching.tools import make_tools
+
+        tools = {t.name: t for t in make_tools(str(tmp_path))}
+        assert "4000" in tools["render"].description and "超限" in tools["render"].description
+
+    def test_tool_desc_limit_follows_config(self, tmp_path):
+        from luna_agent.teaching.tools import make_tools
+
+        tools = {t.name: t for t in make_tools(str(tmp_path), render_max_code_chars=8000)}
+        assert "8000" in tools["render"].description, "描述上限应动态跟随配置"
+
+    def test_over_limit_message_guides(self, tmp_path):
+        from luna_agent.teaching.render import render_handler
+
+        out = render_handler(
+            {"code": "x" * 4001},
+            generated_dir=str(tmp_path / "g"), project_root=str(tmp_path),
+        )
+        assert "代码过长" in out and "精简" in out
+
+    def test_max_code_chars_param(self, tmp_path, monkeypatch):
+        from luna_agent.teaching import render as render_mod
+
+        monkeypatch.setattr(render_mod, "_run_plot_code", lambda *a, **k: (True, ""))
+        out = render_mod.render_handler(
+            {"code": "x" * 5000},
+            generated_dir=str(tmp_path / "g"), project_root=str(tmp_path),
+            max_code_chars=8000,
+        )
+        assert "代码过长" not in out, "上限放开后 5000 字符不应被拒"
+
+    def test_make_tools_passthrough(self, tmp_path, monkeypatch):
+        from luna_agent.teaching import render as render_mod
+        from luna_agent.teaching.tools import make_tools
+
+        monkeypatch.setattr(render_mod, "_run_plot_code", lambda *a, **k: (True, ""))
+        tools = {t.name: t for t in make_tools(str(tmp_path), render_max_code_chars=8000)}
+        out = tools["render"].handler({"code": "x" * 5000})
+        assert "代码过长" not in out, "make_tools 应透传 render_max_code_chars"
 
 
 class TestCompressionRecallHarness:

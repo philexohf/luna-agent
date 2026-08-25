@@ -200,6 +200,8 @@ class TeachingAgent(AgentCore):
             # L2 审批永久白名单（v2.27 吸收 hermes）：data/ 受保护且 gitignore——
             # agent 工具改不了它，always 作用域只可能来自用户审批
             approve_whitelist_path=os.path.join(self.agent_root, "data", "approved_families.yaml"),
+            # render 绘图代码上限（v2.27）：config render.max_code_chars（0=默认 4000）
+            render_max_code_chars=int(cfg.get("render").get("max_code_chars", 0) or 0),
             english_grades=cfg.get("english").get("grades").to_dict(),
             uploads_dir=os.path.join(self.agent_root, str(cfg.get("upload").get("dir", "data/uploads"))),
             learner_store=self.learner,
@@ -287,6 +289,9 @@ class TeachingAgent(AgentCore):
         self._turns_since_reflect = 0
         if self._turn_used_sediment_tool():
             return
+        # 创作类 turn（用过 render）免 nudge（v2.27）：绘图迭代不打断、不累积噪音
+        if self._turn_used_render():
+            return
         self._inject_correction(
             "【沉淀反思】已连续教学若干轮。自检本段教学：有没有验证有效、值得沉淀的经验？\n"
             "有 → 调用 memory_save 或 teaching_skill_save 沉淀（教法有效性优先 teaching_skill_save）；"
@@ -304,6 +309,17 @@ class TeachingAgent(AgentCore):
                 name = tc.get("function", {}).get("name", "")
                 if name in ("memory_save", "teaching_skill_save"):
                     return True
+        return False
+
+    def _turn_used_render(self) -> bool:
+        """最近一轮是否用过 render（绘图/创作类 turn——免反思 nudge 打断）。"""
+        for m in reversed(self.messages):
+            if m.get("role") != "assistant":
+                continue
+            for tc in m.get("tool_calls", []) or []:
+                if tc.get("function", {}).get("name") == "render":
+                    return True
+            return False  # 只检查最近一条 assistant 消息
         return False
 
     def _hit_skills_from_turn(self) -> None:

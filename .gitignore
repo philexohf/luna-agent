@@ -58,3 +58,4 @@ sessions/
 
 # uv 锁文件（本项目用 pip/requirements.txt 工作流，uv 产物不入库）
 uv.lock
+\ndata/memory_backup-*/*\n

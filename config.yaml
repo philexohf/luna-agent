@@ -175,6 +175,8 @@ rag:
   top_k: 4
   chunk_max: 1200
   chunk_overlap: 100
+render:
+  max_code_chars: 8000   # render 绘图代码上限（字符）（v2.27）
 logging:
   enabled: true
   dir: logs

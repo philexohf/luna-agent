@@ -292,12 +292,19 @@ def _stage_image(image_path: str, project_root: str | None, generated_dir: str) 
     return "", fname
 
 
-def render_handler(args: dict[str, Any], generated_dir: str | None = None, project_root: str | None = None) -> str:
+def render_handler(
+    args: dict[str, Any],
+    generated_dir: str | None = None,
+    project_root: str | None = None,
+    max_code_chars: int | None = None,
+) -> str:
     """render 工具 handler：执行 matplotlib 绘图代码，返回图像的 markdown 引用。
 
     v2.15 扩展：image_path 提供时服务端校验项目图片并注入变量 img（cv2 BGR 数组）；
     code 留空且 image_path 提供时 = 直接展示该图片（展示其他工具生成的图像产物）。
+    max_code_chars（v2.27）：绘图代码上限，配置 render.max_code_chars（默认 4000）。
     """
+    limit = max_code_chars or MAX_CODE_CHARS
     code = str(args.get("code", "")).strip()
     image_path = str(args.get("image_path", "") or "").strip()
 
@@ -321,8 +328,8 @@ def render_handler(args: dict[str, Any], generated_dir: str | None = None, proje
         if staged:
             return f"[render] 已展示图片：\n![{staged}](/data/generated/{staged})"
         return "参数错误: 缺少 code（或提供 image_path 直接展示图片）"
-    if len(code) > MAX_CODE_CHARS:
-        return f"代码过长（> {MAX_CODE_CHARS} 字符）"
+    if len(code) > limit:
+        return f"代码过长（> {limit} 字符，已拒绝）。请精简代码后重试。"
     try:
         timeout = int(args.get("timeout", DEFAULT_TIMEOUT))
     except (TypeError, ValueError):

@@ -31,7 +31,7 @@ from luna_agent.teaching.chinese import chinese_quiz, chinese_verify
 from luna_agent.teaching.code import code_quiz_handler, code_run_handler
 from luna_agent.teaching.english import english_quiz_handler
 from luna_agent.teaching.math import math_calc, math_problem, math_verify
-from luna_agent.teaching.render import render_handler
+from luna_agent.teaching.render import MAX_CODE_CHARS, render_handler
 
 
 def teaching_skill_save_handler(skill_store):
@@ -61,9 +61,11 @@ def make_teaching_tools(
     uploads_dir: str | None = None,
     generated_dir: str | None = None,
     skill_store=None,
+    render_max_code_chars: int | None = None,
 ) -> list[Tool]:
     """装配教学专用工具（ask_user/quiz_*/learning_path/学科桥/附件/绘图）。"""
     root = os.path.abspath(project_root)
+    _render_limit = render_max_code_chars or MAX_CODE_CHARS
 
     def quiz_start(args: dict[str, Any]) -> str:
         """从 RAG 知识库或项目源码生成结构化测验，并持久化会话状态。"""
@@ -631,13 +633,17 @@ def make_teaching_tools(
             "code 留空 + image_path = 直接展示图片。图像生成后自动显示在聊天里，"
             "你的回复直接对着图讲解即可，无需在正文重复粘贴图片链接。"
             "仅接受纯绘图/图像处理代码（matplotlib/numpy/pandas/scipy/cv2 计算 API），"
-            "不允许文件读写、网络、子进程、GUI 窗口、摄像头与系统调用（含 cv2.imread/imwrite/imshow）。",
+            "不允许文件读写、网络、子进程、GUI 窗口、摄像头与系统调用（含 cv2.imread/imwrite/imshow）。"
+            f"代码上限 {_render_limit} 字符，超限会被拒绝。",
             parameters={
                 "code": {"type": "string", "description": "matplotlib/cv2 绘图代码（Python，无需 plt.savefig，自动保存；image_path 提供时可省略）", "optional": True},
                 "image_path": {"type": "string", "description": "教学项目内的图片路径（如 image/tamamonomae1.png，可选；提供则以 img 变量注入）", "optional": True},
                 "timeout": {"type": "integer", "description": "超时秒数（可选，默认 15，1-20）", "optional": True},
             },
-            handler=lambda args: render_handler(args, generated_dir=generated_dir, project_root=root),
+            handler=lambda args: render_handler(
+                args, generated_dir=generated_dir, project_root=root,
+                max_code_chars=render_max_code_chars,
+            ),
             readonly=True,
         ),
         Tool(
@@ -692,6 +698,7 @@ def make_tools(
     clarify: Callable[[str, list[str] | None], str] | None = None,
     skill_store=None,
     approve_whitelist_path: str | None = None,
+    render_max_code_chars: int | None = None,
 ) -> list[Tool]:
     """组合完整工具集（Phase B P7 后正典位置：教学装配层）。
 
@@ -738,6 +745,7 @@ def make_tools(
         uploads_dir=uploads_dir,
         generated_dir=generated_dir,
         skill_store=skill_store,
+        render_max_code_chars=render_max_code_chars,
     )
 
     by_name = {t.name: t for t in base + teaching}

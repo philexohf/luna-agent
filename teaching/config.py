@@ -107,6 +107,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "chunk_max": 1200,  # 结构分块单块上限（字符）
         "chunk_overlap": 100,
     },
+    "render": {
+        "max_code_chars": 8000,  # render 绘图代码上限（字符）；0=默认 4000（v2.27）
+    },
     "logging": {
         "enabled": True,
         "dir": "logs",
