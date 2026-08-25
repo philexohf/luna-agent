@@ -634,6 +634,8 @@ def make_teaching_tools(
             "你的回复直接对着图讲解即可，无需在正文重复粘贴图片链接。"
             "仅接受纯绘图/图像处理代码（matplotlib/numpy/pandas/scipy/cv2 计算 API），"
             "不允许文件读写、网络、子进程、GUI 窗口、摄像头与系统调用（含 cv2.imread/imwrite/imshow）。"
+            "循环/回环通路推荐用内置 loop_back() 辅助函数（自动沿图外缘连续绕行：出口→通道→入口一条线，"
+            "不压框、不断线）；自行手绘时同样必须连续相接且不得穿过框体。"
             f"代码上限 {_render_limit} 字符，超限会被拒绝。",
             parameters={
                 "code": {"type": "string", "description": "matplotlib/cv2 绘图代码（Python，无需 plt.savefig，自动保存；image_path 提供时可省略）", "optional": True},

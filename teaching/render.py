@@ -7,6 +7,7 @@
 """
 
 import ast
+import inspect
 import os
 import shutil
 import subprocess
@@ -69,6 +70,40 @@ _BLOCKED_ATTRS = {
     "VideoCapture", "VideoWriter", "dnn",
 }
 
+def loop_back(ax, from_bbox, to_bbox, side="right", label="", color="#0f5132", lw=1.5, pad=0.55):
+    """从 from_bbox 侧边中点沿图外缘连续绕行到 to_bbox 侧边中点的回路（三折线，v2.27）。
+
+    bbox 为 (x, y, w, h)（left-bottom 语义）。side: right/left。
+    通道 x = 两框体最外沿 ± pad，保证不压任何框；出口/入口均为框侧边中点，
+    首两段实线 + 末段单箭头——按构造连续，不存在断崖/悬浮/多段拼接。
+    """
+    from matplotlib.patches import FancyArrowPatch
+
+    fx, fy, fw, fh = from_bbox
+    tx, ty, tw, th = to_bbox
+    if side == "right":
+        ch = max(fx + fw, tx + tw) + pad
+        fe, te = fx + fw, tx + tw
+        sgn = 1.0
+    else:
+        ch = min(fx, tx) - pad
+        fe, te = fx, tx
+        sgn = -1.0
+    cy_f, cy_t = fy + fh / 2, ty + th / 2
+    ax.plot([fe, ch], [cy_f, cy_f], color=color, lw=lw, zorder=1, solid_capstyle="round")
+    ax.plot([ch, ch], [cy_f, cy_t], color=color, lw=lw, zorder=1, solid_capstyle="round")
+    ax.add_patch(FancyArrowPatch((ch, cy_t), (te, cy_t), arrowstyle="-|>",
+                                 mutation_scale=15, lw=lw, color=color, zorder=1))
+    if label:
+        # 标签沿通道竖排（旋转90°），贴垂直段外侧，不与框/线重叠
+        ax.text(ch + sgn * 0.3, (cy_f + cy_t) / 2, label, fontsize=9, color=color,
+                ha="center", va="center", rotation=90)
+    return True
+
+
+# 原语源码注入包装模板（单一事实来源：单测直接测本函数，注入的是同一份源码）
+_LOOP_HELPER_SRC = inspect.getsource(loop_back)
+
 _WRAPPER_TEMPLATE = """\
 import matplotlib
 matplotlib.use("Agg")
@@ -80,6 +115,8 @@ plt.rcParams["font.sans-serif"] = [
     "PingFang SC", "Arial Unicode MS", "DejaVu Sans",
 ]
 plt.rcParams["axes.unicode_minus"] = False
+# 回环原语（v2.27）：沿图外缘连续绕行，避免手算几何导致的断线/穿框/悬浮
+{loop_helper}
 import numpy as np
 import pandas as pd
 import math, random, cmath
@@ -153,7 +190,9 @@ def _run_plot_code(code: str, out_path: str, timeout: int, image_path: str | Non
     image_path 提供时（服务端已校验的项目图片），注入 `img` 变量（cv2 加载的 BGR 数组）。
     """
     preamble = _IMG_PREAMBLE.format(image_path=image_path) if image_path else ""
-    wrapped = _WRAPPER_TEMPLATE.format(img_preamble=preamble, code=code, out_path=out_path)
+    wrapped = _WRAPPER_TEMPLATE.format(
+        img_preamble=preamble, code=code, out_path=out_path, loop_helper=_LOOP_HELPER_SRC,
+    )
     with tempfile.TemporaryDirectory(prefix="luna_plot_", ignore_cleanup_errors=True) as tmp:
         with open(os.path.join(tmp, _PLOT_FILENAME), "w", encoding="utf-8") as f:
             f.write(wrapped)

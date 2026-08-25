@@ -343,6 +343,7 @@ class TestRenderCodeLimit:
 
         tools = {t.name: t for t in make_tools(str(tmp_path))}
         assert "4000" in tools["render"].description and "超限" in tools["render"].description
+        assert "loop_back()" in tools["render"].description, "回环原语提示"
 
     def test_tool_desc_limit_follows_config(self, tmp_path):
         from luna_agent.teaching.tools import make_tools
@@ -378,6 +379,67 @@ class TestRenderCodeLimit:
         tools = {t.name: t for t in make_tools(str(tmp_path), render_max_code_chars=8000)}
         out = tools["render"].handler({"code": "x" * 5000})
         assert "代码过长" not in out, "make_tools 应透传 render_max_code_chars"
+
+
+class TestLoopBackPrimitive:
+    """v2.27 回环原语：一条连续实线沿图外缘绕行，出口/入口在框侧边中点，不压框。"""
+
+    def _ax(self):
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        fig, ax = plt.subplots(figsize=(13, 10))
+        ax.set_xlim(0, 13)
+        ax.set_ylim(0, 10)
+        ax.axis("off")
+        return fig, ax
+
+    def test_right_loop_geometry(self):
+        from luna_agent.teaching.render import loop_back
+
+        fig, ax = self._ax()
+        loop_back(ax, (3, 8, 4, 1), (3, 2, 4, 1), side="right", label="继续下一轮")
+        # 通道 x = 最外沿(7) + pad 0.55
+        channel = 7.55
+        lines = ax.lines
+        assert len(lines) == 2
+        # ① 出口水平段：起于 from 右边中点 (7, 8.5)，止于通道
+        assert lines[0].get_xdata().tolist() == [7, channel]
+        assert lines[0].get_ydata().tolist() == [8.5, 8.5]
+        # ② 通道垂直段：连续（第一段终点 == 第二段起点）
+        assert lines[0].get_xdata().tolist()[-1] == lines[1].get_xdata().tolist()[0]
+        assert lines[1].get_xdata().tolist() == [channel, channel]
+        # ③ 末段箭头：通道 → to 右边中点 (7, 2.5)
+        from matplotlib.patches import FancyArrowPatch
+
+        arrows = [p for p in ax.patches if isinstance(p, FancyArrowPatch)]
+        assert len(arrows) == 1
+        a = arrows[0]
+        pA, pB = a._posA_posB  # posA=通道→to 边中点，(起点, 终点)
+        assert tuple(pA) == (channel, 2.5) and tuple(pB) == (7, 2.5)
+
+    def test_left_loop_channel(self):
+        from luna_agent.teaching.render import loop_back
+
+        fig, ax = self._ax()
+        loop_back(ax, (4, 8, 4, 1), (4, 2, 4, 1), side="left", label="回退")
+        channel = 4 - 0.55
+        x = ax.lines[1].get_xdata().tolist()
+        assert x[0] == channel and all(abs(v - channel) < 1e-9 for v in x), "左侧通道在框体之外"
+
+    def test_wrapper_injects_helper(self):
+        from luna_agent.teaching.render import _LOOP_HELPER_SRC, _WRAPPER_TEMPLATE
+
+        wrapped = _WRAPPER_TEMPLATE.format(
+            img_preamble="", code="", out_path="x.png", loop_helper=_LOOP_HELPER_SRC)
+        assert "def loop_back" in wrapped, "模板应注入 loop_back 原语源码"
+
+    def test_tool_desc_mentions_helper(self, tmp_path):
+        from luna_agent.teaching.tools import make_tools
+
+        tools = {t.name: t for t in make_tools(str(tmp_path))}
+        assert "loop_back()" in tools["render"].description
 
 
 class TestCompressionRecallHarness:
