@@ -577,15 +577,17 @@ function GradeCard() {
   const [qmap, setQmap] = useState<Record<string, string>>({})
   const [scoreUrl, setScoreUrl] = useState('')
   const [reportUrl, setReportUrl] = useState('')
+  // 已见文件名（useRef 而非 state）：directory 上传对每个文件触发一次 beforeUpload，
+  // 并发调用间共享同一集合——否则每次调用都基于旧 state 去重，几十份卷子被重复上传几十遍
+  const seenRef = useRef(new Set<string>())
 
   const onFiles = async (fileList: File[]) => {
     setUploading(true)
     try {
       const pending: File[] = []
-      const seen = new Set(files.map((f) => f.name)) // 与已上传去重
       for (const f of fileList) {
-        if (seen.has(f.name)) continue // 同名文件只上传一次（重复选文件夹/子目录递归）
-        seen.add(f.name)
+        if (seenRef.current.has(f.name)) continue
+        seenRef.current.add(f.name) // 先占位：并发调用共享同一 ref，同一文件只会上传一次
         pending.push(f)
       }
       const uploaded: { file_id: string; name: string }[] = []
@@ -596,8 +598,12 @@ function GradeCard() {
         const results = await Promise.all(batch.map((f) => uploadSheet(f)))
         results.forEach((r, j) => {
           const name = batch[j].name
-          if (r.ok && r.file_id) uploaded.push({ file_id: r.file_id, name })
-          else failed.push(`${name}（${r.error || '上传失败'}）`)
+          if (r.ok && r.file_id) {
+            uploaded.push({ file_id: r.file_id, name })
+          } else {
+            failed.push(`${name}（${r.error || '上传失败'}）`)
+            seenRef.current.delete(name) // 失败可重试：释放占位
+          }
         })
       }
       if (uploaded.length) {
@@ -608,11 +614,8 @@ function GradeCard() {
           return Array.from(byName.values())
         })
         message.success(`已上传 ${uploaded.length} 份答题卷（重复文件已跳过）`)
-      } else {
-        message.info('没有新文件（已上传过）')
-      }
-      if (failed.length) {
-        message.error(`以下文件上传失败（${failed.length} 份）：${failed.slice(0, 3).join('；')}${failed.length > 3 ? '…' : ''}`)
+      } else if (pending.length) {
+        message.error(`上传失败（${failed.length} 份）：${failed.slice(0, 3).join('；')}${failed.length > 3 ? '…' : ''}`)
       }
     } finally {
       setUploading(false)
@@ -709,8 +712,10 @@ function GradeCard() {
             accept=".md,.txt,.docx"
             disabled={uploading || loading}
             showUploadList={false}
-            beforeUpload={(_file, fileList) => {
-              void onFiles(fileList.map((f) => f as unknown as File))
+            beforeUpload={(file) => {
+              // directory 模式对每个文件触发一次 beforeUpload（fileList 恒为全量）——
+              // 只处理当前这一个文件，去重由 onFiles 的共享 ref 兜底
+              void onFiles([file as unknown as File])
               return false
             }}
           >
@@ -724,7 +729,10 @@ function GradeCard() {
                   {f.name}
                 </div>
               ))}
-              <Button size="small" type="link" className="!p-0" onClick={() => setFiles([])}>
+              <Button size="small" type="link" className="!p-0" onClick={() => {
+                setFiles([])
+                seenRef.current.clear()
+              }}>
                 清空
               </Button>
             </div>

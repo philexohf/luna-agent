@@ -67,7 +67,8 @@ export function loadTheme(): ThemeName {
 
 /* ── 背景定制（对齐旧版 bgColor/bgImg/bgOpacity，v2.16）──
    实现为 CSS 变量覆盖：inline style 注入 documentElement，
-   优先级高于任何主题定义，因此跨主题切换持久生效。 */
+   优先级高于任何主题定义。背景颜色在切换主题时被还原为主题默认
+   （见 store/ui.ts setTheme），图案/透明度为内容定制不随主题重置。 */
 export interface BgOverride {
   color?: string // 背景色（覆盖 --bg）
   img?: string // 背景图案文件名（assets/bg 下，不含扩展名），undefined = 无图案

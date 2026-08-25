@@ -24,6 +24,19 @@ applyTheme(initialTheme)
 const initialBg = loadBg()
 applyBg(initialBg)
 
+/** 应用主题并还原外观：清除自定义背景颜色覆盖（--bg 回落到新主题默认）；
+ *  背景图案/透明度属内容定制，不随主题重置。 */
+function themeWithResetColor(target: ThemeName, state: UIState): Partial<UIState> {
+  applyTheme(target)
+  const next: Partial<UIState> = { theme: target }
+  if (state.bg.color) {
+    const nextBg = { ...state.bg, color: undefined }
+    saveBg(nextBg)
+    next.bg = nextBg
+  }
+  return next
+}
+
 export const useUIStore = create<UIState>((set) => ({
   style: 'luna',
   phase: 'plan',
@@ -34,8 +47,10 @@ export const useUIStore = create<UIState>((set) => ({
   setPhase: (phase) => set({ phase }),
   setBusy: (busy) => set({ busy }),
   setTheme: (theme) => {
-    applyTheme(theme)
-    set({ theme })
+    set((state) => {
+      if (theme === state.theme) return state
+      return themeWithResetColor(theme, state) as UIState
+    })
   },
   setBg: (bg) => {
     saveBg(bg)

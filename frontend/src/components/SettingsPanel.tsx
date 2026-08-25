@@ -207,7 +207,8 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           onChange={(v) => setTheme(v)}
           options={THEMES.map((t) => ({ value: t, label: themeLabel(t) }))}
         />
-        {/* 背景定制（对齐旧版 bgColor/bgImg/bgOpacity）：CSS 变量覆盖层，跨主题持久 */}
+        {/* 背景定制（对齐旧版 bgColor/bgImg/bgOpacity）：CSS 变量覆盖层；
+            切换主题时背景颜色还原为主题默认，图案/透明度不随主题重置 */}
         <div className="flex items-center gap-2">
           <Typography.Text type="secondary" className="w-16 flex-none text-xs">
             背景颜色
