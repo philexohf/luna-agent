@@ -161,7 +161,7 @@ class TestToolsIntegration:
     """engine/tools.py 的 _resolve_path 与 run 工具路径拦截。"""
 
     def test_resolve_path_traversal_rejected(self, tmp_path):
-        from luna_agent.teaching.tools import _resolve_path
+        from luna_agent.engine.tools import _resolve_path
 
         root = str(tmp_path / "workspace")
         os.makedirs(root, exist_ok=True)
@@ -169,7 +169,7 @@ class TestToolsIntegration:
             _resolve_path(root, "../outside.txt")
 
     def test_resolve_path_symlink_escape_rejected(self, tmp_path):
-        from luna_agent.teaching.tools import _resolve_path
+        from luna_agent.engine.tools import _resolve_path
 
         root = tmp_path / "workspace"
         root.mkdir()

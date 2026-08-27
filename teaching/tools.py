@@ -13,14 +13,14 @@ from typing import Any, Callable
 
 # 学科专用实现在本包（teaching/）——引擎不携带学科知识。
 # 统一用包前缀导入（与 cli/server/测试一致），不依赖项目根在 sys.path 的隐式前提
-from luna_agent.engine.tools import (  # noqa: F401 —— re-export（教学层是消费方的事实入口）
+# 注（v2.27 接缝契约）：引擎私有符号（_approval_family/_resolve_path 等）不再 re-export
+# 中转——消费方（测试/工具）直连 engine.tools，教学层不做引擎的"事实入口"
+from luna_agent.engine.tools import (  # noqa: F401 —— 常量与框架类 re-export（组合工厂的公开面）
     MAX_GREP_FILES,
     MAX_GREP_MATCHES,
     MAX_READ_LINES,
     TodoList,
     Tool,
-    _approval_family,
-    _resolve_path,
     make_engine_tools,
     set_tool_cancel,
     tool_cancelled,

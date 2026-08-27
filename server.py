@@ -64,8 +64,7 @@ from luna_agent.teaching.grade_analysis import (
 from luna_agent.teaching.lesson_plan import build_plan_prompt, wrap_lesson_plan
 from luna_agent.teaching.exam_builder import build_exam
 from luna_agent.teaching.exam_template import (
-    collect_materials, generate_questions, load_spec, write_answer, write_exam,
-    _normalize_scores,
+    collect_materials, generate_questions, load_spec, normalize_scores, write_answer, write_exam,
 )
 from luna_agent.teaching.lesson_plan_template import (
     collect_plan_materials, generate_plan, generate_plan_free, load_plan_spec,
@@ -1166,7 +1165,7 @@ def toolbox_exam_template_generate(req: ExamTemplateGenerateRequest) -> dict:
     ok, data, gen_err = generate_questions(agent.llm, spec, materials)
     if not ok:
         return {"ok": False, "error": gen_err}
-    _normalize_scores(data, spec)  # 100 分约束（模板注分=权威；空模板按比例归一）
+    normalize_scores(data, spec)  # 100 分约束（模板注分=权威；空模板按比例归一）
     sections = data["sections"]
     if any(not s.get("questions") for s in sections):
         return {"ok": False, "error": "部分分节没有生成题目，请重试"}

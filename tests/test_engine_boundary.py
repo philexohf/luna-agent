@@ -9,6 +9,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -61,3 +63,55 @@ def test_engine_import_direction():
         "engine 层反向依赖教学应用层，违例:\n"
         + "\n".join(f"  {p}:{ln} → import {mod}" for p, ln, mod in offenders)
     )
+
+
+def test_teaching_not_reexport_engine_privates():
+    """v2.27 接缝契约：教学层不得 re-export 引擎私有符号（_ 前缀）——
+    消费方（测试/工具）直连 engine，teaching 不做引擎的"事实入口"中转。"""
+    src = (_ROOT / "teaching" / "tools.py").read_text(encoding="utf-8")
+    pattern = re.compile(r"^\s*(?:from|import)\s+luna_agent\.engine\b[^\n]*\b_[A-Za-z]\w*", re.M)
+    offenders = [m.group(0).strip()[:100] for m in pattern.finditer(src)]
+    assert not offenders, f"teaching/tools.py 中转引擎私有符号:\n" + "\n".join(offenders)
+
+
+def test_stepresult_public_alias_same_object():
+    """v2.27：公开名 StepResult 与兼容别名 _StepResult 是同一类型。"""
+    from luna_agent.engine.agent import StepResult, _StepResult
+
+    assert StepResult is _StepResult
+
+
+class TestAssemblyContract:
+    """v2.27 接缝契约显式化：install_builtin_hook 装配层特权入口。"""
+
+    def _agent(self, tmp_path, monkeypatch):
+        import luna_agent.teaching.agent as agent_mod
+
+        monkeypatch.setattr(agent_mod, "agent_root", lambda: str(tmp_path / "agent_root"))
+        from luna_agent.teaching.agent import TeachingAgent
+
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+        return TeachingAgent(
+            project_root=str(tmp_path / "proj"),
+            config_path=str(tmp_path / "nonexistent.yaml"),
+            fresh=True,
+        )
+
+    def test_install_builtin_accepts_protected_names(self, tmp_path, monkeypatch):
+        agent = self._agent(tmp_path, monkeypatch)
+
+        def reflect(step, idx):
+            return None
+
+        agent.install_builtin_hook("post", "reflect", reflect)
+        assert agent._step_hooks_post["reflect"] is reflect
+
+    def test_install_builtin_rejects_non_protected(self, tmp_path, monkeypatch):
+        agent = self._agent(tmp_path, monkeypatch)
+        with pytest.raises(ValueError):
+            agent.install_builtin_hook("post", "my-hook", lambda *a: None)
+
+    def test_add_step_hook_still_rejects_protected(self, tmp_path, monkeypatch):
+        agent = self._agent(tmp_path, monkeypatch)
+        with pytest.raises(ValueError):
+            agent.add_step_hook("post", lambda *a: None, name="reflect")

@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from luna_agent.teaching.exam_template import (
-    _extract_json, _normalize_scores, collect_materials, generate_questions,
+    _extract_json, normalize_scores, collect_materials, generate_questions,
     load_spec, write_answer, write_exam,
 )
 
@@ -128,14 +128,14 @@ class TestJsonExtract:
 class TestScoreNormalize:
     def test_already_100(self):
         data = {"sections": [{"score_total": 40}, {"score_total": 60}]}
-        _normalize_scores(data)
+        normalize_scores(data)
         assert sum(s["score_total"] for s in data["sections"]) == 100
 
     def test_scale_to_100_blank_template(self, tmp_path):
         """空模板（无分值注）→ 按比例归一 100。"""
         spec = load_spec(_make_blank_template(tmp_path / "blank.docx"))
         data = {"sections": [{"score_total": 33}, {"score_total": 17}]}
-        _normalize_scores(data, spec)
+        normalize_scores(data, spec)
         assert sum(s["score_total"] for s in data["sections"]) == 100
         assert all(s["score_total"] >= 1 for s in data["sections"])
 
@@ -143,7 +143,7 @@ class TestScoreNormalize:
         """模板注有分值但合计≠100 → 按比例缩放至 100（18+22=40 → 45+55）。"""
         spec = load_spec(_make_sample_template(tmp_path / "s.docx"))
         data = {"sections": [{"score_total": 18}, {"score_total": 22}]}
-        _normalize_scores(data, spec)
+        normalize_scores(data, spec)
         assert sum(s["score_total"] for s in data["sections"]) == 100
         assert [s["score_total"] for s in data["sections"]] == [45, 55]
 
@@ -151,12 +151,12 @@ class TestScoreNormalize:
         """模板合计正好 100 → 原样保留。"""
         spec = load_spec(_make_blank_template(tmp_path / "b.docx"))
         data = {"sections": [{"score_total": 30}, {"score_total": 70}]}
-        _normalize_scores(data, spec)
+        normalize_scores(data, spec)
         assert [s["score_total"] for s in data["sections"]] == [30, 70]
 
     def test_scale_uses_llm_scores_without_spec(self):
         data = {"sections": [{"score_total": 33}, {"score_total": 17}]}
-        _normalize_scores(data)
+        normalize_scores(data)
         assert sum(s["score_total"] for s in data["sections"]) == 100
 
 
@@ -195,7 +195,7 @@ class TestWriteDocx:
     def test_exam_and_answer_roundtrip(self, tmp_path):
         spec = load_spec(_make_sample_template(tmp_path / "sample.docx"))
         data = _fake_data()
-        _normalize_scores(data, spec)
+        normalize_scores(data, spec)
         exam_out = tmp_path / "exam.docx"
         answer_out = tmp_path / "answer.docx"
         write_exam(spec, data["sections"], exam_out)

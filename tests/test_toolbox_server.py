@@ -203,6 +203,42 @@ def test_upload_batch_delete_empty(monkeypatch):
     assert resp["ok"] is False
 
 
+def test_exam_template_generate_normalizes_100(monkeypatch, tmp_path):
+    """v2.27 P0 回归锁：模板出卷端点生成成功路径必须执行 100 分归一化。
+
+    曾因改名 normalize_scores 时缩进错位（调用落入 if not ok: 块内 return 之后、
+    不可达），100 分约束静默失效——单测函数本身测不到端点链，本用例在端点层锁定。
+    """
+    from types import SimpleNamespace
+
+    fake = _fake_agent()
+    monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
+    monkeypatch.setattr(server_mod, "_is_privileged", lambda u: True)
+    monkeypatch.setattr(server_mod, "_template_orig", lambda fid: (True, "", Path(tmp_path / "t.docx")))
+    spec = SimpleNamespace(sections=[
+        SimpleNamespace(title="一、选择题", type="choice", score_total=12, count=2),
+        SimpleNamespace(title="二、简答题", type="essay", score_total=6, count=1),
+    ])
+    monkeypatch.setattr(server_mod, "load_spec", lambda path: spec)
+    monkeypatch.setattr(server_mod, "collect_materials", lambda up_dir, ids: "教学资料文本")
+    data_18 = {"sections": [
+        {"title": "一、选择题", "score_total": 12, "questions": [{"question": "q1", "answer": "a1"}]},
+        {"title": "二、简答题", "score_total": 6, "questions": [{"question": "q2", "answer": "a2"}]},
+    ]}
+    monkeypatch.setattr(server_mod, "generate_questions", lambda llm, spec, materials: (True, data_18, ""))
+    monkeypatch.setattr(server_mod, "write_exam", Mock())
+    monkeypatch.setattr(server_mod, "write_answer", Mock())
+    gen = tmp_path / "generated"
+    gen.mkdir()
+    monkeypatch.setattr(server_mod, "_GENERATED_DIR", gen)
+
+    req = server_mod.ExamTemplateGenerateRequest(template_file_id="t1", material_file_ids=["m1"])
+    resp = server_mod.toolbox_exam_template_generate(req)
+    assert resp["ok"] is True
+    assert resp["total_score"] == 100, "端点生成成功必须归一化到 100 分"
+    assert sum(int(s["score_total"]) for s in resp["sections"]) == 100
+
+
 def test_resources_bg_list(monkeypatch, tmp_path):
     """v2.24：背景图案动态清单端点——列出 resources/bg/ 下 .png（新增图免改前端代码）。"""
     bg_dir = tmp_path / "resources" / "bg"

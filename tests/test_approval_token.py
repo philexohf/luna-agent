@@ -111,7 +111,7 @@ class TestApprovalToken:
 
 class TestApprovalFamily:
     def test_family_keys(self):
-        from luna_agent.teaching.tools import _approval_family
+        from luna_agent.engine.tools import _approval_family
 
         assert _approval_family("del 1.csv") == "del"
         assert _approval_family("del old.txt") == "del"

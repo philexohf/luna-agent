@@ -358,9 +358,9 @@ class TestReflectAnomaly:
         return agent
 
     def _hook(self, agent, tool_calls, run_failure, statuses):
-        from luna_agent.engine.agent import _StepResult
+        from luna_agent.engine.agent import StepResult
 
-        step = _StepResult(text="", tool_calls=tool_calls, run_failure=run_failure,
+        step = StepResult(text="", tool_calls=tool_calls, run_failure=run_failure,
                            tool_results=[], tool_statuses=statuses)
         agent._reflect_hook(step, 0)
         return [m for m in agent.messages

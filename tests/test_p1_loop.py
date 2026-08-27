@@ -246,9 +246,9 @@ class TestFinalizeTurnExhausted:
     """收尾策略回归：无工具时文本恰好落一次历史；cancel 后不浪费纯文本请求。"""
 
     def _mk_step(self):
-        from luna_agent.teaching.agent import _StepResult
+        from luna_agent.engine.agent import StepResult
 
-        return _StepResult(text="上一步文本", tool_calls={}, run_failure=None, finish_reason="tool_calls")
+        return StepResult(text="上一步文本", tool_calls={}, run_failure=None, finish_reason="tool_calls")
 
     def test_pure_text_finalize_appends_once(self, tmp_path, monkeypatch):
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
@@ -266,7 +266,7 @@ class TestFinalizeTurnExhausted:
         """收尾轮执行完工具后已取消 → 不再发起纯文本第二次请求。"""
         import threading
 
-        from luna_agent.teaching.agent import _StepResult
+        from luna_agent.engine.agent import StepResult
         from luna_agent.teaching.tools import Tool
 
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
@@ -295,7 +295,7 @@ class TestFinalizeTurnExhausted:
 
         llm = ScriptedWithCancel()
         agent.llm = llm
-        step = _StepResult(text="", tool_calls={}, run_failure=None, finish_reason="tool_calls")
+        step = StepResult(text="", tool_calls={}, run_failure=None, finish_reason="tool_calls")
         result = agent._finalize_turn_exhausted(
             step, 0, lambda _: None, lambda *_: None, None, None, lambda _: None, ev,
         )

@@ -27,7 +27,7 @@ from .session import create_session_manager, migrate_legacy_sessions
 from luna_agent.engine.snapshot import SnapshotManager
 from luna_agent.engine.state import AgentState, TaskStateMachine
 from .tools import TodoList, Tool, make_tools  # 组合工厂（通用+教学，P7 正典位置）
-from luna_agent.engine.agent import AgentCore, _StepResult
+from luna_agent.engine.agent import AgentCore, StepResult
 
 
 class TeachingAgent(AgentCore):
@@ -216,9 +216,9 @@ class TeachingAgent(AgentCore):
         self.system_prompt = self._build_system_prompt()
         # 显式任务状态机（就业向：多步骤任务状态管理）
         self.state_machine = TaskStateMachine(self._phase_to_state())
-        # 策略 post hooks（reflect 自检 / rollback 回滚）
-        self._step_hooks_post["reflect"] = self._reflect_hook
-        self._step_hooks_post["rollback"] = self._rollback_hook
+        # 策略 post hooks（reflect 自检 / rollback 回滚）——框架保留名，走装配层特权入口
+        self.install_builtin_hook("post", "reflect", self._reflect_hook)
+        self.install_builtin_hook("post", "rollback", self._rollback_hook)
         # 会话自动保存/恢复（v2.5）：每轮对话落盘滚动会话，重启后恢复上下文
         self.autosave_enabled = bool(session_cfg.get("autosave", True))
         if self.autosave_enabled and not fresh:
@@ -662,7 +662,7 @@ class TeachingAgent(AgentCore):
 
     # ---------- 策略 post hooks（reflect / rollback）----------
 
-    def _reflect_hook(self, step: _StepResult, _turn_idx: int) -> None:
+    def _reflect_hook(self, step: StepResult, _turn_idx: int) -> None:
         """post hook：执行自检（v3.1）——execute 阶段每步后内部复盘。
 
         frequency 档位（config reflect.frequency）：
@@ -727,7 +727,7 @@ class TeachingAgent(AgentCore):
             ),
         })
 
-    def _rollback_hook(self, step: _StepResult, _turn_idx: int) -> None:
+    def _rollback_hook(self, step: StepResult, _turn_idx: int) -> None:
         """post hook：快照自动回滚（v3）——edit/write 后 run 失败时恢复文件。"""
         if not step.run_failure:
             return

@@ -13,6 +13,19 @@
   - tools 属性（抽象）、system_prompt 属性
   - _persist_turn / _on_turn_start / _on_turn_end / _on_context_reset / _on_chain_end
   - _on_confirm_enter / _on_confirm_exit / _trace_event / _phase_denied_message
+
+── 接缝契约（Assembly Contract，v2.27 显式化）──
+引擎的稳定接口 = 公开方法 + 下列三类接缝，其余均为内部实现。
+  1. 模板方法钩子（一级接缝，子类覆写，默认 no-op）：
+     _persist_turn / _on_turn_start / _on_turn_end / _on_context_reset / _on_chain_end /
+     _on_confirm_enter / _on_confirm_exit / _trace_event / _phase_denied_message
+  2. 装配层特权（二级接缝，by design 只给装配层）：
+     - install_builtin_hook(when, name, fn)：注册框架保留 hook
+       （reflect/rollback/audit，_PROTECTED_HOOK_NAMES）——add_step_hook 对这些名字拒绝，
+       装配层必须走本入口，不得直写 _step_hooks_pre/_step_hooks_post 字典；
+     - _trim_history(allow_llm=False)：恢复会话路径裁剪（只裁剪不 LLM 压缩）。
+  3. 数据契约：StepResult（step hook 回调参数类型；字段变更须同步装配层——
+     兼容别名 _StepResult 保留至无消费方）。
 """
 
 from __future__ import annotations
@@ -59,8 +72,12 @@ def _is_chain_command(user_message: str, phrase: str) -> bool:
 
 
 @dataclass
-class _StepResult:
-    """单个 step（1 次 LLM 请求 + 其工具执行）的结果。"""
+class StepResult:
+    """单个 step（1 次 LLM 请求 + 其工具执行）的结果。
+
+    接缝契约类型（v2.27 公开化）：step hook 回调参数——字段变更须同步装配层
+    （teaching 的 reflect/rollback 钩子签名依赖本类型）。
+    """
 
     text: str
     tool_calls: dict[int, dict[str, Any]]
@@ -74,6 +91,10 @@ class _StepResult:
             self.tool_results = []
         if self.tool_statuses is None:
             self.tool_statuses = []
+
+
+# 兼容别名（v2.27 公开化前的旧名；保留至无消费方后删除）
+_StepResult = StepResult
 
 
 class AgentCore:
@@ -144,7 +165,7 @@ class AgentCore:
         self._chat_lock = threading.Lock()
         # 主循环 hook + 热插拔（命名注册表）：pre = 请求前（返回纠正文本则注入）；post = step 完成后
         self._step_hooks_pre: dict[str, Callable[[int], str | None]] = {}
-        self._step_hooks_post: dict[str, Callable[[_StepResult, int], None]] = {}
+        self._step_hooks_post: dict[str, Callable[[StepResult, int], None]] = {}
 
         self.max_history_chars = int(max_history_chars)
         self.compression_enabled = bool(compression_enabled)
@@ -463,6 +484,20 @@ class AgentCore:
         key = self._hook_key(fn, name, target)
         target[key] = fn
         return lambda: (target.pop(key, None) is not None) if target.get(key) is fn else False
+
+    def install_builtin_hook(self, when: str, name: str, fn: Callable[..., Any]) -> None:
+        """装配层特权入口（v2.27 接缝契约显式化）：安装框架保留 hook
+        （reflect/rollback/audit）。仅装配层调用；其他名字一律拒绝——
+        热插拔注册请走 add_step_hook（对保留名同样拒绝）。
+        """
+        if name not in _PROTECTED_HOOK_NAMES:
+            raise ValueError(f"install_builtin_hook 仅接受框架保留名 {_PROTECTED_HOOK_NAMES}，收到: {name}")
+        if when == "pre":
+            self._step_hooks_pre[name] = fn
+        elif when == "post":
+            self._step_hooks_post[name] = fn
+        else:
+            raise ValueError(f"未知 hook 阶段: {when}（可选 pre / post）")
 
     def remove_step_hook(self, when: str, name: str) -> bool:
         """运行时卸载 step hook。内置名受保护。"""
@@ -1171,7 +1206,7 @@ class AgentCore:
         turn_idx: int,
         cancel_event: threading.Event | None = None,
         on_image: Callable[[str, list[str]], None] | None = None,
-    ) -> "_StepResult":
+    ) -> "StepResult":
         """一个 step = 纠正 claim + 一次 LLM 请求 + assistant 落历史 + 工具执行（若有）。"""
         if self._pending_correction:
             self._inject_correction(self._pending_correction)
@@ -1188,7 +1223,7 @@ class AgentCore:
             self._inject_correction("\n".join(corrections))
         tool_calls, text, finish_reason, reasoning = self._stream_turn_recover(on_text, on_reason=on_reasoning, cancel_event=cancel_event)
         if cancel_event is not None and cancel_event.is_set():
-            return _StepResult(text="", tool_calls={}, run_failure=None)
+            return StepResult(text="", tool_calls={}, run_failure=None)
         incomplete = [k for k, v in tool_calls.items() if not (v["id"] and v["name"])]
         if incomplete:
             self.logger.warning(
@@ -1215,7 +1250,7 @@ class AgentCore:
             # 取本 step 落历史的 tool 消息全文（摘要会被截断，outcome 标记在尾部不能被切掉）
             tool_results = [m["content"] for m in self.messages[before:]
                             if m.get("role") == "tool" and isinstance(m.get("content"), str)]
-        return _StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure,
+        return StepResult(text=text, tool_calls=tool_calls, run_failure=run_failure,
                            finish_reason=finish_reason, tool_results=tool_results,
                            tool_statuses=tool_statuses)
 
@@ -1418,7 +1453,7 @@ class AgentCore:
                 self.clear_chain()
 
     def _finalize_turn_exhausted(
-        self, step: _StepResult, turn_idx: int,
+        self, step: StepResult, turn_idx: int,
         on_text: Callable[[str], None],
         on_tool_cb: Callable[[str, str, str, str], None],
         on_todo: Callable[[list[dict]], None] | None,

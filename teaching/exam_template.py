@@ -283,8 +283,8 @@ def _validate_sections(data: dict[str, Any], spec: TemplateSpec) -> tuple[bool, 
     return True, ""
 
 
-def _normalize_scores(data: dict[str, Any], spec: "TemplateSpec | None" = None) -> None:
-    """100 分约束。
+def normalize_scores(data: dict[str, Any], spec: "TemplateSpec | None" = None) -> None:
+    """100 分约束（v2.27 公开化：server 层跨层调用——Web 层直连教学层公开接口）。
 
     - 模板各节注有分值（「共N分」）→ 以模板分值为基准：合计正好 100 时原样保留；
       合计 ≠100 时按比例缩放至 100（round + 尾差修正到最后一节）。
@@ -303,6 +303,10 @@ def _normalize_scores(data: dict[str, Any], spec: "TemplateSpec | None" = None) 
     diff = 100 - sum(int(s["score_total"]) for s in sections)
     if diff:
         sections[-1]["score_total"] = max(1, int(sections[-1]["score_total"]) + diff)
+
+
+# 兼容别名（v2.27 公开化前的旧名；保留至无消费方后删除）
+_normalize_scores = normalize_scores
 
 
 def generate_questions(llm: Any, spec: TemplateSpec, materials_text: str,
