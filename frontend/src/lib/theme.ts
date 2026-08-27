@@ -50,6 +50,21 @@ export function antdTokens(): ThemeConfig {
   }
 }
 
+/** 主题明暗判定（v2.27 修复花信黑字）：按当前 --bg 的感知亮度自动判定，
+ *  取代硬编码浅色清单（新增主题漏同步 = 同类 bug 的源头）。
+ *  背景色自定义覆盖（applyBg 注入 inline --bg）同样生效——自定义浅色底自动走浅色算法。 */
+export function isLightTheme(): boolean {
+  const css = getComputedStyle(document.documentElement)
+  const bg = css.getPropertyValue('--bg').trim() || '#0f1117'
+  const m = bg.match(/^#([0-9a-fA-F]{6})$/)
+  if (!m) return false
+  const hex = m[1]
+  const r = parseInt(hex.slice(0, 2), 16)
+  const g = parseInt(hex.slice(2, 4), 16)
+  const b = parseInt(hex.slice(4, 6), 16)
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5
+}
+
 export function applyTheme(name: ThemeName) {
   document.documentElement.dataset.theme = name
   try {
