@@ -442,6 +442,25 @@ class TestLoopBackPrimitive:
         assert "loop_back()" in tools["render"].description
 
 
+class TestWriteExtGuard:
+    """v2.27 审核 ②：write 工具禁止创建无扩展名文件（.env/Dockerfile 类）。"""
+
+    def test_extensionless_write_rejected(self, tmp_path):
+        from luna_agent.engine.tools import make_engine_tools
+
+        tools = {t.name: t for t in make_engine_tools(str(tmp_path))}
+        for name in (".env", "Dockerfile", "Makefile"):
+            out = tools["write"].handler({"path": name, "content": "x"})
+            assert "禁止创建此类型文件" in out, name
+
+    def test_normal_ext_unaffected(self, tmp_path):
+        from luna_agent.engine.tools import make_engine_tools
+
+        tools = {t.name: t for t in make_engine_tools(str(tmp_path))}
+        out = tools["write"].handler({"path": "a.py", "content": "x"})
+        assert "已创建文件" in out
+
+
 class TestCompressionRecallHarness:
     """L6 压缩召回评测 harness（hermes evals/compaction 教学版简化）：金标事实抽取/判分。"""
 

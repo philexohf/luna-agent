@@ -313,6 +313,8 @@ def make_engine_tools(
         """受保护清单判定：返回拒绝原因文本；未命中返回 None。
 
         单一事实来源（v2.26 评审发现 5）：edit/write 共用——原两处逐字重复。
+        匹配语义（v2.27 注释对齐）：路径段**精确匹配**（guard_rel.split(os.sep)），
+        非子串——`data_analysis` 不会被 `data` 拦截；勿误以为子串匹配而放松清单。
         """
         guard_rel = _guard_rel(path)
         if guard_rel is not None and any(
@@ -552,8 +554,10 @@ def make_engine_tools(
         if guard_err:
             return guard_err
         ext = os.path.splitext(path)[1].lower()
-        if ext and ext not in editable_exts:
-            return f"禁止创建此类型文件（{ext}）。可创建类型: {', '.join(editable_exts)}"
+        if ext not in editable_exts:
+            # 空扩展名同样拒绝（v2.27 审核 ②）：.env/Dockerfile 等无扩展名文件
+            # 不在 editable 清单，也常不在受保护清单——一律禁止创建
+            return f"禁止创建此类型文件（{ext or '(无扩展名)'}）。可创建类型: {', '.join(editable_exts)}"
         if os.path.exists(path):
             return f"文件已存在: {args['path']}（如需修改请用 edit 工具）"
         if interactive_confirm and confirm and not confirm("write", args):
@@ -687,7 +691,7 @@ def make_engine_tools(
         Tool(
             name="write",
             description="创建新文件（自动创建父目录）。仅执行阶段可用。文件已存在时拒绝（改用 edit）。"
-            "可创建类型: .py/.yaml/.yml/.md/.txt/.json。",
+            "可创建类型: .py/.yaml/.yml/.md/.txt/.json（无扩展名文件禁止创建）。",
             parameters={
                 "path": {"type": "string", "description": "相对于项目根的文件路径"},
                 "content": {"type": "string", "description": "要写入的文件内容"},
