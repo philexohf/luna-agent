@@ -102,9 +102,9 @@ def ishtar() -> Image.Image:
 
 
 def ostara() -> Image.Image:
-    """春日：柔粉→嫩绿渐变 + 绿粉花瓣。"""
-    img = v_gradient((255, 232, 240), (224, 240, 226))
-    radial_glow(img, W * 0.68, H * 0.32, 480, (233, 168, 190), 0.3)
+    """春日：饱和柔粉→嫩绿渐变 + 绿粉花瓣。"""
+    img = v_gradient((255, 214, 230), (230, 240, 230))
+    radial_glow(img, W * 0.68, H * 0.32, 480, (233, 168, 190), 0.32)
     d = ImageDraw.Draw(img, "RGBA")
     petals = [
         (0.68, 0.32, 30, (233, 150, 178, 220)), (0.6, 0.24, 18, (233, 168, 190, 180)),
@@ -119,7 +119,7 @@ def ostara() -> Image.Image:
             px, py = W * cx + r * 0.9 * math.cos(a), H * cy + r * 0.9 * math.sin(a)
             d.ellipse([px - r * 0.55, py - r * 0.55, px + r * 0.55, py + r * 0.55], fill=col)
         d.ellipse([W * cx - r * 0.35, H * cy - r * 0.35, W * cx + r * 0.35, H * cy + r * 0.35],
-                  fill=(252, 244, 240, 220))
+                  fill=(255, 214, 230, 255))
     # 绿叶点
     for gx, gy, gr in ((0.14, 0.66, 26), (0.22, 0.78, 20), (0.1, 0.86, 16), (0.86, 0.7, 22)):
         d.ellipse([W * gx - gr, H * gy - gr, W * gx + gr, H * gy + gr], fill=(77, 161, 92, 160))

@@ -78,11 +78,11 @@ html[data-theme="ishtar"] {
 }
 
 html[data-theme="ostara"] {
-  --bg: #ffebf2;        /* 春日：柔粉底 */
-  --panel: #fff5f9;
-  --border: #f0d6e0;
-  --text: #4a3341;      /* 深梅子 */
-  --dim: #9c818d;
+  --bg: #ffc9dd;        /* 春日：饱和柔粉底（浅色系） */
+  --panel: #ffdbe9;
+  --border: #f5b7cd;
+  --text: #4a2a3a;      /* 深梅子（粉底对比度） */
+  --dim: #a06a83;
   --accent: #4da15c;    /* 嫩绿 */
   --plan: #e2709d;      /* 粉 */
   --execute: #2f8f5b;   /* 深绿 */
