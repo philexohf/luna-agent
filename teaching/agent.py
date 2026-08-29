@@ -162,10 +162,16 @@ class TeachingAgent(AgentCore):
         )
         self.rag = None
         if bool(rag_cfg.get("enabled", True)) and has_rag_docs:
+            # 本地模型目录（如 weights/bge-small-zh-v1.5）按 agent_root 解析，兼容任意 CWD；
+            # 非本地路径（HF repo id，如 BAAI/...）保持不变走 HF 缓存
+            model_name = rag_cfg.get("model", "BAAI/bge-small-zh-v1.5")
+            local_model = os.path.join(self.agent_root, model_name)
+            if os.path.isdir(local_model):
+                model_name = local_model
             self.rag = KnowledgeBase(
                 self.agent_root,
                 rag_dir=rag_cfg.get("dir", "RAG"),
-                model_name=rag_cfg.get("model", "BAAI/bge-small-zh-v1.5"),
+                model_name=model_name,
                 top_k=int(rag_cfg.get("top_k", 4)),
                 chunk_max=int(rag_cfg.get("chunk_max", 1200)),
                 chunk_overlap=int(rag_cfg.get("chunk_overlap", 100)),

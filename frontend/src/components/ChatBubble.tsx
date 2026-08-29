@@ -22,7 +22,7 @@ export function ChatBubble({
   if (role === 'user') {
     return (
       <div className="flex justify-end gap-2.5">
-        <div className="max-w-[80%] rounded-2xl rounded-br-md border border-accent/30 bg-accent/15 px-3.5 py-2.5 whitespace-pre-wrap">
+        <div className="bubble-user-bg bubble-user-text max-w-[80%] rounded-2xl rounded-br-md border border-accent/40 px-3.5 py-2.5 whitespace-pre-wrap">
           {children}
         </div>
         <img
@@ -52,7 +52,7 @@ export function ChatBubble({
         />
       )}
       <div
-        className={`max-w-[85%] rounded-2xl rounded-tl-sm border border-border bg-panel px-3.5 py-2.5 leading-7 ${
+        className={`max-w-[85%] rounded-2xl rounded-tl-sm border border-border bg-bubble px-3.5 py-2.5 leading-7 ${
           phase === 'plan' ? 'border-l-4 border-l-[color:var(--plan)]' : 'border-l-4 border-l-[color:var(--execute)]'
         } style-${style}`}
       >

@@ -90,7 +90,7 @@ function ProjectBadge({ projectRoot }: { projectRoot: string }) {
       }
     >
       <span
-        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-panel px-2.5 py-1 text-xs text-text hover:border-accent"
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-control px-2.5 py-1 text-xs text-text hover:border-accent"
         title="点击切换项目"
       >
         <FolderOutlined className="text-[#8fb3ff]" />
@@ -383,7 +383,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
               <Fragment key={i}>
                 {/* 思考内容独立折叠条（v2.26）：在气泡外、回答之前，「思考中 ›」收起，点击展开 */}
                 {m.role === 'assistant' && m.reasoning && m.reasoning.trim() ? (
-                  <details className="group w-fit max-w-[85%] rounded-lg border border-border/70 bg-panel/50">
+                  <details className="group w-fit max-w-[85%] rounded-lg border border-border/70 bg-bubble/50">
                     <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 px-3 py-1.5 text-xs text-dim hover:text-text [&::-webkit-details-marker]:hidden">
                       思考中
                       <span className="text-[10px] leading-none transition-transform duration-150 group-open:rotate-90">›</span>

@@ -30,6 +30,8 @@ rag_index/
 # Runtime artifacts
 logs/
 snapshots/
+# 本地 RAG embedding 模型下载（ModelScope 拉取，不入库；需自行下载）
+weights/
 
 # Docs
 notes/

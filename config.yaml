@@ -171,7 +171,7 @@ memory:
 rag:
   enabled: true
   dir: RAG
-  model: BAAI/bge-small-zh-v1.5
+  model: weights/bge-small-zh-v1.5   # 本地模型目录（相对 agent_root 解析）；缺省 BAAI/bge-small-zh-v1.5（HF 缓存）
   top_k: 4
   chunk_max: 1200
   chunk_overlap: 100

@@ -91,7 +91,7 @@ export function ChainPicker({
     <Popover trigger="click" open={open} onOpenChange={setOpen} content={content} title="教学链路">
       <button
         aria-label="教学链路"
-        className={`flex h-7 items-center gap-1 rounded-md border border-border bg-panel px-2 text-xs transition-colors hover:border-accent ${
+        className={`flex h-7 items-center gap-1 rounded-md border border-border bg-control px-2 text-xs transition-colors hover:border-accent ${
           activeName ? 'text-[color:var(--plan)]' : 'text-dim'
         }`}
       >
