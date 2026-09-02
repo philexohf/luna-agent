@@ -23,6 +23,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "temperature": 0.4,
         "max_tokens": 8192,
         "context_tokens": None,  # 覆盖模型上下文窗口（token）；None=按 provider 预设（deepseek 1M / kimi 8K 等）
+        "ollama_enabled": False,  # 本地 Ollama 是否在 Web 界面启用（跑本地模型很占资源，默认关；界面开关控制）
     },
     "agent": {
         "max_turns": 100,

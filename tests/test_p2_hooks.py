@@ -507,3 +507,27 @@ class TestReflectAnomaly:
                        if m["role"] == "system" and "执行自检" in str(m.get("content", "")))
         assert "…" in content, "长参数未截断"
         assert len(content) < 400, "摘要过长"
+
+
+class TestOllamaReasoningCompat:
+    """ollama/qwen3 OpenAI 兼容层思考字段（delta.reasoning）兼容（2026-09-01）。"""
+
+    def test_ollama_reasoning_collected(self, tmp_path, monkeypatch):
+        """delta.reasoning（ollama）应像 delta.reasoning_content（deepseek）一样被收集并透传。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        received: list[str] = []
+        chunk = _chunk(_delta(content="回答", reasoning="本地模型的思考链", tool_calls=None))
+        agent.llm = ScriptedLLM([[chunk]])
+        _, text, _, reasoning = agent._stream_turn(lambda _: None, on_reason=received.append)
+        assert text == "回答"
+        assert reasoning == "本地模型的思考链"
+        assert received == ["本地模型的思考链"]
+
+    def test_ollama_reasoning_persisted_in_history(self, tmp_path, monkeypatch):
+        """ollama 思考内容应落入 assistant 历史（reasoning_content 字段，供多轮回传/回显）。"""
+        agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
+        chunk = _chunk(_delta(content="回答", reasoning="思考链", tool_calls=None))
+        agent.llm = ScriptedLLM([[chunk]])
+        agent.chat("问题")
+        msg = next(m for m in agent.messages if m["role"] == "assistant" and m.get("content"))
+        assert msg.get("reasoning_content") == "思考链"

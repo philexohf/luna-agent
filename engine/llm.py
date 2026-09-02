@@ -42,6 +42,7 @@ class Route:
     supports_tools: bool = True
     usage_in_stream: bool = False  # 流式响应是否支持 stream_options.include_usage（token 计量）
     context_tokens: int = 128_000  # 上下文窗口（token）：agent 据此推导历史压缩上限，可用 llm.context_tokens 覆盖
+    api_key_optional: bool = False  # 本地服务（如 ollama）无需 API Key，空 Key 用占位符通过 SDK 校验
 
 
 _PRESET_ROUTES: dict[str, Route] = {
@@ -54,6 +55,11 @@ _PRESET_ROUTES: dict[str, Route] = {
     # 火山方舟（Ark，OpenAI 兼容 /api/v3）：模型可用 doubao-* 模型 ID 或接入点 ID（ep-*）；
     # usage_in_stream 保守关闭（Ark 对 stream_options.include_usage 支持不稳定——计量降级 0 token，请求计数正常）
     "volcengine": Route("volcengine", "https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-2-1-pro-260628", "ARK_API_KEY", context_tokens=256_000),
+    # 本地 Ollama（OpenAI 兼容 /v1）：默认走 127.0.0.1:11434，无需 API Key；
+    # 模型随 `ollama pull` 动态增加；context_tokens 对齐服务端 OLLAMA_CONTEXT_LENGTH=16384（2026-09-01 实测：
+    # 4096 窗口下角色设定在 prompt 开头先被截断导致模型失忆；16K 窗口 7.5GB 显存、8B 人设稳定）——
+    # 若再提升需同步改服务端 OLLAMA_CONTEXT_LENGTH 与本预设
+    "ollama": Route("ollama", "http://127.0.0.1:11434/v1", "qwen3:8b", "OLLAMA_API_KEY", context_tokens=16384, api_key_optional=True),
 }
 
 # 多模型 provider 的预设模型目录（(model_id, 显示标签)）——快速切换菜单展开多条目。
@@ -72,6 +78,9 @@ _PRESET_MODELS: dict[str, tuple[tuple[str, str], ...]] = {
         ("doubao-1-5-pro-32k-250115", "豆包1.5 Pro（32K）"),
         ("doubao-1-5-pro-256k-250115", "豆包1.5 Pro（256K）"),
         ("doubao-1-5-lite-32k-250115", "豆包1.5 Lite（32K）"),
+    ),
+    "ollama": (
+        ("qwen3:8b", "Qwen3 8B（本地·默认）"),
     ),
 }
 
@@ -139,6 +148,7 @@ class LLMConfig:
             supports_tools=preset.supports_tools,
             usage_in_stream=preset.usage_in_stream,
             context_tokens=self.context_tokens or preset.context_tokens,
+            api_key_optional=preset.api_key_optional,
         )
 
     def effective_base_url(self) -> str:
@@ -164,13 +174,16 @@ class LLMClient:
 
     def _ensure_client(self) -> OpenAI:
         if self._client is None:
+            route = self.config.resolve_route()
             api_key = self.config.effective_api_key()
-            if not api_key:
+            if not api_key and not route.api_key_optional:
                 raise RuntimeError(
                     "缺少 API Key。设置环境变量 "
-                    f"{self.config.resolve_route().api_key_env}，"
+                    f"{route.api_key_env}，"
                     "或通过 --provider/--api-key 指定。"
                 )
+            if not api_key:
+                api_key = route.id  # 免 Key 本地服务（如 ollama）无需真实密钥，占位通过 openai SDK 非空校验
             self._client = OpenAI(
                 api_key=api_key,
                 base_url=self.config.effective_base_url(),

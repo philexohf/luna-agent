@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -84,6 +85,12 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="GleamLM 露娜智能体")
 _config_path: str | None = None
 _base_overrides: dict = {}
+_ollama_enabled = False  # 本地 Ollama 是否在 Web 界面可选（跑本地模型很占资源，默认关）
+# 本地 Ollama 已安装模型枚举缓存（v2.28）：ollama list 经 HTTP /api/tags 动态获取，
+# 模型列表变化不频繁，TTL 缓存避免每次 /api/settings 都探测本地服务
+_ollama_models_cache: list[tuple[str, str]] = []
+_ollama_models_cache_at = 0.0
+_OLLAMA_MODELS_TTL = 30.0
 # 多学员（2026-08-16，ADR #19）：agent 池按 user_id 分实例；请求用户经 contextvar 传递
 # _agents_lock 防并发懒建竞态（同用户两请求同时 get_agent → 双实例分裂，2026-08-16 修复）
 _agents: dict[str, TeachingAgent] = {}
@@ -209,6 +216,10 @@ class ModelRequest(BaseModel):
     model: str | None = None
     base_url: str | None = None
     context_tokens: int | None = None
+
+
+class OllamaRequest(BaseModel):
+    enabled: bool
 
 
 def get_agent() -> TeachingAgent:
@@ -448,6 +459,34 @@ def delete_user(username: str, purge: int = 0) -> dict:
     return resp
 
 
+def _ollama_installed_models() -> tuple[tuple[str, str], ...]:
+    """本地 Ollama 已安装模型（HTTP /api/tags 枚举，name 即 id/label）。
+
+    服务不可达（未启动/超时）回退预设 qwen3:8b，不阻断 settings；
+    TTL 30s 缓存——模型列表变化不频繁，避免高频探测本地服务。
+    """
+    global _ollama_models_cache, _ollama_models_cache_at
+    now = time.monotonic()
+    if _ollama_models_cache and now - _ollama_models_cache_at < _OLLAMA_MODELS_TTL:
+        return tuple(_ollama_models_cache)
+    _ollama_models_cache = []
+    try:
+        with urlopen("http://127.0.0.1:11434/api/tags", timeout=2) as resp:
+            data = json.load(resp)
+        for m in data.get("models") or []:
+            name = (m.get("name") or "").strip()
+            if name:
+                _ollama_models_cache.append((name, name))
+    except Exception:  # 服务未启动/超时：回退预设，不阻断设置页
+        pass
+    _ollama_models_cache_at = now
+    if not _ollama_models_cache:
+        from luna_agent.engine.llm import _PRESET_MODELS  # 回退预设（qwen3:8b）
+
+        return _PRESET_MODELS.get("ollama", ())
+    return tuple(_ollama_models_cache)
+
+
 @app.get("/api/settings")
 def settings() -> dict:
     """设置页汇总：模型生效配置 / provider 目录 / API Key 状态 / 认证状态。外观设置走前端 localStorage。"""
@@ -462,21 +501,28 @@ def settings() -> dict:
             "model": route.model,
             "base_url": route.base_url,
             "context_tokens": route.context_tokens,
+            "ollama_enabled": _ollama_enabled,
             # 标题栏快速切换用的 provider 目录：has_api_key 标记该 provider 是否已配置密钥。
             # Key 按 provider 多槽存储——各存各的，或该 provider 专属环境变量存在。
             # 多模型 provider（如 deepseek flash/pro）带 models 列表。
+            # ollama 等本地免 Key provider（api_key_optional）视为可用；未启用的本地模型不列出。
+            # ollama 的 models 动态枚举本地已安装模型（ollama list），服务不可达回退预设。
             "providers": [
                 {
                     "id": r.id,
                     "model": r.model,
                     "context_tokens": r.context_tokens,
-                    "has_api_key": bool(saved_keys.get(r.id)) or bool(os.environ.get(r.api_key_env)),
-                    "models": [{"id": m, "label": lb} for m, lb in _PRESET_MODELS.get(r.id, ())],
+                    "has_api_key": r.api_key_optional or bool(saved_keys.get(r.id)) or bool(os.environ.get(r.api_key_env)),
+                    "models": [
+                        {"id": m, "label": lb}
+                        for m, lb in (_ollama_installed_models() if r.id == "ollama" else _PRESET_MODELS.get(r.id, ()))
+                    ],
                 }
                 for r in _PRESET_ROUTES.values()
+                if r.id != "ollama" or _ollama_enabled
             ],
         },
-        "has_api_key": bool(agent.llm.config.effective_api_key()),
+        "has_api_key": bool(agent.llm.config.effective_api_key()) or route.api_key_optional,
         "auth": {
             "enabled": _auth_mode == "enabled",
             "has_password": bool(_auth_password or _stored_password_hash),
@@ -503,6 +549,10 @@ def set_model(req: ModelRequest) -> dict:
     if _auth_mode == "enabled" and _user_store is not None and _user_store.has_admin() \
             and not _user_store.is_admin(_request_user.get()):
         return JSONResponse({"ok": False, "error": "仅管理员可切换模型"}, status_code=403)
+    # 本地 Ollama 未启用时禁止直切（v2.28）：界面列表已过滤 ollama，但 API 直调可绕过开关
+    # 造成「选中却被隐藏」悬空态——与 POST /api/ollama 的关闭回退构成闭环
+    if req.provider and str(req.provider).strip() == "ollama" and not _ollama_enabled:
+        return JSONResponse({"ok": False, "error": "本地 Ollama 未启用，请先在设置面板开启"}, status_code=400)
     old = get_agent()
     overrides: dict = {}
     if req.provider:
@@ -544,6 +594,58 @@ def set_model(req: ModelRequest) -> dict:
         "base_url": route.base_url,
         "context_tokens": route.context_tokens,
     }
+
+
+@app.post("/api/ollama")
+def set_ollama(req: OllamaRequest) -> dict:
+    """开关本地 Ollama：启用后在模型菜单可选；关闭时所有正选中 ollama 的 agent 回退默认 provider。
+
+    跑本地模型很占显存/内存，故默认关闭（config.yaml llm.ollama_enabled），运行时开关不落盘。
+    关闭是全局操作（本地模型消耗本机 GPU/显存）：逐用户回退，避免「选中却被隐藏」的悬空态。
+    """
+    global _ollama_enabled, _ollama_models_cache, _ollama_models_cache_at
+    # 多学员（v2.14）：本地模型占用本机资源且影响所有用户——仅管理员可开关（本地模式保持开放）
+    if _auth_mode == "enabled" and _user_store is not None and _user_store.has_admin() \
+            and not _user_store.is_admin(_request_user.get()):
+        return JSONResponse({"ok": False, "error": "仅管理员可开关本地 Ollama"}, status_code=403)
+    _ollama_enabled = bool(req.enabled)
+    if _ollama_enabled:
+        _ollama_models_cache.clear()  # 开启后立即重新枚举已安装模型，不吃旧缓存
+        _ollama_models_cache_at = 0.0
+    if not _ollama_enabled:
+        # 隐藏 ollama 但当前仍选中会陷入「选中却被隐藏」的悬空态：
+        # 回退配置默认 provider，且所有受影响的用户 agent 一并回退（不只操作者自身）
+        from luna_agent.teaching.config import load_config
+
+        default_provider = str(load_config(_config_path).get("llm").provider)
+        overrides = dict(_base_overrides.get("llm", {}))
+        overrides["provider"] = default_provider
+        overrides.pop("model", None)  # ollama 的模型名不适用于默认 provider
+        _base_overrides["llm"] = overrides
+        with _agents_lock:
+            victims = [
+                (uid, ag) for uid, ag in _agents.items()
+                if ag.llm.config.resolve_route().id == "ollama"
+            ]
+        rebuilt = []
+        for uid, ag in victims:
+            try:
+                new_agent = _build_agent(
+                    project_root=ag.project_root,
+                    phase=ag.phase,
+                    style=ag.style,
+                    api_key=None,
+                    user_id=uid,
+                )
+                if ag.rag_enabled:
+                    new_agent.enable_rag(True)
+                rebuilt.append((uid, new_agent))
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": f"回退默认模型失败: {e}"}
+        with _agents_lock:
+            for uid, new_agent in rebuilt:
+                _agents[uid] = new_agent
+    return {"ok": True, "ollama_enabled": _ollama_enabled}
 
 
 @app.post("/api/password")
@@ -621,7 +723,7 @@ def save_api_key(api_key: str, provider: str) -> None:
 
 
 def init_agent(args: argparse.Namespace) -> None:
-    global _config_path, _base_overrides, _approve_timeout, _user_store, _project_root
+    global _config_path, _base_overrides, _approve_timeout, _user_store, _project_root, _ollama_enabled
     global _auth_mode, _auth_password, _stored_password_hash, _auth_signer, _auth_token_ttl, _rate_limiter, _csp
     from luna_agent.teaching.config import load_config
 
@@ -630,6 +732,7 @@ def init_agent(args: argparse.Namespace) -> None:
     _project_root = args.project_root
     cfg = load_config(_config_path, overrides=None)
     _approve_timeout = float(cfg.get("permissions").get("approve_timeout", 120.0))
+    _ollama_enabled = bool(cfg.get("llm").get("ollama_enabled", False))
     if args.provider:
         _base_overrides["llm"] = {"provider": args.provider}
     if args.base_url:

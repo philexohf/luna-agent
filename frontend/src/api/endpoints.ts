@@ -7,6 +7,7 @@ export interface SettingsResponse {
     model: string
     base_url: string
     context_tokens: number
+    ollama_enabled: boolean
     providers: Array<{
       id: string
       model: string
@@ -109,6 +110,8 @@ export const endpoints = {
   reset: () => apiPost<{ ok: boolean }>('/api/reset', {}),
   setModel: (overrides: { provider?: string; model?: string; base_url?: string; context_tokens?: number }) =>
     apiPost<{ ok: boolean; error?: string; provider: string; model: string; base_url: string }>('/api/model', overrides),
+  setOllama: (enabled: boolean) =>
+    apiPost<{ ok: boolean; error?: string; ollama_enabled: boolean }>('/api/ollama', { enabled }),
   setKey: (api_key: string) =>
     apiPost<{ ok: boolean; error?: string; has_api_key?: boolean; model?: string; provider?: string }>(
       '/api/key',

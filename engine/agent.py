@@ -563,12 +563,14 @@ class AgentCore:
             if delta.content:
                 text_parts.append(delta.content)
                 on_text(delta.content)
-            # reasoning_content 无条件收集：deepseek 推理模型要求多轮对话原样回传，
-            # 否则 400 invalid_request_error（2026-08-20 实测 v4-flash 多轮工具调用触发）
-            if getattr(delta, "reasoning_content", None):
-                reasoning_parts.append(delta.reasoning_content)
+            # reasoning 双字段兼容：deepseek 系用 reasoning_content（多轮需原样回传，否则 400）；
+            # ollama/qwen3 的 OpenAI 兼容层用 reasoning（2026-09-01 实测 delta.reasoning）——
+            # 只认单字段会导致本地模型思考内容丢失、前端无「思考中」折叠条
+            reasoning_text = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+            if reasoning_text:
+                reasoning_parts.append(reasoning_text)
                 if on_reason is not None:
-                    on_reason(delta.reasoning_content)
+                    on_reason(reasoning_text)
             if getattr(delta, "tool_calls", None):
                 for tc in delta.tool_calls:
                     slot = tc.index

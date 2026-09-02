@@ -21,6 +21,9 @@ dependencies = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = ["docs", "vendor", "frontend", "node_modules"]
+# 禁用 ROS2 注入的 launch_testing 插件（本机 /opt/ros/jazzy 经 PYTHONPATH 暴露，
+# 与 pytest 9 的 hook 签名不兼容导致 PluginValidationError）；无该插件的环境自动忽略
+addopts = "-p no:launch_testing -p no:launch_ros"
 
 [project.optional-dependencies]
 rag = [
@@ -33,5 +36,10 @@ rag = [
 luna-agent = "luna_agent.cli:main"
 luna-agent-server = "luna_agent.server:main"
 
-[tool.setuptools.packages.find]
-include = ["luna_agent*"]
+[tool.setuptools]
+# 源码布局：包根 = 项目根（根目录即 luna_agent，server.py/cli.py 在包根下），
+# 而非子目录 luna_agent/——packages.find 找不到，必须显式 package-dir 映射
+packages = ["luna_agent", "luna_agent.engine", "luna_agent.teaching"]
+
+[tool.setuptools.package-dir]
+luna_agent = "."

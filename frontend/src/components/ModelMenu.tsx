@@ -56,10 +56,12 @@ export function ModelMenu() {
               label: `${providerDisplayName(p.id)}${p.has_api_key ? '' : '（无 Key）'}`,
             }))}
           />
-          {current && current.models.length > 1 && (
+          {/* 模型二级下拉：多模型 provider（deepseek/volcengine/ollama 动态枚举）可选子模型；
+              单模型也显示（v2.28 ollama 本地模型：让用户看到当前生效的模型名，而非只剩 provider） */}
+          {current && current.models.length >= 1 && (
             <Select
               size="small"
-              value={model}
+              value={model ?? (current.models.length === 1 ? current.models[0].id : undefined)}
               onChange={setModel}
               options={current.models.map((m) => ({ value: m.id, label: m.label }))}
             />

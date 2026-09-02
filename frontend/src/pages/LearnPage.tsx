@@ -33,7 +33,9 @@ import { VoiceInput } from '../components/VoiceInput'
 import { ChainStatusBadge } from '../components/ChainStatusBadge'
 import type { Persona } from '../api/types'
 
-const AVATAR = (id: string) => `/resources/avatars/${id}.png`
+// 导师头像：资源文件名首字母大写（Luna.png/Artemis.png），style id 全小写；
+// 首字母大写映射兼容 Linux 大小写敏感文件系统（Windows 不敏感，曾靠此掩盖）
+const AVATAR = (id: string) => `/resources/avatars/${id.charAt(0).toUpperCase()}${id.slice(1)}.png`
 
 /** 项目切换徽章（对齐旧版 meta 区）：点击弹路径表单。 */
 function ProjectBadge({ projectRoot }: { projectRoot: string }) {

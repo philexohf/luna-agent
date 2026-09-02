@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, ColorPicker, Divider, Drawer, Input, List, Select, Slider, Space, Typography, message } from 'antd'
+import { Button, ColorPicker, Divider, Drawer, Input, List, Select, Slider, Space, Switch, Typography, message } from 'antd'
 import { UploadOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints, uploadAvatar } from '../api/endpoints'
@@ -151,6 +151,23 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
+  // 本地 Ollama 开关（v2.28）：跑本地模型很占显存/内存，默认关闭，由管理员显式开启
+  const [ollamaBusy, setOllamaBusy] = useState(false)
+  const toggleOllama = async (enabled: boolean) => {
+    setOllamaBusy(true)
+    try {
+      const d = await endpoints.setOllama(enabled)
+      if (!d.ok) throw new Error(d.error || '操作失败')
+      message.success(enabled ? '已启用本地 Ollama（注意显存/内存占用）' : '已停用本地 Ollama')
+      qc.invalidateQueries({ queryKey: ['settings'] })
+      qc.invalidateQueries({ queryKey: ['info'] })
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setOllamaBusy(false)
+    }
+  }
+
   return (
     <Drawer title="设置" width={480} placement="left" open={open} onClose={onClose}>
       {/* 模型与 API Key（v2.16：合并为同一区，一起设置） */}
@@ -175,11 +192,29 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           }))}
           placeholder="模型（留空 = provider 预设）"
         />
-        <Input.Password value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key（将绑定本次选择的 provider，可选）" />
+        <Input.Password value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key（仅云端 provider 需要，将绑定本次选择的 provider）" />
         <Button type="primary" onClick={saveAll}>
           应用设置
         </Button>
       </Space>
+
+      <Divider />
+      {/* 本地模型（v2.28）：与云端 API Key 无关的独立分区——ollama 本地推理无需 Key，避免误以为要配 Key */}
+      <Typography.Title level={5}>本地模型</Typography.Title>
+      <div className="flex items-center justify-between rounded-md bg-control/60 px-3 py-2">
+        <div className="flex flex-col">
+          <Typography.Text className="text-sm">本地模型 Ollama</Typography.Text>
+          <Typography.Text type="secondary" className="text-xs">
+            无需 API Key；启用后在模型菜单可选（跑本地模型很占显存/内存）
+          </Typography.Text>
+        </div>
+        <Switch
+          size="small"
+          checked={!!settings?.llm.ollama_enabled}
+          loading={ollamaBusy}
+          onChange={(v) => void toggleOllama(v)}
+        />
+      </div>
 
       <Divider />
       <Typography.Title level={5}>用户头像</Typography.Title>
