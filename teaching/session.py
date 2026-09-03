@@ -32,6 +32,29 @@ from luna_agent.engine.storage import SessionBackend
 
 _USER_SAFE_RE = re.compile(r"[^\w\u4e00-\u9fff-]+")
 _LEGACY_MIGRATE_LOCK = threading.Lock()
+# 压缩状态载荷（boundary+summary）落盘上限（v2.28）：摘要远小于窗口，防御性截断防脏数据
+_COMPACTION_SUMMARY_MAX = 200_000
+
+
+def _serialize_compaction(compaction: dict[str, Any] | None) -> dict[str, Any] | None:
+    """压缩状态序列化：boundary(int≥0) + summary(str 截断)。
+
+    boundary 可单独 >0 而 summary 为空（恢复期无 LLM 的边界兜底修剪），也必须持久化，
+    否则重启后历史被重新全额计数（进度条回满）。
+    """
+    if not isinstance(compaction, dict):
+        return None
+    boundary = compaction.get("boundary")
+    summary = compaction.get("summary")
+    if not isinstance(boundary, int) or isinstance(boundary, bool) or boundary < 0:
+        return None
+    summary = summary if isinstance(summary, str) else ""
+    if boundary <= 0 and not summary:
+        return None
+    return {
+        "boundary": boundary,
+        "summary": summary[:_COMPACTION_SUMMARY_MAX],
+    }
 
 
 def _safe_user(user_id: str) -> str:
@@ -96,6 +119,7 @@ class SessionManager(SessionBackend):
         style: str,
         phase: str,
         title: str = "",
+        compaction: dict[str, Any] | None = None,
     ) -> str:
         """保存当前对话为会话文件，返回 session_id。"""
         sid = uuid.uuid4().hex[:12]
@@ -109,6 +133,9 @@ class SessionManager(SessionBackend):
             "message_count": len(messages),
             "messages": self._serialize_messages(messages),
         }
+        comp = _serialize_compaction(compaction)
+        if comp:
+            session["compaction"] = comp
         dirpath = self._style_dir(style)
         os.makedirs(dirpath, exist_ok=True)
         fpath = os.path.join(dirpath, f"{sid}.json")
@@ -199,6 +226,7 @@ class SessionManager(SessionBackend):
         style: str,
         phase: str,
         title: str = "",
+        compaction: dict[str, Any] | None = None,
     ) -> str:
         """覆盖写当前会话到自动保存文件（每次对话轮次结束调用）。
 
@@ -206,6 +234,7 @@ class SessionManager(SessionBackend):
         消息未变化时跳过写盘，避免每轮空写。
         """
         ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        comp = _serialize_compaction(compaction)
         session = {
             "id": "autosave",
             "title": title.strip()[:100] or "未命名会话",
@@ -215,14 +244,17 @@ class SessionManager(SessionBackend):
             "message_count": len(messages),
             "messages": self._serialize_messages(messages),
         }
+        if comp:
+            session["compaction"] = comp
         dirpath = self._style_dir(style)
         fpath = os.path.join(dirpath, self._AUTOSAVE_NAME)
         if os.path.isfile(fpath):
             try:
                 with open(fpath, encoding="utf-8") as f:
                     old = json.load(f)
-                if old.get("message_count") == len(messages) and old.get("phase") == phase:
-                    return "autosave"  # 消息与阶段均无变化，跳过写盘
+                if old.get("message_count") == len(messages) and old.get("phase") == phase \
+                        and old.get("compaction") == session.get("compaction"):
+                    return "autosave"  # 消息/阶段/压缩状态均无变化，跳过写盘
             except (json.JSONDecodeError, OSError):
                 pass
         os.makedirs(dirpath, exist_ok=True)
@@ -347,6 +379,17 @@ def _load_messages(text: str) -> list[dict[str, Any]]:
         return []
 
 
+def _parse_compaction(text: str) -> dict[str, Any] | None:
+    """解析 sessions 表 compaction JSON 列；缺失/损坏返回 None。"""
+    try:
+        data = json.loads(text or "")
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
 class SqliteSessionBackend(SessionBackend):
     """会话存储的 SQLite 实现（sessions / session_autosave 表，与计量/审计同库）。
 
@@ -370,18 +413,22 @@ class SqliteSessionBackend(SessionBackend):
         style: str,
         phase: str,
         title: str = "",
+        compaction: dict[str, Any] | None = None,
     ) -> str:
         """保存当前对话为会话记录，返回 session_id（created_at 带毫秒，同文件后端精度）。"""
         sid = uuid.uuid4().hex[:12]
         ts = time.strftime("%Y-%m-%dT%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}"
+        comp = _serialize_compaction(compaction)
         with closing(open_db(self._db)) as conn:  # 落库失败抛异常，与文件后端 open 失败一致
             conn.execute(
-                "INSERT OR REPLACE INTO sessions (id, user_id, style, title, phase, messages, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO sessions"
+                " (id, user_id, style, title, phase, messages, compaction, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     sid, self.user_id, style,
                     title.strip()[:100] or "未命名会话", phase,
                     json.dumps(self._serialize_messages(messages), ensure_ascii=False),
+                    json.dumps(comp, ensure_ascii=False) if comp else "",
                     ts, ts,
                 ),
             )
@@ -412,7 +459,7 @@ class SqliteSessionBackend(SessionBackend):
         try:
             with closing(open_db(self._db)) as conn:
                 row = conn.execute(
-                    "SELECT id, title, style, phase, messages, created_at FROM sessions"
+                    "SELECT id, title, style, phase, messages, compaction, created_at FROM sessions"
                     " WHERE id = ? AND user_id = ?",
                     (session_id, self.user_id),
                 ).fetchone()
@@ -421,15 +468,19 @@ class SqliteSessionBackend(SessionBackend):
         if not row:
             return None
         messages = _load_messages(row[4])
-        return {
+        result: dict[str, Any] = {
             "id": row[0],
             "title": row[1],
             "style": row[2],
             "phase": row[3],
             "messages": messages,
-            "created_at": row[5],
+            "created_at": row[6],
             "message_count": len(messages),
         }
+        comp = _parse_compaction(row[5])
+        if comp:
+            result["compaction"] = comp
+        return result
 
     def list_sessions(self, style: str | None = None) -> list[dict[str, Any]]:
         """列出会话摘要（不含 messages），最新在前。"""
@@ -477,24 +528,30 @@ class SqliteSessionBackend(SessionBackend):
         style: str,
         phase: str,
         title: str = "",
+        compaction: dict[str, Any] | None = None,
     ) -> str:
-        """覆盖写当前会话到自动保存记录。消息与阶段均无变化时跳过写库。"""
+        """覆盖写当前会话到自动保存记录。消息/阶段/压缩状态均无变化时跳过写库。"""
         ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        comp = _serialize_compaction(compaction)
+        comp_json = json.dumps(comp, ensure_ascii=False) if comp else ""
         try:
             with closing(open_db(self._db)) as conn:
                 old = conn.execute(
-                    "SELECT phase, messages FROM session_autosave WHERE style = ? AND user_id = ?",
+                    "SELECT phase, messages, compaction FROM session_autosave WHERE style = ? AND user_id = ?",
                     (style, self.user_id),
                 ).fetchone()
-                if old and old[0] == phase and len(_load_messages(old[1])) == len(messages):
+                if old and old[0] == phase and len(_load_messages(old[1])) == len(messages) \
+                        and (old[2] or "") == comp_json:
                     return "autosave"  # 无变化，跳过写库
                 conn.execute(
-                    "INSERT OR REPLACE INTO session_autosave (style, user_id, phase, title, messages, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO session_autosave"
+                    " (style, user_id, phase, title, messages, compaction, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         style, self.user_id, phase,
                         title.strip()[:100] or "未命名会话",
                         json.dumps(self._serialize_messages(messages), ensure_ascii=False),
+                        comp_json,
                         ts,
                     ),
                 )
@@ -508,7 +565,7 @@ class SqliteSessionBackend(SessionBackend):
         try:
             with closing(open_db(self._db)) as conn:
                 row = conn.execute(
-                    "SELECT style, phase, title, messages, updated_at FROM session_autosave"
+                    "SELECT style, phase, title, messages, compaction, updated_at FROM session_autosave"
                     " WHERE style = ? AND user_id = ?",
                     (style, self.user_id),
                 ).fetchone()
@@ -517,15 +574,19 @@ class SqliteSessionBackend(SessionBackend):
         if not row:
             return None
         messages = _load_messages(row[3])
-        return {
+        result: dict[str, Any] = {
             "id": "autosave",
             "style": row[0],
             "phase": row[1],
             "title": row[2],
             "messages": messages,
-            "created_at": row[4],
+            "created_at": row[5],
             "message_count": len(messages),
         }
+        comp = _parse_compaction(row[4])
+        if comp:
+            result["compaction"] = comp
+        return result
 
     def clear_autosave(self, style: str | None = None) -> None:
         """删除自动保存记录（全部或指定导师）。"""

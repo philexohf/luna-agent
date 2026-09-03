@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from luna_agent.engine.agent import AgentCore  # noqa: E402
 from luna_agent.teaching.session import SessionManager, migrate_legacy_sessions  # noqa: E402
 
 
@@ -566,3 +567,104 @@ class TestStyleResetSymmetry:
         contents = [str(m.get("content", "")) for m in agent.messages]
         assert "aurora 会话内容" in contents  # 历史保留，未被清空
         assert agent.phase == "execute"
+
+
+class TestCompactionPersistence:
+    """压缩状态随会话持久化（v2.28 修复）：恢复/重建后不重新全额计数早期历史。
+
+    缺陷背景：autosave/手动会话只存 canonical messages，压缩摘要与边界丢失 →
+    切模型/重启后 _compaction_boundary=0，已压缩的早期内容被重新计入
+    上下文占用（进度条回满 100%），且下一轮重复 LLM 压缩。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _isolate_agent_root(self, tmp_path, monkeypatch):
+        import luna_agent.teaching.agent as agent_mod
+        from luna_agent.teaching.persona import PersonaManifest
+
+        fake_root = str(tmp_path / "agent_root")
+        monkeypatch.setattr(agent_mod, "agent_root", lambda: fake_root)
+
+        def _fake_list_personas(_dir):
+            reg = {
+                s: PersonaManifest(s, s, "角色", "标签", (), "第一人称自述", "fake")
+                for s in ("luna", "artemis", "ishtar", "aurora", "ostara")
+            }
+            return reg, []
+
+        monkeypatch.setattr(agent_mod, "list_personas", _fake_list_personas)
+
+    def _mk_agent(self, tmp_path, monkeypatch, **kwargs):
+        from luna_agent.teaching.agent import TeachingAgent
+
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+        return TeachingAgent(
+            project_root=str(tmp_path / "proj"),
+            config_path=str(tmp_path / "nonexistent.yaml"),
+            fresh=kwargs.pop("fresh", False),
+            **kwargs,
+        )
+
+    def _history(self):
+        """6 轮对话（assistant 长文本），全量远大于压缩边界后的尾部。"""
+        return [
+            m
+            for i in range(6)
+            for m in (
+                {"role": "user", "content": f"问题{i}"},
+                {"role": "assistant", "content": f"第{i}段详细回答。" * 500},
+            )
+        ]
+
+    def test_autosave_roundtrip_keeps_compaction(self, tmp_path, monkeypatch):
+        """autosave → 重启恢复：摘要与边界保留，上下文不再被重新全额计数。"""
+        agent = self._mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent.messages = self._history()
+        agent._compaction_summary = "早期对话摘要要点"
+        agent._compaction_boundary = 6
+        agent._autosave()
+
+        restored = self._mk_agent(tmp_path, monkeypatch, fresh=False)
+        assert restored._compaction_summary == "早期对话摘要要点"
+        assert restored._compaction_boundary == 6
+        # 上下文占用 = 摘要 + 边界后的尾部（早期 6 条历史不再重新计入）
+        expect = len(restored._compaction_summary) + AgentCore._chars(restored.messages[6:])
+        assert restored.context_usage()["chars"] == expect
+        # 对比修复前（boundary=0 → 全量计入）会显著更小，证明压缩状态确实持久化
+        assert restored.context_usage()["chars"] < AgentCore._chars(restored.messages)
+
+    def test_autorestore_clamps_out_of_range_boundary(self, tmp_path, monkeypatch):
+        """脏数据防护：boundary 超消息数时钳制到消息数，不越界。"""
+        agent = self._mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent.messages = self._history()
+        agent._compaction_summary = "摘要"
+        agent._compaction_boundary = 999
+        agent._autosave()
+
+        restored = self._mk_agent(tmp_path, monkeypatch, fresh=False)
+        assert restored._compaction_summary == "摘要"
+        assert restored._compaction_boundary <= len(restored.messages)
+
+    def test_save_load_session_roundtrip_keeps_compaction(self, tmp_path, monkeypatch):
+        """手动会话保存/加载：压缩状态同样保留。"""
+        agent = self._mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent.messages = self._history()
+        agent._compaction_summary = "手动会话摘要"
+        agent._compaction_boundary = 4
+        sid = agent.save_session()
+
+        other = self._mk_agent(tmp_path, monkeypatch, fresh=True)
+        assert other.load_session(sid) is True
+        assert other._compaction_summary == "手动会话摘要"
+        assert other._compaction_boundary == 4
+
+    def test_reset_still_clears_compaction(self, tmp_path, monkeypatch):
+        """手动 reset 语义不变：压缩状态与消息一起清空。"""
+        agent = self._mk_agent(tmp_path, monkeypatch, fresh=True)
+        agent.messages = self._history()
+        agent._compaction_summary = "旧摘要"
+        agent._compaction_boundary = 4
+        agent.reset()
+        assert agent.messages == []
+        assert agent._compaction_summary == ""
+        assert agent._compaction_boundary == 0

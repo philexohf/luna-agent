@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     title TEXT NOT NULL DEFAULT '',
     phase TEXT NOT NULL DEFAULT 'plan',
     messages TEXT NOT NULL DEFAULT '[]',
+    compaction TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -60,6 +61,7 @@ CREATE TABLE IF NOT EXISTS session_autosave (
     phase TEXT NOT NULL DEFAULT 'plan',
     title TEXT NOT NULL DEFAULT '',
     messages TEXT NOT NULL DEFAULT '[]',
+    compaction TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL,
     PRIMARY KEY (style, user_id)
 );
@@ -83,6 +85,12 @@ def open_db(db_path: str | Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     if path not in _schema_done:
         conn.executescript(_SCHEMA)
+        # 存量库迁移（2026-09-04）：compaction 列补建——重复执行幂等（列已存在则跳过）
+        for _table in ("sessions", "session_autosave"):
+            try:
+                conn.execute(f"ALTER TABLE {_table} ADD COLUMN compaction TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
         conn.commit()
         _schema_done.add(path)
     return conn

@@ -765,6 +765,35 @@ class TeachingAgent(AgentCore):
 
     # ---------- 会话持久化 ----------
 
+    def _compaction_payload(self) -> dict[str, Any] | None:
+        """压缩状态（摘要+边界）落盘载荷；无压缩痕迹时返回 None。"""
+        if self._compaction_boundary <= 0 and not self._compaction_summary:
+            return None
+        return {
+            "boundary": self._compaction_boundary,
+            "summary": self._compaction_summary,
+        }
+
+    def _restore_compaction(self, data: dict[str, Any] | None) -> None:
+        """从会话数据恢复压缩状态（校验：summary 截断、boundary 非负；索引钳制在调用方 repair 后）。
+
+        v2.28 修复：压缩状态此前不随会话持久化——恢复/重建（切模型、重启）后
+        已压缩的早期历史被重新全额计数（上下文进度条回满 100%，且下轮重复 LLM 压缩）。
+        """
+        comp = data.get("compaction") if isinstance(data, dict) else None
+        summary = ""
+        boundary = 0
+        if isinstance(comp, dict):
+            raw_summary = comp.get("summary")
+            raw_boundary = comp.get("boundary")
+            if isinstance(raw_summary, str):
+                cap = max(self.max_history_chars, 50_000)
+                summary = raw_summary[:cap]
+            if isinstance(raw_boundary, int) and not isinstance(raw_boundary, bool) and raw_boundary > 0:
+                boundary = raw_boundary
+        self._compaction_summary = summary
+        self._compaction_boundary = boundary
+
     def _autosave(self) -> None:
         """当前对话写入滚动自动保存文件（每轮 chat 结束调用）。"""
         if not self.autosave_enabled or not self.messages:
@@ -780,6 +809,7 @@ class TeachingAgent(AgentCore):
                 style=self.style,
                 phase=self.phase,
                 title=title,
+                compaction=self._compaction_payload(),
             )
         except OSError:
             self.logger.debug("自动保存失败（IO 错误），跳过")
@@ -795,8 +825,7 @@ class TeachingAgent(AgentCore):
         if not messages:
             return
         self.messages = messages
-        self._compaction_summary = ""
-        self._compaction_boundary = 0
+        self._restore_compaction(data)
         self._pruned_tools = set()
         phase = data.get("phase", "plan")
         if phase in ("plan", "execute"):
@@ -828,6 +857,9 @@ class TeachingAgent(AgentCore):
                 ),
             })
         self._repair_messages()
+        # repair 可能删消息 → 边界越界钳制（多算一两条约等于重计入摘要区，安全保守）
+        if self._compaction_boundary > len(self.messages):
+            self._compaction_boundary = len(self.messages)
         self._trim_history(allow_llm=False)
         self.logger.info(
             "已自动恢复会话（%s，%d 条消息，阶段 %s，导师 %s）",
@@ -860,6 +892,7 @@ class TeachingAgent(AgentCore):
             style=self.style,
             phase=self.phase,
             title=title,
+            compaction=self._compaction_payload(),
         )
 
     def load_session(self, session_id: str) -> bool:
@@ -871,8 +904,7 @@ class TeachingAgent(AgentCore):
         if loaded_style in self.valid_styles and loaded_style != self.style:
             self.set_style(loaded_style)
         self.messages = data.get("messages", [])
-        self._compaction_summary = ""
-        self._compaction_boundary = 0
+        self._restore_compaction(data)
         self._pruned_tools = set()
         self._pending_correction = None
         phase = data.get("phase", "plan")
@@ -880,6 +912,8 @@ class TeachingAgent(AgentCore):
         self.system_prompt = self._build_system_prompt()
         self.state_machine = TaskStateMachine(self._phase_to_state())
         self._repair_messages()
+        if self._compaction_boundary > len(self.messages):
+            self._compaction_boundary = len(self.messages)
         return True
 
     # ---------- 画像合成（L3）----------

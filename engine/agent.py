@@ -541,6 +541,11 @@ class AgentCore:
         cancel_event: threading.Event | None = None,
     ) -> tuple[dict[int, dict[str, Any]], str, str, str]:
         """发起一次 LLM 调用，流式收集文本、tool_calls、reasoning 与 finish_reason。"""
+        # 轮中防御（v2.28 修复）：压缩只在用户轮次开头触发——长 agentic 单轮内多 step
+        # 累积的超长工具结果也可能突破预算（本地 16K 小窗口尤甚；ollama 静默截断不报错，
+        # _stream_turn_recover 的超限恢复永不触发 → 进度条涨到 100% 且不回落）。
+        # 每个请求前静默自查：超限即 prune/LLM 压缩（无「整理历史」提示，仅在真超限时花一次摘要）。
+        self._trim_history(allow_llm=True)
         self._repair_messages()
         outbound = self._repair_list(list(self._outbound_messages()))
         messages = [{"role": "system", "content": self.system_prompt}, *outbound]
