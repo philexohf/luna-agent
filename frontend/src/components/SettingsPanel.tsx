@@ -369,7 +369,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           作者: Zhang Fei
         </Typography.Text>
         <Typography.Text type="secondary" className="text-xs">
-          开源协议: 代码 Apache 2.0 · 教学内容 CC BY-NC 4.0
+          开源协议: Apache 2.0
         </Typography.Text>
       </Space>
 
