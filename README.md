@@ -2,15 +2,11 @@
 
 # GleamLM 露娜智能体
 
-> **v2.28** · Apache-2.0 · [github.com/philexohf/luna_agent](https://github.com/philexohf/luna_agent)
->
 > 独立运行的通用 LLM 教学助手：面向任意代码项目或学科，讲解概念、逐行读代码、诊断训练问题、出题测验、修改代码、沉淀经验。教学场景中替代 OpenCode / Trae 等商业 AI 编程助手，安全标准对齐商业产品。
->
-> 变更历史见 [CHANGELOG.md](CHANGELOG.md) · 架构细节见 [docs/露娜智能体设计文档.md](docs/露娜智能体设计文档.md)
 
 ## 特性一览
 
-- **6 位导师人格**：编程（露娜）/ 科学（阿尔忒弥斯）/ 数学（伊什塔尔）/ 通用（欧若拉）/ 英语（奥斯特拉）/ 语文（瑶姬），独立档案与记忆，前端自动发现、可导入自定义模板
+- **6 位导师人格**：独立档案与记忆，前端自动发现、可导入自定义模板
 - **两种教学模式**：项目教学（读真实代码：架构 / 逐行 / 调试 / 修改）与学科教学（基于 RAG 知识库讲授与出题）
 - **规划 / 执行双阶段**：plan 只读摸清问题 → execute 才可运行与修改，切换有审批
 - **程序化出题判题**（治 LLM 自编题必错）：数学 sympy 精确生成与验证、语文受控题库、英语课标出题、编程代码运行判题
@@ -118,10 +114,10 @@ tools: [read, grep, list]  # 可选工具白名单；缺省=不限制（仍受�
 ## Web 界面
 
 - 标题栏**模型徽章**：点击弹出快速切换菜单（多 provider / 多模型），选中即保留对话热切换；未配置 Key 的 provider 自动禁用
-- 左上 💬：会话面板（保存 / 加载 / 导出 Markdown / 删除）
+- 左上：会话面板（保存 / 加载 / 导出 Markdown / 删除）
 - 右上角：阶段切换（plan / execute）
-- 顶栏 🧰：教学工具箱独立页面 `/toolbox`（见下）
-- 🎤 语音输入：Web Speech API，Chrome/Edge/Safari 可用，零后端依赖
+- 顶栏：教学工具箱独立页面 `/toolbox`（见下）
+- 语音输入：Web Speech API，Chrome/Edge/Safari 可用，零后端依赖
 
 ### 设置面板
 
@@ -262,11 +258,6 @@ python scripts/math_bench.py --fast         # 数学工具基准
 
 每个功能对应「代码面 → 验收命令」的映射表见 [docs/验收映射.md](docs/验收映射.md)（含真实链路抽查场景：命令越界拦截、审批令牌、会话自动恢复、身份切换、认证 401、题库完整性）。
 
-## 文档
-
-- [CHANGELOG.md](CHANGELOG.md) — 全部版本变更历史
-- [docs/露娜智能体设计文档.md](docs/露娜智能体设计文档.md) — 架构设计细节
-- [docs/验收映射.md](docs/验收映射.md) — 功能 ↔ 测试映射
 - [LICENSE](LICENSE) — Apache-2.0
 
 <img src="./resources/bg/luna_end.png"/>
