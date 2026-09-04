@@ -4,7 +4,7 @@
 
 > 独立运行的通用 LLM 教学助手：面向任意代码项目或学科，讲解概念、逐行读代码、诊断训练问题、出题测验、修改代码、沉淀经验。教学场景中替代 AI 编程助手和办公智能体，安全标准对齐商业产品。
 >
-> **当前版本 v2.28**（2026-09-01）· 修复与演进记录见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本 v2.28**（2026-09-01）。
 
 ## 特性一览
 
@@ -129,7 +129,7 @@ tools: [read, grep, list]  # 可选工具白名单；缺省=不限制（仍受�
 | 分区 | 内容 |
 |---|---|
 | 模型与 API Key | provider / 模型 / Base URL / API Key 一次保存（持久化 `api_key.json`，绑定 provider） |
-| 本地模型 | Ollama 开关（免 Key，默认关；启用后模型菜单可选，详见 [docs/ollama.md](docs/ollama.md)） |
+| 本地模型 | Ollama 开关（免 Key，默认关；启用后模型菜单可选本地已装模型） |
 | 用户头像 | 按用户上传头像（PNG/JPG/WebP/GIF），聊天气泡跟随 |
 | 外观 | 预设主题 + 背景颜色 / 图案 / 透明度（浏览器 localStorage，即时生效） |
 | 账号设置 | 首次创建管理员；管理员增删学员 / 重置密码（PBKDF2，改密后旧 token 全失效） |
@@ -196,7 +196,7 @@ security:     # 速率限制 / CSP
 
 ### 模型 Provider
 
-支持全部 OpenAI 兼容协议：**deepseek / kimi / qwen / glm / minimax / openai / volcengine**，另有 **ollama** 本地模型（默认关，设置面板「本地模型」分区启用，接入说明见 [docs/ollama.md](docs/ollama.md)）。模型名含 `vision` 自动具备识图能力（如 deepseek-v4-flash-vision-exp），可带图提问。默认模型与上下文窗口见 `config.yaml` 注释；新增 provider = `engine/llm.py` 的 `_PRESET_ROUTES` 加一行。
+支持全部 OpenAI 兼容协议：**deepseek / kimi / qwen / glm / minimax / openai / volcengine**，另有 **ollama** 本地模型（默认关，设置面板「本地模型」分区启用）。模型名含 `vision` 自动具备识图能力（如 deepseek-v4-flash-vision-exp），可带图提问。默认模型与上下文窗口见 `config.yaml` 注释；新增 provider = `engine/llm.py` 的 `_PRESET_ROUTES` 加一行。
 
 ## 安全设计（五层防线）
 
@@ -207,8 +207,6 @@ security:     # 速率限制 / CSP
 5. **前端消毒**：聊天内容 DOMPurify 白名单 + 正则降级 + 转义兜底，粘贴的 HTML 不执行。
 
 另：认证（HMAC token + PBKDF2 + 恒定时间比较 + 速率限制 + CSP 头）、审计日志（工具 / 审批 / 错误全留痕，30 天清理）、流量计量（每次 LLM 请求落 SQLite）——写失败静默跳过，不阻断教学。
-
-分层威胁模型盘点与「能力扩展决策阶梯」（提示词面 → 工具面 → 接缝面 → 核心面）见 [docs/安全信任模型.md](docs/安全信任模型.md)。
 
 ## 记忆与知识库
 
@@ -256,7 +254,7 @@ luna_agent/
 │   └── skills/              # 教学方法 30（讲解/逐行/诊断/出题/…）
 ├── RAG/ data/               # 教材知识库 / 题库（自行导入，不随代码分发）
 ├── frontend/                # React 18 + Vite + TS（npm run build → dist/ 托管）
-└── tests/                   # 单元测试（验收映射见 docs/验收映射.md）
+└── tests/                   # 单元测试（pytest 全量，覆盖验收场景）
 ```
 
 设计要点：**引擎与教学严格分层**——`AgentCore` 不含任何领域专属逻辑，教学行为全部通过工具装配（`tools` 属性）、系统提示与接缝钩子（turn 开始/结束、链路结束、确认进出等 no-op 覆写点）注入；教学"链"（讲解链路、测验直到全对）由声明式 YAML 驱动，非硬编码状态机。
@@ -276,8 +274,6 @@ python -m pytest tests/ -q                  # 全量单元测试
 python scripts/persona_eval.py --check-only # Persona Manifest 静态体检
 python scripts/math_bench.py --fast         # 数学工具基准
 ```
-
-每个功能对应「代码面 → 验收命令」的映射表见 [docs/验收映射.md](docs/验收映射.md)（含真实链路抽查场景：命令越界拦截、审批令牌、会话自动恢复、身份切换、认证 401、题库完整性）。
 
 - 开源协议： Apache-2.0
 
