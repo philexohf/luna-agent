@@ -701,6 +701,7 @@ def make_tools(
     skill_store=None,
     approve_whitelist_path: str | None = None,
     render_max_code_chars: int | None = None,
+    run_memory_mb: int = 0,
 ) -> list[Tool]:
     """组合完整工具集（Phase B P7 后正典位置：教学装配层）。
 
@@ -737,6 +738,7 @@ def make_tools(
         rag_kb=rag_kb,
         clarify=clarify,
         approve_whitelist_path=approve_whitelist_path,
+        run_memory_mb=run_memory_mb,
     )
     teaching = make_teaching_tools(
         project_root,

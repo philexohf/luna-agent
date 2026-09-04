@@ -312,6 +312,9 @@ class TestDriftGuard:
         store.save("topic", "原始内容")
         # 触发缓存：read 一次
         assert "原始内容" in store._read(store._topic_path("topic"))
+        # Windows 文件时间戳按系统时间刻度记录：与上次写落在同一刻度则 mtime 不变（曾 4/5 flaky），
+        # 跨过刻度再做外部写，确保 drift guard 可检测（对齐 test_compressor 的 sleep 余量先例）
+        time.sleep(0.02)
         # 外部修改（绕过 MemoryStore 直接写盘）
         path = store._topic_path("topic")
         with open(path, "a", encoding="utf-8") as f:

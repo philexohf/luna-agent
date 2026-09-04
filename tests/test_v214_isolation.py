@@ -171,7 +171,7 @@ def test_run_timeout_clamped_to_upper_bound(tmp_path, monkeypatch):
     tools = {t.name: t for t in tools_mod.make_tools(str(tmp_path), policy=policy)}
     captured = {}
 
-    def fake_run(cmd, cwd, timeout=10, policy=None, approved=False):
+    def fake_run(cmd, cwd, timeout=10, policy=None, approved=False, memory_limit_mb=None):
         captured["timeout"] = timeout
         return SimpleNamespace(ok=True, output="ok", error="")
 

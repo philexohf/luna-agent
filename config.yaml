@@ -101,6 +101,7 @@ permissions:
   approve_commands: true   # 非白名单命令（如 del）：approve 时进入确认，deny 片段仍不可审批
   approve_timeout: 120     # 审批等待秒数，超时默认拒绝
   approve_token_ttl: 60    # 批准后同类命令免确认秒数（0=每次逐条确认）
+  run_memory_mb: 1536       # run 子进程内存上限（MB，0=关闭）：Windows Job Object 防瞬时大分配 OOM 宿主（v2.29）
   editable_exts:
   - .py
   - .yaml

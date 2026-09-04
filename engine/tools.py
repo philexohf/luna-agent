@@ -279,6 +279,7 @@ def make_engine_tools(
     rag_kb=None,
     clarify: Callable[[str, list[str] | None], str] | None = None,
     approve_whitelist_path: str | None = None,
+    run_memory_mb: int = 0,
 ) -> list[Tool]:
     """装配引擎通用工具（read/grep/list/run/edit/write/memory/todo_write/rag_search）。
 
@@ -498,7 +499,7 @@ def make_engine_tools(
                     _approval_cache[family] = now + approve_token_ttl
             else:
                 return f"安全拒绝: 命令不在白名单中（审批未开启或不可用）: {cmd}"
-        result = run_command(cmd, cwd=root, timeout=timeout, policy=policy, approved=approved)
+        result = run_command(cmd, cwd=root, timeout=timeout, policy=policy, approved=approved, memory_limit_mb=run_memory_mb or None)
         if not result.ok:
             # 结构化失败标记：agent 调试闭环据此判定失败，不再靠子串猜
             return f"[run-failed] {result.error or result.output or '命令执行失败'}"

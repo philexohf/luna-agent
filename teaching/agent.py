@@ -203,6 +203,8 @@ class TeachingAgent(AgentCore):
             todo_list=self.todo_list,
             ask_callback=self._ask_callback,
             approve_token_ttl=float(perm.get("approve_token_ttl", 0)),
+            # run 子进程内存上限（MB，0=关闭）：Windows Job Object 防瞬时大分配 OOM（v2.29）
+            run_memory_mb=int(perm.get("run_memory_mb", 1536) or 0),
             # L2 审批永久白名单（v2.27 吸收 hermes）：data/ 受保护且 gitignore——
             # agent 工具改不了它，always 作用域只可能来自用户审批
             approve_whitelist_path=os.path.join(self.agent_root, "data", "approved_families.yaml"),

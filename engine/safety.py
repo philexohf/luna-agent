@@ -15,6 +15,8 @@ import shlex
 import subprocess
 from dataclasses import dataclass
 
+from luna_agent.engine.process_guard import apply_process_memory_limit, release_process_handle
+
 # 只读命令前缀白名单。每条要求"该命令默认只读"，否则不加入。
 # 前缀匹配：命令以白名单项开头即通过（支持带参数的前缀）。
 READONLY_PREFIXES = (
@@ -311,30 +313,62 @@ def check_command(cmd: str) -> str | None:
     return SafetyPolicy().check_command(cmd)
 
 
-def run_command(cmd: str, cwd: str, timeout: int = 10, policy: SafetyPolicy | None = None, approved: bool = False) -> RunResult:
+def run_command(
+    cmd: str | list[str],
+    cwd: str,
+    timeout: int = 10,
+    policy: SafetyPolicy | None = None,
+    approved: bool = False,
+    memory_limit_mb: int | None = None,
+) -> RunResult:
+    """执行命令（无 shell）——可选挂子进程内存上限（v2.29，对齐 code.py/render.py P2 模式）。
+
+    timeout 只防死循环，不防 `numpy.zeros((10**9, 10**9))` 类瞬时大分配 OOM 宿主；
+    memory_limit_mb 非空时把进程挂入 Windows Job（超限即被 OS 终止）。非 Windows 平台
+    process_guard 为 no-op，本参数自动失效（行为与旧实现一致）。
+    """
     policy = policy or SafetyPolicy()
     if not approved:
-        reason = policy.check_command(cmd)
+        reason = policy.check_command(cmd if isinstance(cmd, str) else " ".join(cmd))
         if reason:
             return RunResult(ok=False, output="", error=f"安全拒绝: {reason}")
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             shell=False,
             cwd=cwd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
             # v2.26 评审 P3：Windows 控制台输出多为 GBK——硬编码 utf-8 会输出 � 乱码；
             # 按系统首选编码兜底（utf-8 环境不变）
             encoding=locale.getpreferredencoding(False) or "utf-8",
             errors="replace",
         )
-        output = (proc.stdout or "") + (proc.stderr or "")
-        return RunResult(ok=proc.returncode == 0, output=output.strip())
-    except subprocess.TimeoutExpired:
-        return RunResult(ok=False, output="", error=f"命令超时（{timeout}s）")
     except FileNotFoundError:
         return RunResult(ok=False, output="", error=f"命令不存在: {cmd}")
-    except Exception as e:  # noqa: BLE001 - 统一兜底
+    except Exception as e:  # noqa: BLE001 - 统一兜底（cwd 无效/路径过长等），不冒泡到 agent
         return RunResult(ok=False, output="", error=f"执行出错: {e}")
+    # 内存上限：与进程启动存在极短竞态（assign 前已超限则静默降级不限制）——
+    # 可接受，不为此引入 CREATE_SUSPENDED + ResumeThread 的复杂度；失败静默不阻断执行。
+    if memory_limit_mb:
+        apply_process_memory_limit(proc, memory_limit_mb * 1024 * 1024)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001 - 进程已自然退出时 kill 可忽略
+            pass
+        try:
+            proc.communicate(timeout=5)
+        except Exception:  # noqa: BLE001 - 清管道防死锁
+            pass
+        release_process_handle(proc)
+        return RunResult(ok=False, output="", error=f"命令超时（{timeout}s）")
+    except Exception as e:  # noqa: BLE001 - 统一兜底（communicate 侧异常）
+        release_process_handle(proc)
+        return RunResult(ok=False, output="", error=f"执行出错: {e}")
+    release_process_handle(proc)
+    output = (out or "") + (err or "")
+    return RunResult(ok=proc.returncode == 0, output=output.strip())

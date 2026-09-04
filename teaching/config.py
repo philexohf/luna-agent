@@ -72,6 +72,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "approve_commands": True,
         "approve_timeout": 120,
         "approve_token_ttl": 60,  # 批准一次后同类命令免确认时长（秒），0=每次逐条确认
+        "run_memory_mb": 1536,  # run 子进程内存上限（MB），0=关闭；Windows Job Object 拦截瞬时大分配（v2.29）
         "editable_exts": [".py", ".yaml", ".yml", ".md", ".txt", ".json"],
         "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules", "engine", "teaching", "prompts", "api_key.json", "rag_index", "config.yaml", "memory", "snapshots", "RAG", "server.py", "cli.py", "scripts", "docs", "logs", "luna_agent.egg-info", ".pytest_cache", ".vscode", "math-bench.json", "README.md"],
         "deny_fragments": [
