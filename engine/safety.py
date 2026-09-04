@@ -15,7 +15,11 @@ import shlex
 import subprocess
 from dataclasses import dataclass
 
-from luna_agent.engine.process_guard import apply_process_memory_limit, release_process_handle
+from luna_agent.engine.process_guard import (
+    apply_process_memory_limit,
+    release_process_handle,
+    terminate_job_tree,
+)
 
 # 只读命令前缀白名单。每条要求"该命令默认只读"，否则不加入。
 # 前缀匹配：命令以白名单项开头即通过（支持带参数的前缀）。
@@ -349,8 +353,9 @@ def run_command(
         return RunResult(ok=False, output="", error=f"命令不存在: {cmd}")
     except Exception as e:  # noqa: BLE001 - 统一兜底（cwd 无效/路径过长等），不冒泡到 agent
         return RunResult(ok=False, output="", error=f"执行出错: {e}")
-    # 内存上限：与进程启动存在极短竞态（assign 前已超限则静默降级不限制）——
-    # 可接受，不为此引入 CREATE_SUSPENDED + ResumeThread 的复杂度；失败静默不阻断执行。
+    # 内存上限：进程启动到 Assign 间存在极短竞态（assign 前已超限则静默不限制），
+    # 且宿主已被外部 Job 包裹（某些启动器环境）时 Assign 同样静默失败——两情形均
+    # 降级为不限制，可接受：不为此引入 CREATE_SUSPENDED + ResumeThread 的复杂度。
     if memory_limit_mb:
         apply_process_memory_limit(proc, memory_limit_mb * 1024 * 1024)
     try:
@@ -360,6 +365,9 @@ def run_command(
             proc.kill()
         except Exception:  # noqa: BLE001 - 进程已自然退出时 kill 可忽略
             pass
+        # 整树终止（含 multiprocessing 等孙进程）：防 kill 只杀直接子进程后的孤儿
+        # 继续占内存；未挂 Job（非 Windows/限制关闭/Assign 失败）时 no-op 退回旧行为
+        terminate_job_tree(proc)
         try:
             proc.communicate(timeout=5)
         except Exception:  # noqa: BLE001 - 清管道防死锁

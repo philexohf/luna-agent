@@ -63,23 +63,26 @@ class TestRunCommandLimit:
         assert result.ok
         assert calls == []
 
-    def test_timeout_releases_job_handle(self, tmp_path, monkeypatch):
-        """超时清理路径同样调用 release_process_handle（句柄无泄漏）。"""
-        released = []
+    def test_timeout_kills_tree_and_releases_handle(self, tmp_path, monkeypatch):
+        """超时清理路径：整树终止（孙进程防孤儿）+ 释放 Job 句柄。"""
+        released, terminated = [], []
         monkeypatch.setattr("luna_agent.engine.safety.release_process_handle",
                             lambda proc: released.append(proc))
+        monkeypatch.setattr("luna_agent.engine.safety.terminate_job_tree",
+                            lambda proc: terminated.append(proc))
         code = "import time; time.sleep(60)"
         result = run_command([sys.executable, "-c", code], cwd=str(tmp_path), timeout=2,
                              approved=True, memory_limit_mb=256)
         assert not result.ok and "超时" in result.error
+        assert len(terminated) == 1  # 超时先整树终止，再释放句柄
         assert len(released) == 1
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Job Object 仅 Windows")
     def test_over_limit_process_terminated(self, tmp_path):
-        """限制 64MB、子进程分配 256MB → 被 OS 终止（绝不正常返回）。"""
-        code = "x = bytearray(256 * 1024 * 1024)\nprint('done')"
+        """限制 128MB、子进程分配 512MB → 被 OS 终止（绝不正常返回）。"""
+        code = "x = bytearray(512 * 1024 * 1024)\nprint('done')"
         result = run_command([sys.executable, "-c", code], cwd=str(tmp_path), timeout=60,
-                             approved=True, memory_limit_mb=64)
+                             approved=True, memory_limit_mb=128)
         assert not result.ok
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Job Object 仅 Windows")

@@ -33,7 +33,8 @@
 ### 1. 安装
 
 ```bash
-pip install -r requirements.txt              # Python 后端依赖
+pip install -e .                    # 安装本项目包（luna_agent，克隆目录名任意皆可）
+pip install -r requirements.txt     # Python 后端依赖（含 RAG/工具箱可选依赖）
 cd frontend && npm install && npm run build  # 前端构建（dist/ 由 server 托管）
 ```
 

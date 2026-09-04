@@ -71,6 +71,27 @@ def apply_process_memory_limit(proc: Any, limit_bytes: int) -> None:
         return
 
 
+def terminate_job_tree(proc: Any) -> None:
+    """超时收尾：TerminateJobObject 终止 Job 内全部进程（含直接子进程派生出的孙进程）。
+
+    只杀直接子进程（Popen.kill）会漏掉其派生的孙进程（multiprocessing 等）——
+    它们失去父进程后仍无主存活并继续占内存。Job 句柄在 release_process_handle
+    之前仍有效，可整树终止；未挂载 Job（限制关闭/非 Windows/Assign 失败）时为
+    no-op，退回仅杀直接子进程的旧行为。
+    """
+    if os.name != "nt":
+        return
+    job = getattr(proc, "_memory_job", None)
+    if not job:
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.TerminateJobObject(job, 0)
+    except Exception:  # noqa: BLE001 - 终止失败不阻断（Popen.kill 已兜底直接子进程）
+        return
+
+
 def release_process_handle(proc: Any) -> None:
     """主动释放挂载的 Job 句柄（v2.26 评审 P2-3）。
 
