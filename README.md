@@ -2,7 +2,9 @@
 
 # GleamLM 露娜智能体
 
-> 独立运行的通用 LLM 教学助手：面向任意代码项目或学科，讲解概念、逐行读代码、诊断训练问题、出题测验、修改代码、沉淀经验。教学场景中替代 OpenCode / Trae 等商业 AI 编程助手，安全标准对齐商业产品。
+> 独立运行的通用 LLM 教学助手：面向任意代码项目或学科，讲解概念、逐行读代码、诊断训练问题、出题测验、修改代码、沉淀经验。教学场景中替代 AI 编程助手和办公智能体，安全标准对齐商业产品。
+>
+> **当前版本 v2.28**（2026-09-01）· 修复与演进记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 特性一览
 
@@ -10,10 +12,11 @@
 - **两种教学模式**：项目教学（读真实代码：架构 / 逐行 / 调试 / 修改）与学科教学（基于 RAG 知识库讲授与出题）
 - **规划 / 执行双阶段**：plan 只读摸清问题 → execute 才可运行与修改，切换有审批
 - **程序化出题判题**（治 LLM 自编题必错）：数学 sympy 精确生成与验证、语文受控题库、英语课标出题、编程代码运行判题
-- **教学工具箱**（Web `/toolbox`）：成绩分析、教案生成、考试出卷、试卷批改（客观题程序化判定 + 主观题 AI 语义判分）
+- **教学工具箱**（Web `/toolbox`）：成绩分析、教案生成、考试出卷、试卷批改（客观题程序化判定 + 主观题 AI 语义判分；出卷与教案支持 docx 模板驱动）
 - **多层记忆**：导师 × 学员隔离，长记忆沉淀 + 错题本 + 学习路径 + 间隔重复复习（1/3/7/30 天）
 - **RAG 知识库**：结构分块 + BM25/bge 双路召回 + RRF 融合，本地 embedding 可跑
-- **多学员账号**：管理员注册学员，档案 / 错题本跨导师共享
+- **多学员账号 + 管理后台**：管理员注册学员、重置密码；`/admin` 管项目切换 / 教学链路 / 附件 / 导师模板 / 安全审计；档案与错题本跨导师共享
+- **多模态问答**：上传 PDF / Word / 图片附件随问随答，视觉模型可识图（非视觉模型自动降级）
 - **上下文压缩**：outbound 视图分离 + 锚定摘要，长对话不截断
 - **工程护栏**：命令三态审批、路径作用域拦截、修改前快照回滚、审计日志、流量计量、认证限速
 - **模型接入**：7 个远端 provider（OpenAI 兼容）+ Ollama 本地模型，对话中热切换
@@ -22,7 +25,7 @@
 
 ### 环境要求
 
-- Python 3.10+（建议 conda 独立环境）
+- Python 3.11+（建议 conda 独立环境，见 `pyproject.toml`）
 - Node.js ≥ 18（构建前端，Vite 需要）
 
 > Windows 注意：若 `where python` 指向商店占位程序，请先激活 conda 环境（`conda activate <环境名>`），或直接用环境绝对路径运行。
@@ -61,7 +64,7 @@ python cli.py --phase execute          # 指定初始阶段（默认 plan）
 python cli.py --fresh                  # 不恢复上次自动保存的会话
 ```
 
-命令均在仓库根目录执行。首次使用需配置 LLM API Key（环境变量或启动后在界面「设置 → API」填写）。
+命令均在仓库根目录执行。首次使用需配置 LLM API Key（环境变量或启动后在界面「设置 → 模型与 API Key」填写）。
 
 ## 使用
 
@@ -114,19 +117,23 @@ tools: [read, grep, list]  # 可选工具白名单；缺省=不限制（仍受�
 ## Web 界面
 
 - 标题栏**模型徽章**：点击弹出快速切换菜单（多 provider / 多模型），选中即保留对话热切换；未配置 Key 的 provider 自动禁用
+- **思考折叠条**：模型思考过程默认收起，点击「思考中 ›」展开查看正文（随会话历史回显）
+- **附件上传**：输入框可附图片 / PDF / Word / 文本；视觉模型直接识图，非视觉模型自动降级为 `[图片]` 占位
 - 左上：会话面板（保存 / 加载 / 导出 Markdown / 删除）
 - 右上角：阶段切换（plan / execute）
-- 顶栏：教学工具箱独立页面 `/toolbox`（见下）
+- 顶栏：教学工具箱 `/toolbox`（见下）；管理后台 `/admin`（项目切换 / 教学链路 / 上传附件 / 导师模板 / 安全审计）
 - 语音输入：Web Speech API，Chrome/Edge/Safari 可用，零后端依赖
 
 ### 设置面板
 
 | 分区 | 内容 |
 |---|---|
-| 模型 | provider / 模型 / Base URL / 上下文窗口（留空=预设） |
-| API | API Key 表单（持久化 `api_key.json`，绑定 provider） |
-| 认证 | 状态显示 + 修改密码（PBKDF2 落盘，改密后旧 token 全失效） |
-| 外观 | 背景图案 + 透明度 + 预设主题，即时生效 |
+| 模型与 API Key | provider / 模型 / Base URL / API Key 一次保存（持久化 `api_key.json`，绑定 provider） |
+| 本地模型 | Ollama 开关（免 Key，默认关；启用后模型菜单可选，详见 [docs/ollama.md](docs/ollama.md)） |
+| 用户头像 | 按用户上传头像（PNG/JPG/WebP/GIF），聊天气泡跟随 |
+| 外观 | 预设主题 + 背景颜色 / 图案 / 透明度（浏览器 localStorage，即时生效） |
+| 账号设置 | 首次创建管理员；管理员增删学员 / 重置密码（PBKDF2，改密后旧 token 全失效） |
+| 关于本项目 | GitHub / 作者 / 开源协议 + 管理后台入口按钮 |
 
 ## 教学能力与工具箱
 
@@ -147,8 +154,8 @@ tools: [read, grep, list]  # 可选工具白名单；缺省=不限制（仍受�
 ### 教学工具箱（/toolbox，教师工作台）
 
 - **成绩分析**：上传 csv → 平均分 / 及格率 / 分数段 / 班级对比 + 图表 + 规则结论 + 报告下载
-- **教案生成**：学科 × 学段 × 课题 → 五段式教案（单次 LLM 调用，可编辑下载）
-- **考试出卷**：math / chinese / code 程序化组装试卷 + 答案解析（零 LLM 编造）
+- **教案生成**：docx 模板驱动（上传教案模板 → 识别栏目自动填写）或快速五段式（学科 × 学段 × 课题 → markdown，可编辑下载）
+- **考试出卷**：docx 模板驱动（完整样例卷或空模板 + 教学资料 → 试卷 / 答案，100 分约束归一）或程序化组装（math / chinese / code，零 LLM 编造）
 - **试卷批改**：标准答案 + 班级答题卷文件夹 → 客观题程序化归一判定、主观题 AI 语义判分（分批 + 失败降级"待人工"）、成绩单 csv + 批改汇总 md；按学号姓名自动去重，专用上传端点豁免限流
 
 所有统计 / 判题以**程序化真值为准**，主观题走 LLM 语义判分并诚实标注。
@@ -158,20 +165,26 @@ tools: [read, grep, list]  # 可选工具白名单；缺省=不限制（仍受�
 所有可调参数收敛到根目录 `config.yaml`，禁止代码硬编码：
 
 ```yaml
-llm:          # provider / base_url / model / api_key_env / temperature / max_tokens / context_tokens
-agent:        # max_turns / max_debug_rounds / max_history_chars（0=按模型上下文推导）/ doom_loop_threshold
+llm:          # provider / base_url / model / api_key_env / temperature / max_tokens / context_tokens / ollama_enabled
+agent:        # max_turns / max_debug_rounds / debug_retry / max_history_chars（0=按模型上下文推导）/ doom_loop_threshold
+context:      # 压缩 enabled / keep_recent / aux_model（后台任务用弱模型，null=主模型）
 mentors:      # 导师 → skills 清单绑定
-context:      # 压缩 enabled / keep_recent / aux_model
 permissions:  # 命令白名单黑名单 / 审批超时与令牌 / 可编辑文件类型 / 受保护目录
 snapshot:     # 快照开关 / 目录 / 最大保留数
 memory:       # 记忆开关 / 目录 / 命中数
 rag:          # 开关 / 教材目录 / embedding 模型 / top_k / 分块参数
-session:      # 会话自动保存恢复（开关 / 上限 / file|sqlite）
+render:       # 绘图速写代码上限（max_code_chars）
 logging:      # 日志开关 / 目录 / 级别
-auth:         # enabled: auto|true|false / token_ttl
-security:     # 速率限制 / CSP
+session:      # 会话自动保存恢复（开关 / 上限 / file|sqlite）
+quiz / english:  # 出题开关 / 英语分年级词汇语法基准（超纲判定唯一依据）
+upload:       # 附件上传（单文件/数量上限 / 截断注入长度 / PDF 提取）
+learning_path:  # 学习路径开关（评估水平 → 阶段计划）
+traces / profile:  # L1 事件追踪保留天数 / L3 画像合成阈值
+reflect:      # 反思 enabled / frequency（always|milestone|anomaly|never）/ sediment_every_n 沉淀提示间隔
 meter:        # LLM 流量计量（SQLite）
 audit:        # 安全审计轨迹（SQLite，30 天自动清理）
+auth:         # enabled: auto|true|false / token_ttl
+security:     # 速率限制 / CSP
 ```
 
 优先级：`CLI 参数 > YAML > 内置默认值`；支持 `extends` 继承。
@@ -183,7 +196,7 @@ audit:        # 安全审计轨迹（SQLite，30 天自动清理）
 
 ### 模型 Provider
 
-支持全部 OpenAI 兼容协议：**deepseek / kimi / qwen / glm / minimax / openai / volcengine**，另有 **ollama** 本地模型（默认关，界面开关启用）。默认模型与上下文窗口见 `config.yaml` 注释；新增 provider = `engine/llm.py` 的 `_PRESET_ROUTES` 加一行。
+支持全部 OpenAI 兼容协议：**deepseek / kimi / qwen / glm / minimax / openai / volcengine**，另有 **ollama** 本地模型（默认关，设置面板「本地模型」分区启用，接入说明见 [docs/ollama.md](docs/ollama.md)）。模型名含 `vision` 自动具备识图能力（如 deepseek-v4-flash-vision-exp），可带图提问。默认模型与上下文窗口见 `config.yaml` 注释；新增 provider = `engine/llm.py` 的 `_PRESET_ROUTES` 加一行。
 
 ## 安全设计（五层防线）
 
@@ -195,10 +208,13 @@ audit:        # 安全审计轨迹（SQLite，30 天自动清理）
 
 另：认证（HMAC token + PBKDF2 + 恒定时间比较 + 速率限制 + CSP 头）、审计日志（工具 / 审批 / 错误全留痕，30 天清理）、流量计量（每次 LLM 请求落 SQLite）——写失败静默跳过，不阻断教学。
 
+分层威胁模型盘点与「能力扩展决策阶梯」（提示词面 → 工具面 → 接缝面 → 核心面）见 [docs/安全信任模型.md](docs/安全信任模型.md)。
+
 ## 记忆与知识库
 
 - **记忆沉淀**：`memory_save` 沉淀典型报错与坑到 `memory/`；`memory_search` 先检索复用，话题索引注入 system prompt。
 - **三层记忆**：L1 事件追踪 + L2 记忆库 + L3 学习者画像（画像含强弱项与偏好，开讲前注入）。
+- **教学技能卡**：`teaching_skill_save` 沉淀经验型教学策略（学生 × 知识点维度），会话开始时注入 system prompt，回复引用即保活。
 - **错题间隔重复**：`quiz_review` 按 1/3/7/30 天遗忘曲线自动召回错题重问。
 - **RAG 知识库**：教材 md 放 `RAG/`，`rag_search` 检索；结构感知分块（带章节溯源）→ BM25 + bge 双路召回 → RRF 融合；索引落盘 `rag_index/`，源变更自动重建。**教材自行导入，不随代码分发**（版权自理）。
 - **上下文压缩**：落盘历史永不裁剪，发送视图 = 锚定摘要 + 原文尾部；prune 免费清理旧工具结果；字符超限或实测 prompt_tokens 达预算双通道触发。
@@ -207,7 +223,7 @@ audit:        # 安全审计轨迹（SQLite，30 天自动清理）
 
 ```
 luna_agent/
-├── cli.py / server.py       # CLI 入口 / Web 服务（FastAPI + SSE 流式 + 会话 CRUD + 认证 + 多学员 agent 池）
+├── cli.py / server.py       # CLI 入口 / Web 服务（FastAPI + SSE 流式 + 会话 / 上传 / 工具箱 / 管理后台 API + 认证 + 多学员 agent 池）
 ├── config.yaml              # 单一 YAML 配置（优先级：CLI > YAML > 默认）
 ├── engine/                  # 露娜引擎（领域无关，零教学词汇；AgentCore + 主循环 hook 热插拔）
 │   ├── agent.py             # AgentCore：对话 + 工具调用 + 流式 + 调试闭环 + 压缩 + Steer 注入/中断标记/token 账本
@@ -218,21 +234,26 @@ luna_agent/
 │   ├── auth.py / db.py      # 认证（HMAC + PBKDF2）/ SQLite 基础设施
 │   ├── rag.py / context.py  # RAG（分块+BM25+bge+RRF）/ 上下文骨架
 │   ├── snapshot.py / storage.py    # 快照回滚 / 会话存储后端协议
+│   ├── uploads.py / messages.py    # 附件落盘校验（PDF/Word/图片）/ 多模态消息组装与降级
+│   ├── state.py / process_guard.py # 显式任务状态机 / 子进程内存防护（Windows Job Object）
 │   └── meter.py / audit.py / events.py  # 计量 / 审计 / 事件总线
 ├── teaching/                # 教学应用层（全部教学逻辑；通过 AgentCore 接缝注入，引擎零教学词）
 │   ├── agent.py             # TeachingAgent = AgentCore + 人格/学情/阶段装配
 │   ├── tools.py             # 教学工具组合工厂（ask_user / quiz_* / learning_path / 分科工具）
 │   ├── math.py / chinese.py / english.py / code.py   # 分科：sympy 出题 / 受控题库 / 课标 / 运行判题
 │   ├── memory_v2.py / learner_store.py   # 三层记忆 / 学员画像与错题本
+│   ├── teaching_skill.py    # 教学技能卡（沉淀 / system 注入 / 运行时命中保活）
 │   ├── session.py / persona.py           # 会话持久化（file/sqlite）/ 导师注册表
-│   ├── render.py            # 绘图速写（matplotlib/cv2 → PNG，AST 白名单）
-│   └── exam_builder.py / grader.py / ai_grading.py / lesson_plan.py / grade_analysis.py  # 工具箱
+│   ├── render.py            # 绘图速写（matplotlib/cv2 → PNG，AST 白名单 + 内存防护）
+│   ├── lesson_plan.py / lesson_plan_template.py / docx_util.py   # 教案：快速五段式 / docx 模板驱动
+│   ├── exam_builder.py / exam_template.py   # 出卷：程序化组装 / docx 模板驱动（100 分归一）
+│   └── grader.py / ai_grading.py / grade_analysis.py  # 客观题归一判定 / AI 语义判分 / 成绩分析
 ├── chains/                  # 教学链路模板（YAML：decompose/explain/quiz/review 信号驱动迁移）
 ├── prompts/
 │   ├── system.md            # 教学总纲（人设/原则/红线/排版纪律）
 │   ├── personas/            # 6 位导师（frontmatter 自动发现）
 │   ├── phases.md            # 规划/执行双阶段指令
-│   └── skills/              # 教学方法 25+（讲解/逐行/诊断/出题/…）
+│   └── skills/              # 教学方法 30（讲解/逐行/诊断/出题/…）
 ├── RAG/ data/               # 教材知识库 / 题库（自行导入，不随代码分发）
 ├── frontend/                # React 18 + Vite + TS（npm run build → dist/ 托管）
 └── tests/                   # 单元测试（验收映射见 docs/验收映射.md）
@@ -258,6 +279,6 @@ python scripts/math_bench.py --fast         # 数学工具基准
 
 每个功能对应「代码面 → 验收命令」的映射表见 [docs/验收映射.md](docs/验收映射.md)（含真实链路抽查场景：命令越界拦截、审批令牌、会话自动恢复、身份切换、认证 401、题库完整性）。
 
-- [LICENSE](LICENSE) — Apache-2.0
+- 开源协议： Apache-2.0
 
 <img src="./resources/bg/luna_end.png"/>
