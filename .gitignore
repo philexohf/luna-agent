@@ -42,6 +42,8 @@ CONTEXT.md
 # IDE
 .vscode/
 .idea/
+# Qoder IDE 本地资产（项目级 skills 等，不随仓库）
+.qoder/
 
 # Environment
 .env

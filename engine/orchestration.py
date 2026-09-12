@@ -129,7 +129,7 @@ def parse_chain(data: dict[str, Any]) -> Chain:
             if not isinstance(on_outcome, dict) or not all(
                 isinstance(k, str) and isinstance(v, str) for k, v in on_outcome.items()
             ):
-                raise ChainError(f"step {sid}: on_outcome 应为 {outcome: 目标step} 字符串映射")
+                raise ChainError(f"step {sid}: on_outcome 应为 {{outcome: 目标step}} 字符串映射")
         timeout_s = raw.get("timeout_s")
         if timeout_s is not None:
             if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
