@@ -1,0 +1,169 @@
+{
+  "_meta": {
+    "purpose": "英语规则变换出题的验收基准：用**独立手写**的期望词形，交叉校验 teaching/english.py 的规则推导。",
+    "discipline": "生产的词形一律由规则算出（+s/+es/y→ies/+ed/-ing/比较级），本文件不参与运算，只做对照。两边不一致即判失败——这能抓到 run→running / listen→listening 这类规则本身写错（重读闭音节双写无法从拼写推出）。",
+    "usage": "python scripts/english_bench.py          跑全部\npython scripts/english_bench.py --samples 5  减小抽样",
+    "source": "小学英语常见词；其中 6 个不规则复数（child/foot/man/mouse/woman/sheep）取自《义务教育英语课程标准（2022年版）》附录 3 二级词汇表的括号标注。"
+  },
+
+  "verbs": {
+    "play": ["plays", "played", "playing"],
+    "watch": ["watches", "watched", "watching"],
+    "study": ["studies", "studied", "studying"],
+    "help": ["helps", "helped", "helping"],
+    "clean": ["cleans", "cleaned", "cleaning"],
+    "visit": ["visits", "visited", "visiting"],
+    "walk": ["walks", "walked", "walking"],
+    "talk": ["talks", "talked", "talking"],
+    "open": ["opens", "opened", "opening"],
+    "listen": ["listens", "listened", "listening"],
+    "dance": ["dances", "danced", "dancing"],
+    "run": ["runs", "ran", "running"],
+    "swim": ["swims", "swam", "swimming"],
+    "sit": ["sits", "sat", "sitting"],
+    "go": ["goes", "went", "going"],
+    "come": ["comes", "came", "coming"],
+    "see": ["sees", "saw", "seeing"],
+    "eat": ["eats", "ate", "eating"],
+    "drink": ["drinks", "drank", "drinking"],
+    "take": ["takes", "took", "taking"],
+    "make": ["makes", "made", "making"],
+    "get": ["gets", "got", "getting"],
+    "give": ["gives", "gave", "giving"],
+    "write": ["writes", "wrote", "writing"],
+    "buy": ["buys", "bought", "buying"],
+    "teach": ["teaches", "taught", "teaching"],
+    "fly": ["flies", "flew", "flying"],
+    "say": ["says", "said", "saying"],
+    "draw": ["draws", "drew", "drawing"],
+    "find": ["finds", "found", "finding"],
+    "ride": ["rides", "rode", "riding"],
+    "speak": ["speaks", "spoke", "speaking"],
+    "sleep": ["sleeps", "slept", "sleeping"],
+    "know": ["knows", "knew", "knowing"],
+    "leave": ["leaves", "left", "leaving"],
+    "meet": ["meets", "met", "meeting"],
+    "begin": ["begins", "began", "beginning"],
+    "hear": ["hears", "heard", "hearing"]
+  },
+
+  "plurals": {
+    "book": "books",
+    "pen": "pens",
+    "bag": "bags",
+    "cat": "cats",
+    "dog": "dogs",
+    "apple": "apples",
+    "egg": "eggs",
+    "bus": "buses",
+    "box": "boxes",
+    "watch": "watches",
+    "class": "classes",
+    "city": "cities",
+    "baby": "babies",
+    "story": "stories",
+    "family": "families",
+    "day": "days",
+    "boy": "boys",
+    "key": "keys",
+    "photo": "photos",
+    "school": "schools",
+    "child": "children",
+    "foot": "feet",
+    "man": "men",
+    "mouse": "mice",
+    "woman": "women",
+    "tooth": "teeth",
+    "goose": "geese",
+    "person": "people",
+    "knife": "knives",
+    "leaf": "leaves"
+  },
+
+  "degrees": {
+    "big": ["bigger", "biggest"],
+    "small": ["smaller", "smallest"],
+    "new": ["newer", "newest"],
+    "old": ["older", "oldest"],
+    "heavy": ["heavier", "heaviest"],
+    "nice": ["nicer", "nicest"],
+    "clean": ["cleaner", "cleanest"],
+    "cheap": ["cheaper", "cheapest"],
+    "expensive": ["more expensive", "most expensive"],
+    "beautiful": ["more beautiful", "most beautiful"],
+    "tall": ["taller", "tallest"],
+    "short": ["shorter", "shortest"],
+    "young": ["younger", "youngest"],
+    "strong": ["stronger", "strongest"],
+    "thin": ["thinner", "thinnest"],
+    "fat": ["fatter", "fattest"],
+    "happy": ["happier", "happiest"],
+    "busy": ["busier", "busiest"],
+    "fast": ["faster", "fastest"],
+    "careful": ["more careful", "most careful"],
+    "good": ["better", "best"],
+    "bad": ["worse", "worst"],
+    "far": ["farther", "farthest"],
+    "little": ["less", "least"]
+  },
+
+  "rules": {
+    "plural": {
+      "grade": 3,
+      "knowledge_point": "名词单复数基础",
+      "needs_verb_frame": false,
+      "must_contain": ["in the picture"]
+    },
+    "be_verb": {
+      "grade": 3,
+      "knowledge_point": "be动词am/is/are",
+      "needs_verb_frame": false,
+      "must_contain": []
+    },
+    "third_person": {
+      "grade": 4,
+      "knowledge_point": "一般现在时",
+      "needs_verb_frame": true,
+      "must_contain": ["every day"]
+    },
+    "can_modal": {
+      "grade": 4,
+      "knowledge_point": "can情态动词",
+      "needs_verb_frame": true,
+      "must_contain": ["can "]
+    },
+    "past_tense": {
+      "grade": 5,
+      "knowledge_point": "一般过去时",
+      "needs_verb_frame": true,
+      "must_contain": []
+    },
+    "will_future": {
+      "grade": 5,
+      "knowledge_point": "一般将来时will",
+      "needs_verb_frame": true,
+      "must_contain": []
+    },
+    "present_continuous": {
+      "grade": 6,
+      "knowledge_point": "现在进行时",
+      "needs_verb_frame": true,
+      "must_contain": ["Look!"]
+    },
+    "comparative": {
+      "grade": 6,
+      "knowledge_point": "比较级最高级",
+      "needs_verb_frame": false,
+      "must_contain": []
+    }
+  },
+
+  "banned_substrings": [
+    "wants to school",
+    "made with friends",
+    "later than yours",
+    "latest boy",
+    "childs and",
+    "The boys ___ a student"
+  ]
+}

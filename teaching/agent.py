@@ -21,7 +21,7 @@ from .memory import MemoryStore
 from .memory_v2 import LearnerProfile, TraceEvent, TraceWriter
 from .teaching_skill import TeachingSkillStore
 from .persona import ManifestError, PersonaManifest, format_persona_block, list_personas, parse_persona
-from luna_agent.engine.rag import KnowledgeBase
+from luna_agent.engine.rag import KnowledgeBase, iter_rag_docs
 from luna_agent.engine.safety import SafetyPolicy
 from .session import create_session_manager, migrate_legacy_sessions
 from luna_agent.engine.snapshot import SnapshotManager
@@ -157,9 +157,9 @@ class TeachingAgent(AgentCore):
 
         # RAG 知识库（懒加载：模型在首次检索时才加载）
         rag_dir_path = os.path.join(self.agent_root, rag_cfg.get("dir", "RAG"))
-        has_rag_docs = os.path.isdir(rag_dir_path) and any(
-            fname.endswith((".md", ".txt")) for fname in os.listdir(rag_dir_path)
-        )
+        # 必须递归判定：教材按「科目/册/单元」分子目录时，只扫顶层会把 RAG 整体判为「无文档」
+        # 而直接不装配 KnowledgeBase —— 工具与 prompt 段一并消失（2026-09-14 修）
+        has_rag_docs = bool(iter_rag_docs(rag_dir_path))
         self.rag = None
         if bool(rag_cfg.get("enabled", True)) and has_rag_docs:
             # 本地模型目录（如 weights/bge-small-zh-v1.5）按 agent_root 解析，兼容任意 CWD；

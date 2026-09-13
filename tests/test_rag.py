@@ -106,3 +106,81 @@ class TestKnowledgeBaseBM25Only:
         kb = KnowledgeBase(str(tmp_path), rag_dir="RAG", model_name="", encoder=None)
         assert kb.search("任意查询") == []
         assert "空" in kb.as_index()
+
+
+class TestRecursiveScan:
+    """教材按「科目/册/单元」分子目录是最自然的组织方式；非递归扫描会整个忽略子目录，
+    表现为「明明放了教材，模型说知识库是空的」。本类锁死递归行为。"""
+
+    @staticmethod
+    def _make_tree(root):
+        (root / "RAG" / "数学" / "六上").mkdir(parents=True)
+        (root / "RAG" / "英语").mkdir(parents=True)
+        (root / "RAG" / "数学" / "六上" / "第1单元.md").write_text(
+            "## 分数乘法\n\n分数乘整数：分子与整数相乘。", encoding="utf-8"
+        )
+        (root / "RAG" / "英语" / "Unit1.md").write_text(
+            "## Unit 1\n\nWhere is the museum?", encoding="utf-8"
+        )
+        (root / "RAG" / "顶层.md").write_text("## 顶层\n\n概念A。", encoding="utf-8")
+        (root / "RAG" / "英语" / "notes.txt").write_text("txt 也算文档", encoding="utf-8")
+        (root / "RAG" / "英语" / "cover.png").write_bytes(b"\x89PNG\r\n")
+
+    def test_iter_rag_docs_recursive_sorted_and_filtered(self, tmp_path):
+        from luna_agent.engine.rag import iter_rag_docs
+
+        self._make_tree(tmp_path)
+        docs = iter_rag_docs(str(tmp_path / "RAG"))
+        assert docs == sorted(docs)
+        assert "数学/六上/第1单元.md" in docs
+        assert "英语/Unit1.md" in docs
+        assert "顶层.md" in docs
+        assert "英语/notes.txt" in docs  # .txt 同为文档类型
+        assert not any(d.endswith(".png") for d in docs)
+
+    def test_nested_docs_are_indexed_with_path_label(self, tmp_path):
+        from luna_agent.engine.rag import KnowledgeBase
+
+        self._make_tree(tmp_path)
+        kb = KnowledgeBase(str(tmp_path), rag_dir="RAG", model_name="", encoder=None)
+        assert kb.load() > 0
+        labels = {c.section for c in kb.chunks}
+        assert any(lab.startswith("数学/六上/第1单元.md#") for lab in labels), labels
+        hits = kb.search("分数乘法", top_k=1)
+        assert hits and hits[0].section.startswith("数学/六上/")
+
+    def test_only_subdirs_is_not_treated_as_docless(self, tmp_path):
+        """顶层无文档、只有子目录时不能判为「无文档」（agent 装配层用同一函数判定）。"""
+        from luna_agent.engine.rag import KnowledgeBase, iter_rag_docs
+
+        (tmp_path / "RAG" / "数学").mkdir(parents=True)
+        (tmp_path / "RAG" / "数学" / "a.md").write_text("## A\n\n内容。", encoding="utf-8")
+        assert iter_rag_docs(str(tmp_path / "RAG"))
+        kb = KnowledgeBase(str(tmp_path), rag_dir="RAG", model_name="", encoder=None)
+        assert kb.load() > 0
+
+    def test_as_index_declares_truncation_explicitly(self, tmp_path):
+        """静默截断会被误读成「不存在」——超出上限必须显式说明总数。"""
+        from luna_agent.engine.rag import KnowledgeBase
+
+        self._make_tree(tmp_path)
+        kb = KnowledgeBase(str(tmp_path), rag_dir="RAG", model_name="", encoder=None)
+        truncated = kb.as_index(max_sections=1)
+        assert "仅列出前 1 个" in truncated
+        assert "rag_search" in truncated
+        assert "仅列出前" not in kb.as_index()
+
+    def test_source_mtime_sees_nested_updates(self, tmp_path):
+        """嵌套文档的改动必须能触发索引重建（mtime 要递归取）。"""
+        import os
+        import time
+
+        from luna_agent.engine.rag import KnowledgeBase
+
+        self._make_tree(tmp_path)
+        kb = KnowledgeBase(str(tmp_path), rag_dir="RAG", model_name="", encoder=None)
+        before = kb._source_mtime()
+        nested = tmp_path / "RAG" / "数学" / "六上" / "第1单元.md"
+        time.sleep(0.01)
+        os.utime(nested, None)
+        assert kb._source_mtime() > before

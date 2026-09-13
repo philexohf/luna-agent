@@ -29,8 +29,8 @@ from luna_agent.engine.safety import SafetyPolicy  # noqa: F401
 from luna_agent.engine.uploads import read_upload_handler
 from luna_agent.teaching.chinese import chinese_quiz, chinese_verify
 from luna_agent.teaching.code import code_quiz_handler, code_run_handler
-from luna_agent.teaching.english import english_quiz_handler
-from luna_agent.teaching.math import math_calc, math_problem, math_verify
+from luna_agent.teaching.english import english_quiz_handler, english_verify as english_verify_handler
+from luna_agent.teaching.math import PROBLEM_KINDS, math_calc, math_problem, math_verify
 from luna_agent.teaching.render import MAX_CODE_CHARS, render_handler
 
 
@@ -435,6 +435,13 @@ def make_teaching_tools(
         """
         return english_quiz_handler(english_grades, args)
 
+    def english_verify(args: dict[str, Any]) -> str:
+        """英语程序化判题：由题目 id 重放生成器取回标准答案再比对（模型只负责讲解）。
+
+        实现与规则表在 teaching/english.py；本工具只做转发（与 chinese_verify 同构）。
+        """
+        return english_verify_handler(args)
+
     return [
         Tool(
             name="ask_user",
@@ -535,11 +542,15 @@ def make_teaching_tools(
         Tool(
             name="math_problem",
             description="按模板生成数学题并预生成标准答案与解析。kind 可选 "
-            "linear（一元一次）/ quadratic（一元二次）/ fraction（分数化简）/ percent（百分数）/ "
-            "arithmetic（四则运算）。答案由程序算出，保证正确。出题必须用它，不要自己编题。",
+            + "/".join(PROBLEM_KINDS)
+            + "。前 5 个为通用模板（一元一次/一元二次/分数化简/百分数/四则运算），"
+            "后 6 个是小学六年级（分数乘法/分数除法/化简比/圆的周长/圆的面积/单位换算）。"
+            "答案由程序算出，保证正确；圆类题一律按 π=3.14 计算、分数答案保留分数形式"
+            "（与教材口径一致）。count 可一次出多题。出数学题必须用它，不要自己编题。",
             parameters={
-                "kind": {"type": "string", "description": "linear/quadratic/fraction/percent/arithmetic"},
+                "kind": {"type": "string", "description": "/".join(PROBLEM_KINDS)},
                 "level": {"type": "string", "description": "junior（简单）/senior（复杂），可选", "optional": True},
+                "count": {"type": "integer", "description": "一次出题数（默认 1，最多 10）", "optional": True},
             },
             handler=math_problem,
             readonly=True,
@@ -569,14 +580,18 @@ def make_teaching_tools(
         ),
         Tool(
             name="english_quiz",
-            description="英语课标出题入口（小学 3-6 年级）：程序化校验年级/知识点是否超纲，"
-            "返回本年级词汇/语法基准与出题规范。出英语题必须先调用本工具获取基准，"
-            "再按返回指令生成纯 JSON 题目——严禁跳过本工具自行编题、严禁超纲词汇语法。",
+            description="英语课标出题（小学 3-6 年级）：先用年级/知识点做超纲校验，再**程序化生成题目与标准答案**"
+            "（规则变换 + 有限例外表，如三单 goes、过去式 went、现在进行时 is running），"
+            "返回题干、选项与判题指令。干扰项是程序生成的常见错误形式。"
+            "题型为 reading_comprehension 或知识点不在规则表内时，回落为「基准块 + 模型生成」，"
+            "此时题目**没有程序真值**，须向学生标注为 AI 生成。出英语题必须先调用本工具。",
             parameters={
                 "grade": {"type": "integer", "description": "年级（3-6）"},
                 "knowledge_points": {
                     "type": "array",
-                    "description": "知识点列表，如 ['一般过去时','动词过去式']",
+                    "description": "知识点列表，如 ['一般过去时','动词过去式']。"
+                    "程序化出题支持：名词单复数基础 / be动词am/is/are / 一般现在时 / can情态动词 / "
+                    "一般过去时 / 一般将来时will / 现在进行时 / 比较级最高级",
                     "items": {"type": "string"},
                 },
                 "textbook_version": {"type": "string", "description": "教材版本：人教版/外研版（可选，默认人教版）", "optional": True},
@@ -584,6 +599,18 @@ def make_teaching_tools(
                 "count": {"type": "integer", "description": "题量（可选，默认 5，1-10）", "optional": True},
             },
             handler=english_quiz,
+            readonly=True,
+        ),
+        Tool(
+            name="english_verify",
+            description="英语程序化判题：按题目 id 重放生成器取回标准答案，比对学生的选择，"
+            "返回判定、标准答案与解析。判题必须用它，严禁自己判定对错——"
+            "标准答案只存在于程序里，你凭记忆复述会出错（与 chinese_verify 同构）。",
+            parameters={
+                "id": {"type": "string", "description": "题目 id（english_quiz 返回的编号，如 eng-past_tense-123456）"},
+                "answer": {"type": "string", "description": "学生的选择（选项原文或字母 A/B/C/D）"},
+            },
+            handler=english_verify,
             readonly=True,
         ),
         Tool(
@@ -667,12 +694,14 @@ def make_teaching_tools(
 
 
 # 原 make_tools 的工具顺序（tests/UI 依赖此顺序；保持与拆分前逐项一致）
+# 工具顺序即注入 prompt 的顺序。注意：**不在此表内的工具会被静默丢弃**
+# （make_tools 末尾按本表过滤）——新增工具务必同步登记，否则「注册了却调不到」。
 _TOOL_ORDER = [
     "read", "grep", "list", "run", "edit", "write",
     "memory_search", "memory_save", "ask_user", "todo_write",
     "quiz_start", "quiz_answer", "quiz_review", "learning_path",
     "math_calc", "math_verify", "math_problem",
-    "chinese_quiz", "chinese_verify", "english_quiz",
+    "chinese_quiz", "chinese_verify", "english_quiz", "english_verify",
     "read_upload", "code_run", "code_quiz", "render",
     "rag_search", "teaching_skill_save",
 ]

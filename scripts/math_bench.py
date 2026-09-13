@@ -42,6 +42,14 @@ def main() -> int:
             continue
         body = _extract_answer(out, case)
         expected = case["expected"]
+        # forbid: 输出里不得出现的子串（如浮点毛刺 "000000"）。
+        # 数值等价不足以保证答案形态正确——`30.0000000000000` 也等价于 30，
+        # 但它会被模型照抄，故单独锁一道。
+        banned = [b for b in case.get("forbid", []) if b in out]
+        if banned:
+            print(f"FAIL {name}: 输出含禁用子串 {banned} -> {out}")
+            fail += 1
+            continue
         # 用 sympy 归一化比较（容表达式不同写法）
         ok = _sympy_equal(body, expected)
         print(("OK   " if ok else "FAIL ") + f"{name}: {body}  (期望 {expected})")

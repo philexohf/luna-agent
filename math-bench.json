@@ -51,7 +51,15 @@
     "kind": "percent",
     "expression": "200 * 15/100",
     "operation": "evalf",
-    "expected": "30"
+    "expected": "30",
+    "forbid": ["000000"]
+  },
+  "evalf_half": {
+    "kind": "fraction",
+    "expression": "1 - 1/2",
+    "operation": "evalf",
+    "expected": "0.5",
+    "forbid": ["000000"]
   },
   "deriv_poly": {
     "kind": "calculus",

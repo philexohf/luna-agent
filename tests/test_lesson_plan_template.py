@@ -87,7 +87,7 @@ class TestPlanParse:
         spec = load_plan_spec(str(path))
         assert spec.mode == "free"
 
-    def test_section_words_extensible(self):
+    def test_section_words_extensible(self, tmp_path):
         before = "自定义栏目" not in PLAN_SECTION_WORDS
         PLAN_SECTION_WORDS.add("自定义栏目")
         try:
@@ -95,13 +95,14 @@ class TestPlanParse:
 
             from docx import Document
 
-            path = Path(__file__).parent / "_tmp_ext.docx"
+            # 写在 tmp_path：曾直写 tests/_tmp_ext.docx，失败时会泄漏进仓库
+            # （tests/ 未被 .gitignore 覆盖，有误提交风险）
+            path = tmp_path / "_tmp_ext.docx"
             doc = Document()
             doc.add_paragraph("自定义栏目")
             doc.save(str(path))
             spec = lp(str(path))
             assert any("自定义栏目" in s.title for s in spec.sections)
-            path.unlink(missing_ok=True)
         finally:
             PLAN_SECTION_WORDS.discard("自定义栏目")
         assert before

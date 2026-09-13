@@ -84,6 +84,46 @@ class TestMathVerify:
 
 
 @_SKIP_NO_SYMPY
+class TestDecimalDust:
+    """sympy 的 Float 打印带定长有效位，裸串会被模型照抄，故出口须抹平。
+
+    `Rational(30).evalf()` 得 `30.0000000000000`；虽与 30 数值等价，
+    但作为工具输出会原样进上下文，孩子抄下来的就是错写法。
+    """
+
+    def test_evalf_integral_value_has_no_dust(self):
+        out = math_calc({"expression": "200 * 15/100", "operation": "evalf"})
+        assert out.endswith("= 30"), out
+        assert "000000" not in out
+
+    def test_evalf_half_value_has_no_dust(self):
+        out = math_verify({"answer": "1/2"})
+        assert out.endswith("= 0.5"), out
+        assert "000000" not in out
+
+    def test_evalf_keeps_non_terminating_digits(self):
+        out = math_calc({"expression": "1/3", "operation": "evalf"})
+        body = out.split("= ", 1)[-1]
+        assert body.startswith("0.3333") and not body.endswith("."), out
+
+    def test_trim_decimal_unit(self):
+        from luna_agent.teaching.math import _trim_decimal
+
+        assert _trim_decimal("30.0000000000000") == "30"
+        assert _trim_decimal("1.2000000000") == "1.2"
+        assert _trim_decimal("3.14159265359") == "3.14159265359"
+        assert _trim_decimal("100") == "100"
+        assert _trim_decimal("0.000000") == "0"
+        # 科学计数法原样保留（尾零在此有意义）
+        assert _trim_decimal("1e-20") == "1e-20"
+
+    def test_simplify_keeps_exact_form(self):
+        """抹尾零只作用于 evalf 出口，simplify 仍须保留精确分数。"""
+        out = math_calc({"expression": "2/3", "operation": "simplify"})
+        assert out.endswith("= 2/3"), out
+
+
+@_SKIP_NO_SYMPY
 class TestMathProblem:
     def test_linear(self):
         out = math_problem({"kind": "linear"})

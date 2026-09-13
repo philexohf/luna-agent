@@ -44,6 +44,8 @@ CONTEXT.md
 .idea/
 # Qoder IDE 本地资产（项目级 skills 等，不随仓库）
 .qoder/
+# WorkBuddy 本地资产（工作区记忆/临时脚本等，不随仓库）
+.workbuddy/
 
 # Environment
 .env

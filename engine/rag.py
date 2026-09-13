@@ -329,6 +329,29 @@ class _EmptyVector:
         pass
 
 
+_DOC_EXTS = (".md", ".txt")
+
+
+def iter_rag_docs(directory: str) -> list[str]:
+    """递归收集 RAG 目录下的 .md/.txt，返回相对路径（斜杠统一为 /），已排序。
+
+    必须递归：教材按「科目/册/单元」分子目录是最自然的组织方式，
+    而非递归的 os.listdir 会让整个子目录**被静默忽略** —— 索引为空、
+    mtime 也不变（不触发重建），表现为「明明放了教材，模型说知识库是空的」。
+    （2026-09-14：该缺陷同时存在于 KnowledgeBase 与 agent 装配层的 RAG 启用判定。）
+    """
+    if not os.path.isdir(directory):
+        return []
+    out: list[str] = []
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for fname in sorted(files):
+            if fname.lower().endswith(_DOC_EXTS):
+                rel = os.path.relpath(os.path.join(root, fname), directory)
+                out.append(rel.replace(os.sep, "/"))
+    return sorted(out)
+
+
 class KnowledgeBase:
     def __init__(
         self,
@@ -340,6 +363,7 @@ class KnowledgeBase:
         chunk_overlap: int = 100,
         encoder: Optional[BGEEncoder] = None,
         cache_dir: str = "rag_index",
+        index_max_sections: int = 200,
     ):
         self.root = os.path.abspath(project_root)
         self.rag_dir = rag_dir
@@ -348,6 +372,8 @@ class KnowledgeBase:
         self.chunk_overlap = chunk_overlap
         self.encoder = encoder or BGEEncoder(model_name)
         self.cache_dir = os.path.join(self.root, cache_dir)
+        # as_index 的列出上限（见 as_index 注释：截断必须显式声明，不能静默）
+        self.index_max_sections = index_max_sections
         self.chunks: list[Chunk] = []
         self.bm25 = SimpleRetriever()
         self.vector = VectorIndex(self.encoder)
@@ -372,27 +398,22 @@ class KnowledgeBase:
 
     def _source_mtime(self) -> float:
         directory = os.path.join(self.root, self.rag_dir)
-        if not os.path.isdir(directory):
-            return 0.0
         latest = 0.0
-        for fname in os.listdir(directory):
-            if fname.endswith((".md", ".txt")):
-                latest = max(latest, os.path.getmtime(os.path.join(directory, fname)))
+        for rel in iter_rag_docs(directory):
+            latest = max(latest, os.path.getmtime(os.path.join(directory, rel)))
         return latest
 
     def _build_from_scratch(self) -> int:
         directory = os.path.join(self.root, self.rag_dir)
         docs: list[tuple[str, str]] = []
-        for fname in sorted(os.listdir(directory)):
-            if not fname.endswith((".md", ".txt")):
-                continue
-            path = os.path.join(directory, fname)
+        for rel in iter_rag_docs(directory):
+            path = os.path.join(directory, rel)
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:
                     text = f.read()
             except OSError:
                 continue
-            docs.append((fname, text))
+            docs.append((rel, text))
 
         self.chunks = []
         for fname, text in docs:
@@ -459,13 +480,9 @@ class KnowledgeBase:
         return True
 
     def load(self, rebuild: bool = True) -> int:
-        """扫描 RAG 目录下所有 .md，结构分块后建 BM25 + 向量双索引。"""
+        """扫描 RAG 目录（含子目录）下所有 .md/.txt，结构分块后建 BM25 + 向量双索引。"""
         directory = os.path.join(self.root, self.rag_dir)
-        if not os.path.isdir(directory):
-            self._loaded = True
-            self._warm = True
-            return 0
-        if not any(fn.endswith((".md", ".txt")) for fn in os.listdir(directory)):
+        if not iter_rag_docs(directory):
             self._loaded = True
             self._warm = True
             return 0
@@ -516,8 +533,13 @@ class KnowledgeBase:
             )
         return out
 
-    def as_index(self) -> str:
-        """RAG 知识库索引，注入 system prompt。"""
+    def as_index(self, max_sections: int | None = None) -> str:
+        """RAG 知识库索引（供注入 prompt / 章节清单展示）。
+
+        截断必须**显式声明**：静默的 `sections[:40]` 会让消费方把「没列出来」
+        误判成「不存在」（教材入库后章节数远超上限 → 后半本"消失"）。
+        故超出上限时追加一行说明总数，并指向 rag_search。
+        """
         if not self._loaded:
             self.load()
         sections: list[str] = []
@@ -526,4 +548,11 @@ class KnowledgeBase:
                 sections.append(c.section)
         if not sections:
             return "（RAG 知识库为空）"
-        return "\n".join(f"- {s}" for s in sections[:40])
+        limit = self.index_max_sections if max_sections is None else max_sections
+        lines = [f"- {s}" for s in sections[:limit]]
+        if len(sections) > limit:
+            lines.append(
+                f"- （索引共 {len(sections)} 个章节，此处仅列出前 {limit} 个；"
+                "其余内容仍可检索，请用 rag_search 查询）"
+            )
+        return "\n".join(lines)
