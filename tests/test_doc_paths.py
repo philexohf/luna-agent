@@ -6,10 +6,14 @@
 一个判定放宽到"什么都查"的版本会满屏误报（实测 196 条里 177 条是裸文件名噪声），
 而一个判定放宽到"什么都不查"的版本会静默失效。两种失效都不会自己报警。
 
-因此这里用临时目录构造文档与文件系统，断言三件事：
+因此这里用临时目录构造文档与文件系统，断言五件事：
   1. 旧路径（`core/tools.py`）会被报出      —— 正向能力
   2. 裸文件名（`quiz-session.json`）被跳过  —— 收窄规则生效
   3. 已登记豁免（`src/foo.py` 等）被跳过    —— 豁免真的接上了
+  4. 行号后缀（`core/agent.py:964`）被剥离后仍按路径识别
+  5. pytest 节点 id（`path.py::Node`）校验到**文件**部分，文件失效照样报出
+     —— 见 2026-09-14：`docs/人物神话考据.md` 用节点 id 指向守卫测试，
+     若整条被当占位符跳过，这份文档就等于没被守卫覆盖。
 
 不依赖仓库真实的 docs/（该目录在 .gitignore 中，CI 里通常不存在）。
 """
@@ -113,3 +117,29 @@ def test_real_docs_pass_when_present(checker):
         pytest.skip("docs/ 不存在（.gitignore 目录，CI 常见）")
     bad = [f for f in mod.scan() if f["missing"]]
     assert not bad, f"文档中存在失效路径：{bad}"
+
+
+def test_pytest_node_id_is_resolved_to_its_file(checker, monkeypatch, tmp_path):
+    """节点 id 只剥 `::节点` 后缀，文件部分照常校验——不能整条当占位符跳过。
+
+    2026-09-14 加：`docs/人物神话考据.md` 用 `tests/test_personas.py::TestMythologyClaims`
+    指认守卫，若这类 token 不被识别，该文档「可达 0」——等于没被覆盖。
+    """
+    body = "守卫见 `engine/rag.py::TestX::test_y`。\n"
+    assert _missing(checker, monkeypatch, tmp_path, body) == set()
+
+
+def test_stale_pytest_node_id_is_reported(checker, monkeypatch, tmp_path):
+    """节点 id 里的文件失效时必须报出，否则"指向具体测试"就成了绕过通道。"""
+    missing = _missing(checker, monkeypatch, tmp_path, "见 `core/tools.py::TestX`。\n")
+    assert "core/tools.py" in missing
+
+
+def test_wildcard_tokens_stay_out_of_scope(checker, monkeypatch, tmp_path):
+    """通配符 token 仍不查——这是**保留的判定边界**，不是遗漏。
+
+    `chains/*.yaml` 既可读作"占位符"也可读作"目录主张"，纳入会同时引入误报与语义歧义。
+    要让这条边界改主意，请先改这条测试，别只改检查器。
+    """
+    body = "目录约定：`chains/*.yaml`、`prompts/personas/*.md`。\n"
+    assert _missing(checker, monkeypatch, tmp_path, body) == set()

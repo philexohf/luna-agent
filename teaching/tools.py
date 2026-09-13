@@ -662,6 +662,12 @@ def make_teaching_tools(
             "不允许文件读写、网络、子进程、GUI 窗口、摄像头与系统调用（含 cv2.imread/imwrite/imshow）。"
             "循环/回环通路推荐用内置 loop_back() 辅助函数（自动沿图外缘连续绕行：出口→通道→入口一条线，"
             "不压框、不断线）；自行手绘时同样必须连续相接且不得穿过框体。"
+            # v2.28 绘图指引：这四条都是真实事故的沉降（详见 docs/render绘图指引.md）
+            "绘图四条硬规矩：①箭头用 matplotlib.patches.FancyArrowPatch 或 "
+            "ax.annotate(arrowprops=dict(arrowstyle='->'))——plt.Line2D 不吃 arrowstyle 参数；"
+            "②画布是白底，不要用白色/极浅色画线或写文字（会看不见），对比色一律用深色；"
+            "③不要写 class 定义或子类（安全白名单会拒 dunder 调用），直接用现成图元类传参；"
+            "④结构示意图的框内文字按「标题贴上沿、正文贴下沿」分两区，别手算坐标硬贴（易重叠）。"
             f"代码上限 {_render_limit} 字符，超限会被拒绝。",
             parameters={
                 "code": {"type": "string", "description": "matplotlib/cv2 绘图代码（Python，无需 plt.savefig，自动保存；image_path 提供时可省略）", "optional": True},

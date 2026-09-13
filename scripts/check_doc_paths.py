@@ -23,6 +23,13 @@
 （本就不该在仓库里），要么靠上下文即可定位。实测若把裸名一并纳入，`docs/` 下会多出 150+ 条
 误报（196 → 19），而误报会把真信号埋掉：一个"到处报警"的守卫等于没有守卫。
 
+另外支持 `tests/test_personas.py::TestMythologyClaims` 这类 **pytest 节点 id**：
+先剥掉 `::节点` 部分、只校验文件，这样"文档指向某个具体测试"也算可校验的断言。
+
+**不查通配符** token（`chains/*.yaml`、`prompts/personas/*.md`）——它有"占位符"与
+"目录主张"两种读法，纳入会同时引入误报和语义歧义。要断言目录存在，请写具体文件名，
+或在测试里直接断言目录。
+
 已知豁免
 --------
 有些路径**按设计就是"文档里有、仓库里没有"**（外部参考仓库、尚未实现的设计提案、
@@ -46,6 +53,7 @@ DOCS = ROOT / "docs"
 PATH_RE = re.compile(r"^[A-Za-z0-9_./\u4e00-\u9fff-]+/[A-Za-z0-9_.\u4e00-\u9fff-]+\.[A-Za-z0-9]{1,6}$")
 CODE_RE = re.compile(r"`([^`\n]+)`")
 LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?$")
+NODE_SUFFIX_RE = re.compile(r"::.*$")  # pytest 节点 id：只保留文件部分
 
 # 整篇在讲别的仓库（其中路径相对那个仓库，不是本仓库的）
 IGNORE_DOCS: dict[str, str] = {
@@ -110,6 +118,7 @@ def find_tokens(text: str) -> list[str]:
         tok = raw.strip()
         if any(ch in tok for ch in "<>*?| \t"):
             continue
+        tok = NODE_SUFFIX_RE.sub("", tok)
         tok = LINE_SUFFIX_RE.sub("", tok)
         tok = tok.rstrip("，。、；：,;.")
         if not PATH_RE.match(tok):

@@ -188,10 +188,11 @@ class TestImagePath:
                                 generated_dir=str(tmp_path / "g"), project_root=str(root))
         assert "魔数嗅探拒绝" in result
 
-    def test_missing_file_reported(self, tmp_path):
+    def test_missing_file_without_code_reported(self, tmp_path):
+        """只有 image_path、没有 code：读不到就是真失败。"""
         root = tmp_path / "proj"
         root.mkdir(parents=True, exist_ok=True)
-        result = render_handler({"image_path": "nope.png", "code": "plt.plot([1])"},
+        result = render_handler({"image_path": "nope.png"},
                                 generated_dir=str(tmp_path / "g"), project_root=str(root))
         assert "不存在" in result
 
@@ -365,3 +366,69 @@ class TestCleanup:
 
     def test_missing_dir_ok(self, tmp_path):
         assert _cleanup_generated(str(tmp_path / "nope")) == 0
+
+
+class TestImagePathDegrade:
+    """v2.28：image_path 读不到不该连累绘图——有 code 时就该照画不误。"""
+
+    def test_bogus_image_path_still_renders_when_code_present(self, tmp_path):
+        root = tmp_path / "proj"
+        root.mkdir(parents=True, exist_ok=True)
+        gdir = tmp_path / "g"
+        result = render_handler({"image_path": "nope.png", "code": "plt.plot([1, 2, 3])"},
+                                generated_dir=str(gdir), project_root=str(root))
+        assert result.startswith("[render] 已生成图像"), result
+        fname = result.split("!")[1].split("]")[0].strip("[]")
+        assert (gdir / fname).is_file() and (gdir / fname).stat().st_size > 0
+
+    def test_degrade_warns_that_img_was_not_injected(self, tmp_path):
+        root = tmp_path / "proj"
+        root.mkdir(parents=True, exist_ok=True)
+        result = render_handler({"image_path": "nope.png", "code": "plt.plot([1, 2, 3])"},
+                                generated_dir=str(tmp_path / "g"), project_root=str(root))
+        assert "未注入 img" in result, "降级后必须告诉模型 img 变量不存在，否则代码里引用 img 会 NameError"
+
+
+class TestEnvPreflight:
+    """启动服务用的解释器直接决定绘图成败——缺依赖要给可执行文案，不能只回裸 ModuleNotFoundError。"""
+
+    def test_missing_dep_gives_actionable_message(self, tmp_path, monkeypatch):
+        import luna_agent.teaching.render as render_mod
+        monkeypatch.setattr(render_mod, "_missing_plot_deps", lambda: ["matplotlib"])
+        result = render_handler({"code": "plt.plot([1, 2, 3])"}, generated_dir=str(tmp_path / "g"))
+        assert "matplotlib" in result
+        assert "解释器" in result and "安装" in result, f"文案要给出可执行动作：{result}"
+
+    def test_preflight_passes_when_deps_present(self, tmp_path):
+        result = render_handler({"code": "plt.plot([1, 2, 3])"}, generated_dir=str(tmp_path / "g"))
+        assert result.startswith("[render] 已生成图像")
+
+    def test_preflight_skipped_for_pure_image_display(self, tmp_path, monkeypatch):
+        """纯展示图片不需要 matplotlib，不该被依赖检查拦住。"""
+        import luna_agent.teaching.render as render_mod
+        proj = tmp_path / "proj"
+        proj.mkdir(parents=True, exist_ok=True)
+        png = proj / "a.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+        monkeypatch.setattr(render_mod, "_missing_plot_deps", lambda: ["matplotlib"])
+        result = render_handler({"image_path": "a.png"}, generated_dir=str(tmp_path / "g"),
+                                project_root=str(proj))
+        assert result.startswith("[render] 已展示图片"), result
+
+
+class TestDunderMessage:
+    """dunder 拦截的**文案**要指向真正的修法；判定逻辑一个字不改。"""
+
+    def test_dunder_message_names_the_real_fix(self):
+        err = _validate_plot_code("class A(FancyArrowPatch):\n    def __init__(self):\n        super().__init__()\n")
+        assert err and "__init__" in err
+        assert "class" in err or "FancyArrowPatch" in err, f"文案要指向真修法：{err}"
+        assert "文件读写" not in err, f"把 dunder 拦截说成文件/网络操作，模型无从自查：{err}"
+
+    def test_escape_chain_still_blocked(self):
+        """安全基线：任何改动都不许放过反射逃逸链。"""
+        assert "禁止" in _validate_plot_code("x = (1).__class__.__mro__[1].__subclasses__()")
+
+    def test_safe_calls_still_blocked(self):
+        assert "禁止" in _validate_plot_code("open('a.txt')")
+        assert "禁止" in _validate_plot_code("plt.savefig('a.png')")

@@ -129,8 +129,11 @@ class TeachingAgent(AgentCore):
             watch_root=self.project_root,
         )
         self.style = "luna"
-        # 人格注册表：以 prompts/personas/ 目录扫描为单一真相，styles.md 仅作回退
+        # 人格注册表：以 prompts/personas/ 目录扫描为单一真相。
+        # 注：prompts/styles.md 是**已废弃的历史文件**，代码从不读取它。人格缺失时的真实兜底
+        # 是 system.md（6 导师总表 + 人格纪律 + 教学原则），_load_style 只补一行标题（2026-09-14 澄清）。
         self._persona_registry, persona_errors = list_personas(os.path.join(self.agent_root, "prompts"))
+        self._missing_persona_warned: set[str] = set()
         self.valid_styles = set(self._persona_registry) or {"luna"}
         if style in self.valid_styles:
             self.style = style
@@ -530,7 +533,10 @@ class TeachingAgent(AgentCore):
                 raise ManifestError(f"{path}: frontmatter id（{manifest.id}）与文件名（{style}）不一致")
             return manifest
         except ManifestError as e:
-            self.logger.warning("Persona manifest 无效，回退 styles.md: %s", e)
+            self.logger.warning(
+                "Persona manifest 无效，该导师的人格段退化为仅标题（神话口吻失效，system.md 通用人格仍生效）: %s",
+                e,
+            )
             return None
 
     @property
@@ -598,6 +604,18 @@ class TeachingAgent(AgentCore):
         manifest = self._persona_manifest(style)
         if manifest is not None:
             return format_persona_block(manifest)
+        # 兜底：人格文件缺失或解析失败。此前是**静默**的——导师变成没有性格的空壳，
+        # 而失败原因只体现在 valid_styles 少一项（学生看不到、老师也看不到）。
+        # 每个 style 只告警一次，避免逐轮刷屏（漏配应当被发现，不是被容忍）。
+        if style not in self._missing_persona_warned:
+            self._missing_persona_warned.add(style)
+            self.logger.warning(
+                "导师 %s 没有可用的人格文件 prompts/personas/%s.md——本轮起只有 system.md 的通用人格，"
+                "第一人称与神话设定失效。请检查文件是否存在、frontmatter 是否合法"
+                "（一致性由 tests/test_personas.py 守）",
+                style,
+                style,
+            )
         return f"\n\n# 当前人格：{style}"
 
     def _load_persona(self, path: str | None) -> str:

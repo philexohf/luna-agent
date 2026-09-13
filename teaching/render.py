@@ -30,6 +30,11 @@ _MAX_OUTPUT_CHARS = 4000
 _PLOT_FILENAME = "plot_code.py"
 _MAX_RENDER_MEMORY = 1536 * 1024 * 1024  # 1.5GB：正常绘图富余，拦截 OOM 攻击
 
+# 绘图硬依赖（v2.28）：包装模板无条件 import 这三个，模型代码又常用 np/pd。
+# render 用 sys.executable 起子进程 ⇒「启动服务用的解释器」直接决定绘图成败：
+# 换成没装 matplotlib 的解释器（如只装了主依赖的 .venv），每一次绘图都失败。
+_PLOT_REQUIRED = ("matplotlib", "numpy", "pandas")
+
 _ALLOWED_ROOT_IMPORTS = {"matplotlib", "numpy", "pandas", "math", "random", "cmath", "scipy", "cv2"}
 # 输入图片扩展名白名单（svg 排除：可内嵌脚本，不进入展示管道）
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
@@ -139,6 +144,34 @@ if img is None:
 """
 
 
+def _missing_plot_deps(required: tuple[str, ...] = _PLOT_REQUIRED) -> list[str]:
+    """当前解释器里缺失的绘图依赖（子进程同解释器，故此处结果与执行期一致）。
+
+    缺依赖时子进程只会回一句裸 ModuleNotFoundError，模型看到「绘图失败: No module
+    named matplotlib」会去改绘图代码——方向全错、白烧几轮。故在起子进程前先自检。
+    """
+    import importlib.util
+
+    missing = []
+    for mod in required:
+        try:
+            if importlib.util.find_spec(mod) is None:
+                missing.append(mod)
+        except (ImportError, ValueError):  # 冗余签名/命名空间包异常一律当缺失
+            missing.append(mod)
+    return missing
+
+
+# dunder 拦截文案（v2.28）：判定逻辑一字未改，只把「为什么被拒 + 应当怎么改」说清。
+# 旧文案说成「不允许文件读写/网络/系统调用」，模型据此无从自查——真实事故：为绕开
+# Line2D 的箭头参数去写 FancyArrowPatch 子类，撞在这道门上后放弃画图。
+_DUNDER_HINT = (
+    "（dunder 属性一律禁止：__class__/__globals__/__subclasses__ 等可绕过白名单拿到任意类；"
+    "若需自定义图元，直接用 matplotlib 现成的类（FancyArrowPatch / Arc / Rectangle 等）并传参，"
+    "不要写 class 定义，也不要调 super().__init__）"
+)
+
+
 def _validate_plot_code(code: str) -> str | None:
     """ast 白名单校验：仅允许绘图域代码。返回错误文案；通过返回 None。"""
     try:
@@ -169,14 +202,17 @@ def _validate_plot_code(code: str) -> str | None:
                     return "禁止调用: cv2.imshow（GUI 窗口无法在绘图环境中显示，请用 plt.imshow 展示图像）"
                 # dunder 拦截（v2.16 补漏）：__class__/__mro__/__subclasses__/__globals__ 等
                 # 可逃逸出 ast 白名单拿任意类（如 subprocess.Popen）执行系统命令，全部禁止
+                # v2.28：判定不变，**只改文案**——旧文案说成「不允许文件读写/网络/系统调用」，
+                # 模型据此无从自查（真实事故：为绕开 Line2D 箭头参数去写子类，撞在此处后放弃绘图）。
                 if node.func.attr.startswith("__") and node.func.attr.endswith("__"):
-                    return f"禁止调用: .{node.func.attr}（渲染工具仅用于绘图）"
+                    return f"禁止调用: .{node.func.attr}{_DUNDER_HINT}"
                 if node.func.attr in _BLOCKED_ATTRS:
                     return f"禁止调用: .{node.func.attr}（渲染工具仅用于绘图）"
         elif isinstance(node, ast.Attribute):
             # dunder 拦截（v2.16 补漏）：切断 __class__.__mro__[1].__subclasses__() 逃逸链
+            # v2.28：判定不变，只改文案（见上）
             if node.attr.startswith("__") and node.attr.endswith("__"):
-                return f"禁止访问: .{node.attr}（渲染工具仅用于绘图）"
+                return f"禁止访问: .{node.attr}{_DUNDER_HINT}"
             if node.attr in _BLOCKED_ATTRS:
                 return f"禁止访问: .{node.attr}（渲染工具仅用于绘图）"
         elif isinstance(node, ast.Name) and node.id in _BLOCKED_NAMES:
@@ -355,12 +391,22 @@ def render_handler(
     _cleanup_generated(generated_dir)
 
     staged: str | None = None
+    image_note = ""
     if image_path:
         err, staged = _stage_image(image_path, project_root, generated_dir)
         if err:
-            return (
-                f"[render] 图片读取失败: {err}\n"
-                "[指令] 向学生说明原因：仅能读取教学项目内的图片文件。"
+            if not code:
+                return (
+                    f"[render] 图片读取失败: {err}\n"
+                    "[指令] 向学生说明原因：仅能读取教学项目内的图片文件。"
+                )
+            # 降级（v2.28）：图读不到不该连累绘图。模型常顺手填一个不存在的 image_path，
+            # 旧行为会把同一份**完全有效**的 code 一起丢掉——真实事故：2026-09-01
+            # 阿尔忒弥斯连续 3 次画「光的折射示意图」全废，产物目录一张图都没有。
+            staged = None
+            image_note = (
+                "\n[render] 注意：image_path 读取失败（" + err + "），本次未注入 img 变量"
+                "——代码里不要引用 img。"
             )
 
     if not code:
@@ -383,6 +429,16 @@ def render_handler(
             "不允许文件读写、网络与系统调用。请改写代码后重试。"
         )
 
+    missing = _missing_plot_deps()
+    if missing:
+        return (
+            f"[render] 绘图环境缺依赖: {', '.join(missing)}——当前服务的解释器里没有装。\n"
+            "[指令] 这是环境问题、不是代码问题：如实告诉学生「绘图组件未安装」，"
+            "并提醒核对启动服务用的解释器（需 matplotlib/numpy/pandas；本项目可用 "
+            "`pip install -e \".[rag]\"` 补装）。不要反复改绘图代码重试。"
+            + image_note
+        )
+
     fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.png"
     out_path = os.path.join(generated_dir, fname)
     ok, message = _run_plot_code(code, out_path, timeout, image_path=staged and os.path.join(generated_dir, staged))
@@ -390,6 +446,7 @@ def render_handler(
         return (
             f"[render] {message}\n"
             "[指令] 结合错误信息讲解原因，引导学生修正绘图代码后重试。"
+            + image_note
         )
     if not os.path.isfile(out_path):
         return "[render] 图像生成失败（无产物）"
@@ -402,4 +459,4 @@ def render_handler(
         return "[render] 图像过大（>2MB），已拒绝展示。请降低分辨率或简化图形。"
     if size == 0:
         return "[render] 图像为空"
-    return f"[render] 已生成图像：\n![{fname}](/data/generated/{fname})"
+    return f"[render] 已生成图像：\n![{fname}](/data/generated/{fname})" + image_note

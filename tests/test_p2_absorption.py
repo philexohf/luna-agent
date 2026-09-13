@@ -381,6 +381,36 @@ class TestRenderCodeLimit:
         assert "代码过长" not in out, "make_tools 应透传 render_max_code_chars"
 
 
+class TestRenderDrawingGuidance:
+    """v2.28 绘图指引：四条硬规矩必须留在工具描述里（成图质量无法自动判定，
+    真正判据是人眼看 .workbuddy/gallery/ 的对比图；此处只锁「描述不许悄悄丢指引」）。"""
+
+    def test_desc_warns_about_arrow_api(self, tmp_path):
+        from luna_agent.teaching.tools import make_tools
+
+        d = {t.name: t for t in make_tools(str(tmp_path))}["render"].description
+        assert "FancyArrowPatch" in d, "箭头画法未提示（Line2D 不吃 arrowstyle）"
+        assert "arrowstyle" in d
+
+    def test_desc_warns_about_white_on_white(self, tmp_path):
+        from luna_agent.teaching.tools import make_tools
+
+        d = {t.name: t for t in make_tools(str(tmp_path))}["render"].description
+        assert "白底" in d and "白色" in d, "白底画白线会看不见——真实事故"
+
+    def test_desc_warns_against_class_definitions(self, tmp_path):
+        from luna_agent.teaching.tools import make_tools
+
+        d = {t.name: t for t in make_tools(str(tmp_path))}["render"].description
+        assert "class" in d, "未提示别写 class/子类（会撞 dunder 白名单）"
+
+    def test_desc_keeps_layout_hint(self, tmp_path):
+        from luna_agent.teaching.tools import make_tools
+
+        d = {t.name: t for t in make_tools(str(tmp_path))}["render"].description
+        assert "贴上沿" in d and "贴下沿" in d, "框内文字分区排版提示丢失"
+
+
 class TestLoopBackPrimitive:
     """v2.27 回环原语：一条连续实线沿图外缘绕行，出口/入口在框侧边中点，不压框。"""
 

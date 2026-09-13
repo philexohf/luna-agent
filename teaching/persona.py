@@ -15,6 +15,13 @@
   - id 必须小写 slug，与文件名一致
   - name / role / tagline 必填
   - tools 必须在已知工具名集合内，未知名称直接报错（防拼写静默失效）
+
+**KNOWN_TOOL_NAMES 必须与 teaching/tools.py 的 `_TOOL_ORDER` 逐项一致**
+（后者是装配期的工具全集；本表是 manifest 的校验门槛）。
+两处不一致的后果不对称，都很隐蔽：
+  - 本表少一项 → 导师**写不进**该工具（写了整份人格被拒、导师从注册表消失，只有一行 warning）
+  - 本表多一项 → 白名单里出现幽灵工具，静默无效果
+由 `tests/test_personas.py::TestToolNameRegistry` 双向锁死，新增工具忘同步会直接报红。
 """
 
 import os
@@ -48,6 +55,7 @@ KNOWN_TOOL_NAMES = (
     "chinese_quiz",
     "chinese_verify",
     "english_quiz",
+    "english_verify",
     "read_upload",
     "code_run",
     "code_quiz",
@@ -110,7 +118,11 @@ def parse_persona(text: str, fallback_id: str = "", source: str = "<string>") ->
         raise ManifestError(f"{source}: tools 必须是列表")
     unknown = [t for t in tools if t not in KNOWN_TOOL_NAMES]
     if unknown:
-        raise ManifestError(f"{source}: 未知工具名 {unknown}（可选: {', '.join(KNOWN_TOOL_NAMES)}）")
+        raise ManifestError(
+            f"{source}: 未知工具名 {unknown}——整份人格将被拒绝，该导师从注册表消失。"
+            f"若该工具确实已装配，请同步 KNOWN_TOOL_NAMES（见本模块 docstring）。"
+            f"当前可选: {', '.join(KNOWN_TOOL_NAMES)}"
+        )
 
     skills = meta.get("skills") or []
     if not isinstance(skills, list):
