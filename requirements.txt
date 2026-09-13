@@ -14,7 +14,7 @@ sympy>=1.12
 pypdf>=4.0
 python-multipart>=0.0.9
 
-# ── RAG 可选（不需要知识库检索可不装；安装后 core/rag.py 延迟加载）──
+# ── RAG 可选（不需要知识库检索可不装；安装后 engine/rag.py 延迟加载）──
 torch>=2.0
 transformers>=4.30
 numpy>=1.24

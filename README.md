@@ -274,6 +274,8 @@ luna_agent/
 python -m pytest tests/ -q                  # 全量单元测试
 python scripts/persona_eval.py --check-only # Persona Manifest 静态体检
 python scripts/math_bench.py --fast         # 数学工具基准
+python scripts/english_bench.py             # 英语出题基准（词形规则 + 结构断言）
+python scripts/check_doc_paths.py           # 文档路径体检（docs/ 中仓库路径是否可达）
 ```
 
 - 开源协议： Apache-2.0
