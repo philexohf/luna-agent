@@ -180,6 +180,11 @@ class TestToolsIntegration:
             os.symlink(outside, link)
         except (OSError, NotImplementedError):
             pytest.skip("symlink 不可用（Windows 权限不足）")
+        if not os.path.islink(link):
+            # 沙箱会代理 os.symlink：不报错、返回 None，但链接并未真正创建
+            # （实测 WorkBuddy 沙箱：exists/islink 均为 False）。此时越界场景
+            # 根本不存在，断言必然假失败，故必须显式跳过而不是硬断言。
+            pytest.skip("os.symlink 被沙箱代理，未真正创建符号链接")
         with pytest.raises(ValueError):
             _resolve_path(str(root), "link.txt")
 

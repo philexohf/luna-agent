@@ -263,3 +263,411 @@ class TestToolSchema:
         for kind in PROBLEM_KINDS:
             assert kind in tool.description, kind
         assert "count" in tool.parameters
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 2026-09-14 增补：六年级全册其余 14 个题型
+# ═══════════════════════════════════════════════════════════════════════
+# 每个类都从**题面文本**反解参数再独立重算，不复用生成器内部变量：
+# 复用只能证明代码自洽，反解才能抓住「题面与答案不一致」——
+# 本次就靠这个手法抓到了 solve_proportion 第二形式答案真错、以及
+# percent_change 解析与答案不同号两处缺陷。
+
+
+class TestKindRegistry:
+    """kind 全集、注册表、分组三者必须一致 —— 少登记一处就是「加了 kind 却调不到」。"""
+
+    def test_registry_and_catalog_are_bijective(self):
+        from luna_agent.teaching.math import _PROBLEM_GENERATORS
+
+        assert set(_PROBLEM_GENERATORS) == set(PROBLEM_KINDS), set(_PROBLEM_GENERATORS) ^ set(PROBLEM_KINDS)
+        assert len(PROBLEM_KINDS) == len(set(PROBLEM_KINDS)), "kind 全集里有重复"
+
+    def test_problem_kinds_derived_from_groups(self):
+        from luna_agent.teaching.math import KIND_GROUPS, kinds_catalog
+
+        flat = [k for _g, ks in KIND_GROUPS for k in ks]
+        assert flat == list(PROBLEM_KINDS), "PROBLEM_KINDS 必须由 KIND_GROUPS 派生且同序"
+        catalog = kinds_catalog()
+        for kind in PROBLEM_KINDS:
+            assert kind in catalog, kind
+
+    def test_fourteen_sixth_grade_kinds_registered(self):
+        expected = {
+            "frac_mixed", "word_fraction", "ratio_share", "ring_area", "percent_change",
+            "negative_number", "discount", "interest", "tax",
+            "cylinder_surface", "cylinder_volume", "cone_volume",
+            "scale", "solve_proportion",
+        }
+        assert expected <= set(PROBLEM_KINDS), expected - set(PROBLEM_KINDS)
+
+
+class TestFractionMixed:
+    """分数四则混合：考的是运算顺序，不是分数运算本身。"""
+
+    _BRACKETED = re.compile(r"^\((\d+)/(\d+) \+ (\d+)/(\d+)\) × (\d+)/(\d+)$")
+    _PLAIN = re.compile(r"^(\d+)/(\d+) \+ (\d+)/(\d+) × (\d+)/(\d+)$")
+
+    def test_both_forms_match_independent_recomputation(self):
+        seen = set()
+        for _ in range(SAMPLES * 3):
+            out = math_problem({"kind": "frac_mixed"})
+            q, ans = _question(out), _answer(out)
+            assert q.startswith("计算 "), q
+            q = q.removeprefix("计算 ")
+            m = self._BRACKETED.match(q)
+            if m:
+                seen.add("bracketed")
+                a, b, c, d, e, f = (int(x) for x in m.groups())
+                expect = (Fraction(a, b) + Fraction(c, d)) * Fraction(e, f)
+                assert "先算括号" in out, out
+            else:
+                m = self._PLAIN.match(q)
+                assert m, f"题面不匹配任何已知形式: {q}"
+                seen.add("plain")
+                a, b, c, d, e, f = (int(x) for x in m.groups())
+                expect = Fraction(a, b) + Fraction(c, d) * Fraction(e, f)
+                assert "先乘除后加减" in out, out
+            assert Fraction(ans) == expect, out
+        assert seen == {"bracketed", "plain"}, f"未覆盖两种形式: {seen}"
+
+    def test_operands_reduced_and_answer_stays_fraction(self):
+        for _ in range(SAMPLES):
+            out = math_problem({"kind": "frac_mixed"})
+            for n, d in re.findall(r"(\d+)/(\d+)", _question(out)):
+                assert gcd(int(n), int(d)) == 1, out
+            assert "." not in _answer(out), f"分数答案不该写成小数: {out}"
+
+
+class TestRatioShare:
+    """按比分配：总量守恒 + 比既约 + 每份整数。"""
+
+    def test_total_conserved_and_ratio_preserved(self):
+        seen_parts = set()
+        for _ in range(SAMPLES * 2):
+            out = math_problem({"kind": "ratio_share"})
+            q, ans = _question(out), _answer(out)
+            m = re.search(r"有 (\d+) ([^，]+)，按 ([\d:]+) 分给", q)
+            assert m, q
+            total, obj, ratio_text = int(m.group(1)), m.group(2), m.group(3)
+            ratio = [int(x) for x in ratio_text.split(":")]
+            seen_parts.add(len(ratio))
+            g = ratio[0]
+            for r in ratio[1:]:
+                g = gcd(g, r)
+            assert g == 1, f"题面的比未化简: {q}"
+            got = re.findall(r"([甲乙丙]) (\d+) ([^，]+)", ans)
+            assert len(got) == len(ratio), f"分配份数与比不符: {out}"
+            nums = [int(n) for _name, n, _u in got]
+            unit = got[0][2]
+            assert all(u == unit for _n, _v, u in got), out
+            assert obj.startswith(unit), f"题面量词与答案量词不一致: {out}"
+            assert sum(nums) == total, f"分配后总量不守恒: {out}"
+            per = Fraction(nums[0], ratio[0])
+            assert all(Fraction(n, r) == per for n, r in zip(nums, ratio)), out
+            assert per.denominator == 1, f"每份必须是整数: {out}"
+        assert seen_parts == {2, 3}, f"未覆盖两份/三份: {seen_parts}"
+
+
+class TestRingArea:
+    def test_matches_independent_computation(self):
+        for _ in range(SAMPLES):
+            out = math_problem({"kind": "ring_area"})
+            m = re.search(r"外圆半径是 (\d+) 厘米，内圆半径是 (\d+) 厘米", _question(out))
+            assert m, _question(out)
+            big_r, small_r = int(m.group(1)), int(m.group(2))
+            assert big_r > small_r, out
+            expect = Fraction(314, 100) * (big_r * big_r - small_r * small_r)
+            assert _answer(out) == f"{_dec(expect)} 平方厘米", out
+            assert "π 取 3.14" in out and "3.14159" not in out, out
+
+
+class TestPercentChange:
+    def test_matches_independent_computation(self):
+        seen = set()
+        for _ in range(SAMPLES):
+            out = math_problem({"kind": "percent_change"})
+            m = re.search(r"甲数是 (\d+)，乙数是 (\d+)，甲数比乙数(多|少)百分之几？", _question(out))
+            assert m, _question(out)
+            a, b, word = int(m.group(1)), int(m.group(2)), m.group(3)
+            seen.add(word)
+            # 「多」取（甲-乙），「少」取（乙-甲）——教材口径下这个差恒为正
+            delta = a - b if word == "多" else b - a
+            assert delta > 0, out
+            expect = Fraction(delta, b) * 100
+            assert expect.denominator == 1, f"百分数不是整数（超纲）: {out}"
+            assert _answer(out) == f"{expect.numerator}%", out
+            # 解析里的算式必须与结果同号：曾出现「-6 ÷ 40 × 100% = 15%」
+            assert f"{delta} ÷ {b} × 100% = {expect.numerator}%" in out, out
+            assert f"-{delta} ÷" not in out, out
+        assert seen == {"多", "少"}, f"未覆盖多/少两种问法: {seen}"
+
+
+# 独立声明的折扣表（与 teaching/math.py 的 _DISCOUNTS 互为交叉校验）
+_DISCOUNT_MULT = {
+    "五折": 50, "六折": 60, "七折": 70, "七五折": 75,
+    "八折": 80, "八五折": 85, "九折": 90, "九五折": 95,
+}
+
+
+class TestDiscount:
+    """折扣：正求现价与反求原价必须互为逆运算。"""
+
+    def test_forward_and_reverse(self):
+        seen = set()
+        for _ in range(SAMPLES * 2):
+            out = math_problem({"kind": "discount"})
+            q, ans = _question(out), _answer(out)
+            fwd = re.search(r"原价 (\d+) 元，现在打(\S+?)出售", q)
+            if fwd:
+                seen.add("forward")
+                price, name = int(fwd.group(1)), fwd.group(2)
+                assert name in _DISCOUNT_MULT, f"未知折数写法: {name}"
+                expect = Fraction(price * _DISCOUNT_MULT[name], 100)
+                assert expect.denominator == 1, f"现价必须是整数: {out}"
+                assert ans == f"{_dec(expect)} 元", out
+                continue
+            rev = re.search(r"打(\S+?)出售，售价是 ([\d.]+) 元", q)
+            assert rev, q
+            seen.add("reverse")
+            name, pay = rev.group(1), Fraction(rev.group(2))
+            expect = pay * 100 / _DISCOUNT_MULT[name]
+            assert expect.denominator == 1, out
+            assert ans == f"{_dec(expect)} 元", out
+        assert seen == {"forward", "reverse"}, seen
+
+
+class TestInterest:
+    def test_matches_independent_computation(self):
+        seen = set()
+        for _ in range(SAMPLES):
+            out = math_problem({"kind": "interest"})
+            m = re.search(r"把 (\d+) 元存入银行，存期 (\d+) 年，年利率是 ([\d.]+)%。", _question(out))
+            assert m, _question(out)
+            principal, years, rate = int(m.group(1)), int(m.group(2)), Fraction(m.group(3))
+            interest = Fraction(principal) * rate / 100 * years
+            assert interest.denominator == 1, f"利息不是整数（超出口算范围）: {out}"
+            if "一共可以取回" in _question(out):
+                seen.add("total")
+                expect = principal + interest
+                assert "本金 + 利息" in out, out
+            else:
+                seen.add("interest")
+                expect = interest
+            assert _answer(out) == f"{_dec(expect)} 元", out
+        assert seen == {"total", "interest"}, seen
+
+
+class TestTax:
+    def test_tax_forward_and_reverse(self):
+        seen = set()
+        for _ in range(SAMPLES * 2):
+            out = math_problem({"kind": "tax"})
+            q, ans = _question(out), _answer(out)
+            fwd = re.search(r"营业额是 (\d+) 元。如果按营业额的 (\d+)%", q)
+            if fwd:
+                seen.add("forward")
+                expect = Fraction(int(fwd.group(1)) * int(fwd.group(2)), 100)
+                assert expect.denominator == 1, f"税额必须是整数: {out}"
+                assert ans == f"{_dec(expect)} 元", out
+                continue
+            rev = re.search(r"缴纳营业税 (\d+) 元。如果按营业额的 (\d+)%", q)
+            if rev:
+                seen.add("reverse")
+                expect = Fraction(int(rev.group(1)) * 100, int(rev.group(2)))
+                assert expect.denominator == 1, out
+                assert ans == f"{_dec(expect)} 元", out
+        assert seen == {"forward", "reverse"}, f"未覆盖正求/反求: {seen}"
+
+    def test_cheng_forward_and_reverse(self):
+        """成数：「增产三成」= 乘 1.3，且解析必须显式换算成百分数。"""
+        seen = set()
+        for _ in range(SAMPLES * 2):
+            out = math_problem({"kind": "tax"})
+            q, ans = _question(out), _answer(out)
+            if "收稻谷" not in q:
+                continue  # tax 的另一半是税率题，由 test_tax_forward_and_reverse 负责
+            m = re.search(r"去年收稻谷 (\d+) 吨，今年比去年(增产|减产) (\d+) 成", q)
+            if m:
+                seen.add("forward")
+                last, word, cheng = int(m.group(1)), m.group(2), int(m.group(3))
+                factor = Fraction(10 + cheng, 10) if word == "增产" else Fraction(10 - cheng, 10)
+                expect = Fraction(last) * factor
+                assert expect.denominator == 1, out
+                assert ans == f"{_dec(expect)} 吨", out
+                assert f"{cheng * 10}%" in out, f"「几成」必须换算成百分数: {out}"
+                continue
+            m = re.search(r"今年收稻谷 (\d+) 吨，比去年(增产|减产) (\d+) 成", q)
+            assert m, q
+            seen.add("reverse")
+            this, word, cheng = int(m.group(1)), m.group(2), int(m.group(3))
+            factor = Fraction(10 + cheng, 10) if word == "增产" else Fraction(10 - cheng, 10)
+            expect = Fraction(this) / factor
+            assert expect.denominator == 1, out
+            assert ans == f"{_dec(expect)} 吨", out
+        assert seen == {"forward", "reverse"}, f"未覆盖正求/反求: {seen}"
+
+
+class TestScale:
+    """比例尺：三种问法都要能反算回同一个比例尺。"""
+
+    def test_three_variants(self):
+        seen = set()
+        for _ in range(SAMPLES * 2):
+            out = math_problem({"kind": "scale"})
+            q, ans = _question(out), _answer(out)
+            m = re.search(r"比例尺是 1:(\d+) 的地图上，量得甲、乙两地的距离是 (\d+) 厘米", q)
+            if m:
+                seen.add("to_real")
+                den, cm = int(m.group(1)), int(m.group(2))
+                expect = Fraction(cm * den, 100000)  # 1 千米 = 100000 厘米
+                assert expect.denominator == 1, f"实际距离必须是整数千米: {out}"
+                assert ans == f"{_dec(expect)} 千米", out
+                continue
+            m = re.search(r"实际距离是 ([\d.]+) 千米。在一幅比例尺是 1:(\d+) 的地图上", q)
+            if m:
+                seen.add("to_map")
+                expect = Fraction(m.group(1)) * 100000 / int(m.group(2))
+                assert expect.denominator == 1, out
+                assert ans == f"{_dec(expect)} 厘米", out
+                continue
+            m = re.search(r"图上距离是 (\d+) 厘米，实际距离是 ([\d.]+) 千米", q)
+            assert m, q
+            seen.add("find_scale")
+            expect = Fraction(m.group(2)) * 100000 / int(m.group(1))
+            assert expect.denominator == 1, out
+            assert ans == f"1:{expect.numerator}", out
+        assert seen == {"to_real", "to_map", "find_scale"}, f"未覆盖三种问法: {seen}"
+
+
+class TestSolveProportion:
+    def test_cross_product_holds(self):
+        """内项积 = 外项积。x 在外项位与在内项位都要验。"""
+        seen = set()
+        for _ in range(SAMPLES):
+            out = math_problem({"kind": "solve_proportion"})
+            q, ans = _question(out), _answer(out)
+            assert q.startswith("解比例 "), q
+            q = q.removeprefix("解比例 ")
+            x0 = int(ans.split("=", 1)[1].strip())
+            if q.startswith("x : "):
+                seen.add("x_outer")
+                a, b, c = (int(v) for v in re.search(r"x : (\d+) = (\d+) : (\d+)", q).groups())
+                assert Fraction(x0) == Fraction(a * b, c), out
+            else:
+                seen.add("x_inner")
+                a, b, c = (int(v) for v in re.search(r"(\d+) : (\d+) = x : (\d+)", q).groups())
+                assert Fraction(x0) == Fraction(a * c, b), out
+            # 解析里的最后一步除法结果必须与答案一致
+            assert f"= {x0}" in out, out
+        assert seen == {"x_outer", "x_inner"}, f"未覆盖 x 的两种位置: {seen}"
+
+
+class TestCylinderAndCone:
+    _PI = Fraction(314, 100)
+
+    def test_cylinder_surface_full_and_lateral(self):
+        seen = set()
+        for _ in range(SAMPLES * 2):
+            out = math_problem({"kind": "cylinder_surface"})
+            q, ans = _question(out), _answer(out)
+            m = re.search(r"底面半径是 (\d+) 厘米，高是 (\d+) 厘米，求它的表面积", q)
+            if m:
+                seen.add("full")
+                r, h = int(m.group(1)), int(m.group(2))
+                expect = 2 * self._PI * r * h + 2 * (self._PI * r * r)
+                assert ans == f"{_dec(expect)} 平方厘米", out
+                assert "侧面积" in out and "底面积" in out, out
+                continue
+            m = re.search(r"底面半径是 (\d+) 厘米，长 (\d+) 厘米", q)
+            assert m, q
+            seen.add("lateral")
+            r, h = int(m.group(1)), int(m.group(2))
+            assert ans == f"{_dec(2 * self._PI * r * h)} 平方厘米", out
+            assert "没有底面" in out, f"通风管必须点明无底面: {out}"
+        assert seen == {"full", "lateral"}, f"未覆盖全表面积/侧面积: {seen}"
+
+    def test_cylinder_volume(self):
+        for _ in range(SAMPLES):
+            out = math_problem({"kind": "cylinder_volume"})
+            m = re.search(r"底面半径是 (\d+) 厘米，高是 (\d+) 厘米", _question(out))
+            assert m, _question(out)
+            r, h = int(m.group(1)), int(m.group(2))
+            assert _answer(out) == f"{_dec(self._PI * r * r * h)} 立方厘米", out
+
+    def test_cone_volume_is_one_third_of_cylinder(self):
+        """圆锥体积 = 同底同高圆柱的 1/3 —— 六年级唯一易混的体积关系。"""
+        for _ in range(SAMPLES):
+            out = math_problem({"kind": "cone_volume"})
+            m = re.search(r"底面半径是 (\d+) 厘米，高是 (\d+) 厘米", _question(out))
+            assert m, _question(out)
+            r, h = int(m.group(1)), int(m.group(2))
+            cylinder = self._PI * r * r * h
+            assert _answer(out) == f"{_dec(cylinder / 3)} 立方厘米", out
+            assert "1/3" in out, f"解析必须写明乘 1/3: {out}"
+
+
+class TestWordFraction:
+    """分数应用题：已知整体求部分用乘法，已知部分求整体用除法。"""
+
+    def test_forward_and_reverse(self):
+        seen = set()
+        for _ in range(SAMPLES):
+            out = math_problem({"kind": "word_fraction"})
+            q, ans = _question(out), _answer(out)
+            fwd = re.search(r"共 (\d+) ([^，]+)，小明\S+了\S+的 (\d+)/(\d+)，", q)
+            if fwd:
+                seen.add("forward")
+                whole, unit, a, b = int(fwd.group(1)), fwd.group(2), int(fwd.group(3)), int(fwd.group(4))
+                assert ans == f"{_dec(Fraction(whole * a, b))} {unit}", out
+                assert "用乘法" in out, out
+                continue
+            rev = re.search(r"小明\S+了\S+的 (\d+)/(\d+)，正好是 (\d+) ([^，]+)，", q)
+            assert rev, q
+            seen.add("reverse")
+            a, b, part, unit = int(rev.group(1)), int(rev.group(2)), int(rev.group(3)), rev.group(4)
+            assert ans == f"{_dec(Fraction(part * b, a))} {unit}", out
+            assert "用除法" in out, out
+        assert seen == {"forward", "reverse"}, f"未覆盖两种问法: {seen}"
+
+    def test_fraction_operand_is_reduced(self):
+        for _ in range(SAMPLES):
+            q = _question(math_problem({"kind": "word_fraction"}))
+            m = re.search(r"的 (\d+)/(\d+)，", q)
+            assert m, q
+            assert gcd(int(m.group(1)), int(m.group(2))) == 1, q
+
+
+class TestNegativeNumber:
+    def test_compare_variant(self):
+        seen = False
+        for _ in range(SAMPLES):
+            out = math_problem({"kind": "negative_number"})
+            q, ans = _question(out), _answer(out)
+            m = re.search(r"在 (.+) 这四个数中，最大的数是", q)
+            if not m:
+                continue
+            seen = True
+            nums = [int(x) for x in re.findall(r"-?\d+", m.group(1))]
+            assert len(nums) == 4, q
+            assert min(nums) < 0 < max(nums), f"比大小题必须同时含正数与负数: {q}"
+            assert ans == f"最大 {max(nums)}，最小 {min(nums)}", out
+            assert "负号后面的数越大" in out, f"反直觉点必须点破: {out}"
+        assert seen, "40 次抽样未覆盖比大小分支"
+
+    def test_meaning_variant(self):
+        seen = False
+        for _ in range(SAMPLES):
+            out = math_problem({"kind": "negative_number"})
+            q, ans = _question(out), _answer(out)
+            m = re.search(r"如果把(\S+) (\d+) (\S+)记作 \+(\d+) (\S+)，那么(\S+) (\d+) (\S+)记作（[^）]*）。", q)
+            if not m:
+                continue
+            seen = True
+            pos, a, unit, a2, unit2, neg, b, unit3 = m.groups()
+            assert a == a2, f"同向的两次表述数值必须一致: {q}"
+            assert unit == unit2 == unit3, q
+            assert pos != neg, q
+            assert ans == f"-{b} {unit}", out
+            assert "相反意义" in out, out
+        assert seen, "40 次抽样未覆盖意义表示分支"

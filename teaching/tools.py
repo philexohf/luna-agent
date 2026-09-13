@@ -30,7 +30,7 @@ from luna_agent.engine.uploads import read_upload_handler
 from luna_agent.teaching.chinese import chinese_quiz, chinese_verify
 from luna_agent.teaching.code import code_quiz_handler, code_run_handler
 from luna_agent.teaching.english import english_quiz_handler, english_verify as english_verify_handler
-from luna_agent.teaching.math import PROBLEM_KINDS, math_calc, math_problem, math_verify
+from luna_agent.teaching.math import kinds_catalog, math_calc, math_problem, math_verify
 from luna_agent.teaching.render import MAX_CODE_CHARS, render_handler
 
 
@@ -541,14 +541,13 @@ def make_teaching_tools(
         ),
         Tool(
             name="math_problem",
-            description="按模板生成数学题并预生成标准答案与解析。kind 可选 "
-            + "/".join(PROBLEM_KINDS)
-            + "。前 5 个为通用模板（一元一次/一元二次/分数化简/百分数/四则运算），"
-            "后 6 个是小学六年级（分数乘法/分数除法/化简比/圆的周长/圆的面积/单位换算）。"
-            "答案由程序算出，保证正确；圆类题一律按 π=3.14 计算、分数答案保留分数形式"
-            "（与教材口径一致）。count 可一次出多题。出数学题必须用它，不要自己编题。",
+            description="按模板生成数学题（人教版六上+六下全册 25 个题型）并预生成标准答案与解析。"
+            "kind 按册/单元分组：" + kinds_catalog()
+            + "。答案由程序算出，保证正确；圆类题一律按 π=3.14 计算、分数答案保留分数形式、"
+            "比写成 a:b（与教材口径一致）。count 可一次出多题（最多 10）。"
+            "出数学题必须用它，严禁自己编题。",
             parameters={
-                "kind": {"type": "string", "description": "/".join(PROBLEM_KINDS)},
+                "kind": {"type": "string", "description": kinds_catalog()},
                 "level": {"type": "string", "description": "junior（简单）/senior（复杂），可选", "optional": True},
                 "count": {"type": "integer", "description": "一次出题数（默认 1，最多 10）", "optional": True},
             },
