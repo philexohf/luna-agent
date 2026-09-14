@@ -15,6 +15,9 @@ export interface InfoResponse {
   auth_enabled: boolean
   tools: string[]
   phase: 'plan' | 'execute'
+  /** 会话模式（2026-09-14）：teaching 写学习库 / casual 纯聊天不写。
+   *  可选 —— 旧后端无此字段时前端按 teaching 处理，不会白屏。 */
+  mode?: 'teaching' | 'casual'
   style: string
   state: string
   tools_enabled: boolean

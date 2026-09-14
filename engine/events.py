@@ -28,6 +28,7 @@ class EventType(str, Enum):
     ASK_USER = "ask_user"
     PHASE_CHANGE = "phase_change"
     STYLE_CHANGE = "style_change"
+    MODE_CHANGE = "mode_change"  # 会话模式切换（teaching <-> casual，记忆门控总开关）
     CONFIRM_REQUIRED = "confirm_required"
     TURN_START = "turn_start"
     TURN_END = "turn_end"

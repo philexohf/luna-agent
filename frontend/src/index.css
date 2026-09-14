@@ -208,6 +208,18 @@ html[data-theme="ostara"] .ant-select .ant-select-selector {
 .phase-execute .ant-input:focus,
 .phase-execute .ant-input-focused { border-color: var(--execute); box-shadow: 0 0 0 3px rgba(46, 204, 113, 0.15); }
 
+/* ── 会话模式颜色逻辑（2026-09-14）：学习=主色 / 聊天=弱化 ──
+   刻意复用已有变量、不新增色（免去 7 套主题各调两色，也就免了「只改了 moon」这类遗漏）：
+   聊天模式在语义上就是「学习库写入＝关闭」，弱化色正是它的正确观感。
+   注意本段**定义在 phase 段之后**：两者同时生效时聊天模式胜出 —— 那是更重要的信号。
+   学习模式刻意不给覆盖规则：此时保留阶段色（规划黄 / 执行绿），各表各的。
+
+   按钮自身的配色写在 LearnPage 的 className 里（tailwind `text-accent` / `text-dim`），
+   此处只处理「聊天模式下输入框的聚焦色」这一处 CSS 变量活儿。
+   （曾有过 `.mode-seg-*` 两条规则服务分段控件，改成单按钮后已成死代码，已删。） */
+.mode-casual .ant-input:focus,
+.mode-casual .ant-input-focused { border-color: var(--dim); box-shadow: 0 0 0 3px rgba(139, 147, 167, 0.18); }
+
 /* ── 系统提示气泡文字色（按主题自适应，避免浅色主题下浅色字不可读） ── */
 .luna-note-err { color: var(--err); }
 .luna-note-warn { color: var(--warn); }

@@ -1,15 +1,18 @@
 import { create } from 'zustand'
 import { loadTheme, applyTheme, loadBg, applyBg, saveBg, type ThemeName, type BgOverride } from '../lib/theme'
 
-/** 全局 UI 状态（v2.16）：当前导师 / 阶段 / busy / 主题 / 背景定制。 */
+/** 全局 UI 状态（v2.16）：当前导师 / 阶段 / 会话模式 / busy / 主题 / 背景定制。 */
 interface UIState {
   style: string
   phase: 'plan' | 'execute'
+  /** 会话模式（2026-09-14）：teaching=写学习库；casual=纯聊天，不写学习库且隐藏教学工具。 */
+  mode: 'teaching' | 'casual'
   busy: boolean
   theme: ThemeName
   bg: BgOverride
   setStyle: (s: string) => void
   setPhase: (p: 'plan' | 'execute') => void
+  setMode: (m: 'teaching' | 'casual') => void
   setBusy: (b: boolean) => void
   setTheme: (t: ThemeName) => void
   setBg: (bg: BgOverride) => void
@@ -40,11 +43,13 @@ function themeWithResetColor(target: ThemeName, state: UIState): Partial<UIState
 export const useUIStore = create<UIState>((set) => ({
   style: 'luna',
   phase: 'plan',
+  mode: 'teaching', // 默认学习模式：与后端默认一致（零行为变化）
   busy: false,
   theme: initialTheme,
   bg: initialBg,
   setStyle: (style) => set({ style }),
   setPhase: (phase) => set({ phase }),
+  setMode: (mode) => set({ mode }),
   setBusy: (busy) => set({ busy }),
   setTheme: (theme) => {
     set((state) => {

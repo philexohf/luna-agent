@@ -104,6 +104,12 @@ export const endpoints = {
 
   setStyle: (style: string) => apiPost<{ ok: boolean }>('/api/style', { style }),
   setPhase: (phase: string) => apiPost<{ ok: boolean }>('/api/phase', { phase }),
+  /** 会话模式（2026-09-14）：teaching 写学习库 / casual 纯聊天不写。 */
+  setMode: (mode: 'teaching' | 'casual') =>
+    apiPost<{ ok: boolean; error?: string; mode: 'teaching' | 'casual'; active_tools?: string[] }>(
+      '/api/mode',
+      { mode },
+    ),
   setTools: (enabled: boolean) => apiPost<{ ok: boolean; tools_enabled: boolean }>('/api/tools', { enabled }),
   setRag: (enabled: boolean) =>
     apiPost<{ ok: boolean; rag_enabled?: boolean; rag_warm?: boolean }>('/api/rag', { enabled }),

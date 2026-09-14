@@ -227,11 +227,15 @@ class SessionManager(SessionBackend):
         phase: str,
         title: str = "",
         compaction: dict[str, Any] | None = None,
+        mode: str = "teaching",
     ) -> str:
         """覆盖写当前会话到自动保存文件（每次对话轮次结束调用）。
 
         返回 autosave 标记（固定 "autosave"）。写盘前按消息条数去重：
         消息未变化时跳过写盘，避免每轮空写。
+
+        mode（2026-09-14）：会话模式随会话恢复 —— 不恢复会让「设成 casual 后重启」
+        静默退回 teaching，与「casual 下静默写库」方向相反但同样隐蔽。
         """
         ts = time.strftime("%Y-%m-%dT%H:%M:%S")
         comp = _serialize_compaction(compaction)
@@ -240,6 +244,7 @@ class SessionManager(SessionBackend):
             "title": title.strip()[:100] or "未命名会话",
             "style": style,
             "phase": phase,
+            "mode": mode,
             "created_at": ts,
             "message_count": len(messages),
             "messages": self._serialize_messages(messages),
@@ -253,8 +258,9 @@ class SessionManager(SessionBackend):
                 with open(fpath, encoding="utf-8") as f:
                     old = json.load(f)
                 if old.get("message_count") == len(messages) and old.get("phase") == phase \
+                        and old.get("mode", "teaching") == mode \
                         and old.get("compaction") == session.get("compaction"):
-                    return "autosave"  # 消息/阶段/压缩状态均无变化，跳过写盘
+                    return "autosave"  # 消息/阶段/模式/压缩状态均无变化，跳过写盘
             except (json.JSONDecodeError, OSError):
                 pass
         os.makedirs(dirpath, exist_ok=True)
@@ -529,26 +535,28 @@ class SqliteSessionBackend(SessionBackend):
         phase: str,
         title: str = "",
         compaction: dict[str, Any] | None = None,
+        mode: str = "teaching",
     ) -> str:
-        """覆盖写当前会话到自动保存记录。消息/阶段/压缩状态均无变化时跳过写库。"""
+        """覆盖写当前会话到自动保存记录。消息/阶段/模式/压缩状态均无变化时跳过写库。"""
         ts = time.strftime("%Y-%m-%dT%H:%M:%S")
         comp = _serialize_compaction(compaction)
         comp_json = json.dumps(comp, ensure_ascii=False) if comp else ""
         try:
             with closing(open_db(self._db)) as conn:
                 old = conn.execute(
-                    "SELECT phase, messages, compaction FROM session_autosave WHERE style = ? AND user_id = ?",
+                    "SELECT phase, messages, compaction, mode FROM session_autosave"
+                    " WHERE style = ? AND user_id = ?",
                     (style, self.user_id),
                 ).fetchone()
                 if old and old[0] == phase and len(_load_messages(old[1])) == len(messages) \
-                        and (old[2] or "") == comp_json:
+                        and (old[2] or "") == comp_json and (old[3] or "teaching") == mode:
                     return "autosave"  # 无变化，跳过写库
                 conn.execute(
                     "INSERT OR REPLACE INTO session_autosave"
-                    " (style, user_id, phase, title, messages, compaction, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    " (style, user_id, phase, mode, title, messages, compaction, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
-                        style, self.user_id, phase,
+                        style, self.user_id, phase, mode,
                         title.strip()[:100] or "未命名会话",
                         json.dumps(self._serialize_messages(messages), ensure_ascii=False),
                         comp_json,
@@ -565,8 +573,8 @@ class SqliteSessionBackend(SessionBackend):
         try:
             with closing(open_db(self._db)) as conn:
                 row = conn.execute(
-                    "SELECT style, phase, title, messages, compaction, updated_at FROM session_autosave"
-                    " WHERE style = ? AND user_id = ?",
+                    "SELECT style, phase, title, messages, compaction, updated_at, mode"
+                    " FROM session_autosave WHERE style = ? AND user_id = ?",
                     (style, self.user_id),
                 ).fetchone()
         except sqlite3.Error:
@@ -581,6 +589,7 @@ class SqliteSessionBackend(SessionBackend):
             "title": row[2],
             "messages": messages,
             "created_at": row[5],
+            "mode": row[6] or "teaching",
             "message_count": len(messages),
         }
         comp = _parse_compaction(row[4])

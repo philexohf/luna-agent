@@ -38,6 +38,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", default=None, help="YAML 配置文件路径（默认 luna_agent/config.yaml）")
     parser.add_argument("--confirm", action="store_true", help="run/edit 工具执行前弹确认")
     parser.add_argument("--phase", default=None, choices=["plan", "execute"], help="初始阶段（默认 plan）")
+    parser.add_argument(
+        "--mode", default=None, choices=["teaching", "casual"],
+        help="会话模式：teaching（默认，写学习库）| casual（闲聊，不写学习库）",
+    )
     parser.add_argument("--project-root", default=None, help="项目根目录（默认向上查找 CONTEXT.md）")
     parser.add_argument("--fresh", action="store_true", help="不恢复上次自动保存的会话（全新开始）")
     return parser.parse_args()
@@ -78,6 +82,7 @@ def build_agent(args: argparse.Namespace) -> TeachingAgent:
         config_path=config_path,
         interactive_confirm=args.confirm,
         phase=args.phase or "plan",
+        mode=getattr(args, "mode", None) or "teaching",
         fresh=getattr(args, "fresh", False),
     )
 
@@ -88,6 +93,7 @@ def print_banner(agent: TeachingAgent) -> None:
     print(f"  项目根目录 : {agent.project_root}")
     print(f"  模型        : {agent.llm.config.effective_model()}")
     print(f"  阶段        : {agent.phase}（/plan 规划 | /execute 执行）")
+    print(f"  模式        : {agent.mode}（/casual 闲聊不写学习库 | /teach 教学模式）")
     print(f"  可用工具    : {', '.join(t.name for t in agent.tools)}")
     print("  输入 /quit 退出 | /snapshot 快照 | /rollback 回滚 | /memory 记忆")
     print("=" * 60)
@@ -212,6 +218,18 @@ def main() -> None:
         if cmd == "/execute":
             agent.set_phase("execute")
             print("已切换到执行阶段（全部工具可用）")
+            continue
+        if cmd == "/mode":
+            print(f"  当前模式: {agent.mode}（teaching=写学习库 | casual=闲聊不写）")
+            continue
+        if cmd == "/casual":
+            agent.set_mode("casual")
+            print("已切换到闲聊模式：不写学习库（画像/错题/测验/学习路径/教法卡），"
+                  "教学工具已隐藏")
+            continue
+        if cmd == "/teach":
+            agent.set_mode("teaching")
+            print("已切换到教学模式：学习库写入恢复，教学工具可见")
             continue
 
         print("\n导师> ", end="", flush=True)

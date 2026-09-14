@@ -152,6 +152,10 @@ class PhaseRequest(BaseModel):
     phase: str  # plan | execute
 
 
+class ModeRequest(BaseModel):
+    mode: str  # teaching | casual（会话模式：是否写入学习库）
+
+
 class StyleRequest(BaseModel):
     style: str  # luna | artemis | ishtar | aurora | ostara
 
@@ -575,6 +579,7 @@ def set_model(req: ModelRequest) -> dict:
         new_agent = _build_agent(
             project_root=old.project_root,
             phase=old.phase,
+            mode=old.mode,
             style=old.style,
             api_key=None,  # _build_agent 按 provider 从 api_key.json 重新解析（Key 绑定 provider）
             user_id=_request_user.get(),
@@ -637,6 +642,7 @@ def set_ollama(req: OllamaRequest) -> dict:
                     style=ag.style,
                     api_key=None,
                     user_id=uid,
+                    mode=ag.mode,  # 重建必须继承会话模式（2026-09-14）
                 )
                 if ag.rag_enabled:
                     new_agent.enable_rag(True)
@@ -799,11 +805,15 @@ def _build_agent(
     api_key: str | None,
     fresh: bool = False,
     user_id: str = "default",
+    mode: str = "teaching",
 ) -> TeachingAgent:
     """构建/重建 TeachingAgent。project_root/style/api_key/user_id 可覆盖旧值。
 
     Web 入口默认开启工具调用（read/grep/memory_search 等检索能力），
     仅默认关闭 RAG（避免页面加载即触发 embedding 模型加载），均由用户在界面手动开关。
+
+    mode：会话模式（teaching / casual）。切模型等重建场景必须**继承**旧值，
+    否则一次「切换模型」会把 casual 静默退回教学（2026-09-14）。
     """
     from luna_agent.teaching.config import load_config
 
@@ -828,6 +838,7 @@ def _build_agent(
         config_path=_config_path,
         interactive_confirm=False,
         phase=phase,
+        mode=mode,
         style=style or "luna",
         tools_enabled=True,
         rag_enabled=False,
@@ -1001,6 +1012,7 @@ def info() -> dict:
         "auth_enabled": _auth_mode == "enabled",
         "tools": list(agent.tool_map.keys()),
         "phase": agent.phase,
+        "mode": agent.mode,
         "style": agent.style,
         "state": agent.state,
         "tools_enabled": agent.tools_enabled,
@@ -1715,6 +1727,25 @@ def set_phase(req: PhaseRequest) -> dict:
     }
 
 
+@app.post("/api/mode")
+def set_mode(req: ModeRequest) -> dict:
+    """切换会话模式（teaching / casual）—— 记忆门控总开关（2026-09-14）。
+
+    casual 下不写学习库（画像 / 错题 / 测验 / 学习路径 / 教法卡 / 链路记录），
+    教学工具从可见集剔除，事件只落 traces/casual/。默认 teaching。
+    """
+    agent = get_agent()
+    try:
+        agent.set_mode(req.mode)
+    except ValueError as e:
+        return {"ok": False, "error": str(e), "mode": agent.mode}
+    return {
+        "ok": True,
+        "mode": agent.mode,
+        "active_tools": [t.name for t in agent.tools],
+    }
+
+
 @app.post("/api/style")
 def set_style(req: StyleRequest) -> dict:
     agent = get_agent()
@@ -1994,6 +2025,7 @@ def set_project(req: ProjectRequest) -> dict:
             style=old.style,
             api_key=None,  # _build_agent 按 provider 从 api_key.json 重新解析（Key 绑定 provider）
             user_id=_request_user.get(),
+            mode=old.mode,  # 重建必须继承会话模式（2026-09-14）
         )
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"项目加载失败: {e}"}
@@ -2005,6 +2037,7 @@ def set_project(req: ProjectRequest) -> dict:
         "ok": True,
         "project_root": new_agent.project_root,
         "phase": new_agent.phase,
+        "mode": new_agent.mode,
         "style": new_agent.style,
         "tools_enabled": new_agent.tools_enabled,
         "rag_enabled": new_agent.rag_enabled,

@@ -105,7 +105,7 @@ function ProjectBadge({ projectRoot }: { projectRoot: string }) {
 export function LearnPage() {
   const navigate = useNavigate()
   const qc = useQueryClient()
-  const { style, setStyle, phase, setPhase } = useUIStore()
+  const { style, setStyle, phase, setPhase, mode, setMode } = useUIStore()
   const { messages, tools, notes, busy, setMessages, addNote, reset: resetChat } = useChatStore()
   const chain = useChatStore((s) => s.chain)
   const setChain = useChatStore((s) => s.setChain)
@@ -159,13 +159,15 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
     if (info) {
       setStyle(info.style)
       setPhase(info.phase)
+      // 旧后端无 mode 字段 → 按 teaching 处理（不白屏、不误判成「不记录」）
+      setMode(info.mode === 'casual' ? 'casual' : 'teaching')
       setRagOn(info.rag_enabled)
       setRagWarm(info.rag_warm)
       // v2.16 修复：已持有 token（登录态）时不弹遮罩——否则登录后 reload 又弹，形成循环；
       // 未登录时 info 请求本身已 401 触发 onUnauthorized 弹遮罩，此条件仅兜底
       if (info.auth_enabled && !token) setShowLogin(true)
     }
-  }, [info, token, setStyle, setPhase, setShowLogin])
+  }, [info, token, setStyle, setPhase, setMode, setShowLogin])
 
   // RAG 预热轮询（开启但未加载完 → 每 3s 探测，与旧版一致；
   // v2.17：后台标签页暂停，降频 2s→3s 与状态机轮询对齐以节省限流配额）
@@ -243,6 +245,30 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
   const onPhaseChange = (p: string) => {
     setPhase(p as 'plan' | 'execute')
     void endpoints.setPhase(p).then(() => qc.invalidateQueries({ queryKey: ['state'] })).catch((e) => addNote(e.message, 'error'))
+  }
+  // 会话模式切换（2026-09-14）：teaching=写学习库；casual=纯聊天不写。
+  // 先乐观更新，失败回滚到旧值——模式是「是否记录我孩子说的话」，不能显示成成功却其实没切。
+  const onModeChange = (m: string) => {
+    const next = m === 'casual' ? 'casual' : 'teaching'
+    if (next === mode) return
+    const prev = mode
+    setMode(next)
+    void endpoints
+      .setMode(next)
+      .then((d) => {
+        setMode(d.mode === 'casual' ? 'casual' : 'teaching')
+        if (d.mode === 'casual') {
+          message.info('已切换到聊天模式：不写入学习库，教学工具已隐藏')
+        } else {
+          message.success('已切换到学习模式：学习库写入恢复，教学工具可见')
+        }
+        qc.invalidateQueries({ queryKey: ['info'] })
+        qc.invalidateQueries({ queryKey: ['state'] })
+      })
+      .catch((e) => {
+        setMode(prev)
+        addNote(e.message, 'error')
+      })
   }
   const onRagToggle = (on: boolean) => {
     setRagOn(on)
@@ -475,11 +501,21 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
         </div>
       )}
 
-      {/* 输入栏（v2.16 对齐旧版布局）：设置 → 输入框 → 阶段切换 → 附件 → 语音 → 发送 → 计量条 */}
+      {/* 聊天模式提示条（2026-09-14）：静默「不记录」比「记错了」更难被发现——
+          这个提示条是设计的一部分，不是装饰，别为了整洁删掉。 */}
+      {mode === 'casual' && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-border bg-panel px-4 py-1.5 text-xs text-dim">
+          <span className="font-bold text-accent">聊天模式</span>
+          <span>不写入学习库：画像 / 错题本 / 测验 / 学习路径 / 教法卡都不会变，教学工具已隐藏。</span>
+          <span>想继续学习就切回「学习」。</span>
+        </div>
+      )}
+
+      {/* 输入栏（v2.16 对齐旧版布局）：设置 → 输入框 → 模式 → 阶段 → 附件 → 语音 → 发送 → 计量条 */}
       <footer
         className={`flex items-center gap-2 border-t border-border bg-panel px-4 py-3 ${
           phase === 'plan' ? 'phase-plan' : 'phase-execute'
-        }`}
+        } ${mode === 'casual' ? 'mode-casual' : 'mode-teaching'}`}
       >
         <Tooltip title="设置">
           <Button size="small" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} />
@@ -490,10 +526,43 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
           onPressEnter={(e) => {
             if (!(e.nativeEvent as KeyboardEvent).isComposing) doSend()
           }}
-          placeholder={busy ? '当前任务进行中，回车排队…' : '问我任何问题…'}
+          placeholder={
+            busy
+              ? '当前任务进行中，回车排队…'
+              : mode === 'casual'
+                ? '随便聊聊，不会写入学习记录…'
+                : '问我任何问题…'
+          }
           aria-label="消息输入"
           autoComplete="off"
         />
+        {/* 会话模式：单按钮**轮流切换**（与头部 RAG 按钮同路数）。
+            文案显示**当前**状态；tooltip 与 aria-label 用同一句、逐字一致 ——
+            「现在是什么」与「点了会变成什么」都在这一句里说清，不靠用户猜，
+            读屏/语音控制取到的也是同一句话。 */}
+        <Tooltip
+          title={
+            mode === 'casual'
+              ? '聊天模式不记录学情，点击切回学习模式'
+              : '学习模式记录学情，点击切到聊天模式'
+          }
+        >
+          <button
+            type="button"
+            aria-label={
+              mode === 'casual'
+                ? '聊天模式不记录学情，点击切回学习模式'
+                : '学习模式记录学情，点击切到聊天模式'
+            }
+            aria-pressed={mode === 'casual'}
+            onClick={() => onModeChange(mode === 'casual' ? 'teaching' : 'casual')}
+            className={`flex flex-none items-center rounded-lg border border-border bg-panel px-3 py-2 text-xs font-bold transition-colors hover:border-accent ${
+              mode === 'casual' ? 'text-dim' : 'text-accent'
+            }`}
+          >
+            {mode === 'casual' ? '聊天' : '学习'}
+          </button>
+        </Tooltip>
         <div className={phase === 'plan' ? 'phase-seg-plan' : 'phase-seg-execute'}>
           <Segmented
             value={phase}

@@ -30,8 +30,55 @@ from .tools import TodoList, Tool, make_tools  # 组合工厂（通用+教学，
 from luna_agent.engine.agent import AgentCore, StepResult
 
 
+# ---------- 会话模式：casual 记忆门控（2026-09-14）----------
+#
+# 不变量：mode == "casual" 的会话**不得改变 memory/learner/<uid>/ 下任何文件的语义内容**。
+# 允许追加 traces/casual/**（L1 不参与任何注入，保留它 = 保留「确实聊过」的可观测性）。
+#
+# 为什么是「会话属性」而不是「导师属性」：tracer / profile 是用 ADR #19 **用户层目录**
+# 构造的（见 __init__），跨导师共享 —— 写库的代码挂在 agent 装配上，与「用哪个导师」无关。
+# 所以「把 aurora 改成聊天角色」挡不住污染，换成任何导师都照写。
+CASUAL_MODES = ("teaching", "casual")
+
+# casual 下从工具集剔除的「会写学习库」工具。
+# 锚点：tests/test_casual_mode.py 用 AST 从 engine/tools.py + teaching/tools.py 反推
+# 「handler 真的会写 learner_store / skill_store / memory_store 的工具」，与本集合做
+# **双向相等**断言 —— 新增写库工具忘了登记会翻红，登记了不写库的工具也会翻红。
+CASUAL_DENIED_TOOLS = frozenset({
+    "memory_save",          # → memory/<style>/learner/<uid>/（L2）与 wrong/<topic>.md
+    "teaching_skill_save",  # → teaching-skills.json（最容易顺手沉淀的那个）
+    "quiz_start",           # → quiz-session.json
+    "quiz_answer",          # → quiz-session.json
+    "quiz_review",          # → quiz-review-state.json
+    "learning_path",        # → learning-path.json
+})
+
+# casual 下保留的工具：只读工具 + 不碰用户层的执行面（render 落 data/generated/）。
+# 此集合与 CASUAL_DENIED_TOOLS 的并集必须**恰好等于**全部工具名（tests 守）——
+# 于是「新增一个工具」会强制一次表态，而不是静默沿用旧分类。
+CASUAL_ALLOWED_TOOLS = frozenset({
+    "ask_user", "read", "grep", "list", "run", "edit", "write",
+    "rag_search", "memory_search", "todo_write", "read_upload", "render",
+    "math_calc", "math_verify", "math_problem",
+    "chinese_quiz", "chinese_verify", "english_quiz", "english_verify",
+    "code_run", "code_quiz",
+})
+
+
 class TeachingAgent(AgentCore):
     """教学智能体：AgentCore 主循环 + 教学领域装配（导师人格/学情/阶段/会话）。"""
+
+    # 会话模式与 L1/L3 开关的**类级默认**。
+    # 本仓库有既定的「最小存根」测试手法：`TeachingAgent.__new__(TeachingAgent)` 跳过
+    # __init__，只手工设置被测路径需要的属性（见 tests/test_audit.py / test_loop_guard.py
+    # / test_render.py）。类级默认让这些存根在读到新属性时不炸，且语义与「默认
+    # teaching、开关全开」完全一致 —— 比逐个 getattr 兜底更诚实：默认值是声明出来的，
+    # 不是散在读取点上的隐式兜底。__init__ 里赋的同名实例属性会正常覆盖它们。
+    mode: str = "teaching"
+    traces_enabled: bool = True
+    traces_keep_days: int = 7
+    profile_enabled: bool = True
+    profile_threshold: int = 20
 
     def __init__(
         self,
@@ -42,6 +89,7 @@ class TeachingAgent(AgentCore):
         confirm_callback: Callable[[str, dict[str, Any]], bool | str] | None = None,
         ask_callback: Callable[[str, list[str], bool, bool], dict] | None = None,
         phase: str = "plan",
+        mode: str = "teaching",
         style: str = "luna",
         tools_enabled: bool = True,
         rag_enabled: bool = True,
@@ -187,6 +235,17 @@ class TeachingAgent(AgentCore):
         # 露3 主动反思（v2.26 吸收 hermes）：N 轮教学结束注入沉淀 nudge 的轮次计数
         self._turns_since_reflect = 0
 
+        # L1/L3 开关接线（2026-09-14）：traces.enabled / profile.enabled / profile.threshold
+        # 此前**声明了但全仓项目代码零读取**（静默真值：关掉毫无效果）。此处接上消费点。
+        traces_cfg = cfg.get("traces").to_dict()
+        profile_cfg = cfg.get("profile").to_dict()
+        self.traces_enabled = bool(traces_cfg.get("enabled", True))
+        self.traces_keep_days = int(traces_cfg.get("keep_days", 7) or 7)
+        self.profile_enabled = bool(profile_cfg.get("enabled", True))
+        # 不写 `or 20`：threshold=0 是合法值（每轮都综合），不该被静默改成 20
+        _threshold = profile_cfg.get("threshold", 20)
+        self.profile_threshold = 20 if _threshold is None else max(0, int(_threshold))
+
         # 权限策略与工具
         perm = cfg.get("permissions").to_dict()
         self.approve_commands = bool(perm.get("approve_commands", False))
@@ -222,6 +281,11 @@ class TeachingAgent(AgentCore):
         self.tool_map: dict[str, Tool] = {t.name: t for t in self._all_tools}
         self._rag_enabled = bool(rag_enabled) and self.rag is not None
         self.phase = phase if phase in ("plan", "execute") else "plan"
+        # 会话模式（casual 记忆门控）。非法值**直接报错**，不学 phase 的静默回退：
+        # 静默回退会把「以为在闲聊」变成「正在写学习库」，而防这个正是本模式唯一的理由。
+        if mode not in CASUAL_MODES:
+            raise ValueError(f"未知会话模式: {mode}（可选 {' / '.join(CASUAL_MODES)}）")
+        self.mode = mode
         # prompt 素材文件缓存：key=路径，value=(mtime, content)，mtime 变化自动失效
         self._prompt_file_cache: dict[str, tuple[float, str]] = {}
         self.system_prompt = self._build_system_prompt()
@@ -262,6 +326,11 @@ class TeachingAgent(AgentCore):
             step_tools = self._chain.current_tools()
             if step_tools is not None:
                 base = [t for t in base if t.name in step_tools]
+        if self.mode == "casual":
+            # 记忆门控 G3：casual 不暴露任何写学习库的工具。
+            # 放在最后一道 —— 前面还有阶段只读 / manifest 白名单 / 链路 step 三道过滤，
+            # 任一通道「放行」都不得绕过这道（过滤是交集运算，顺序无关但必须最后兜底）。
+            base = [t for t in base if t.name not in CASUAL_DENIED_TOOLS]
         return base
 
     def _persist_turn(self) -> None:
@@ -290,9 +359,15 @@ class TeachingAgent(AgentCore):
         语义对齐 hermes `_on_turn_end` 到期检查：只提示不自写——沉淀与否由模型
         调用 memory_save / teaching_skill_save 决定；近期已沉淀过则免提示（噪音降级）。
         提示注入为 system 消息（与 verify-on-stop 同模式），只影响下一轮 LLM 上下文。
+
+        casual 下整条跳过（门控 G5）：提示正文**明写着**「调用 memory_save 或
+        teaching_skill_save」，而 G3 已把这两个工具藏起来了 —— 注入了就是让模型
+        去调用看不见的工具（本仓库已知故障模式）。
         """
         interval = int(self.config.get("reflect").get("sediment_every_n", 0) or 0)
         if interval <= 0:
+            return
+        if self.mode == "casual":
             return
         self._turns_since_reflect += 1
         if self._turns_since_reflect < interval:
@@ -339,6 +414,8 @@ class TeachingAgent(AgentCore):
         卡片量 ≤5、文本量小，直接子串匹配即可：topic 精确出现为主信号，
         approach 任意 ≥6 字连续片段出现为次信号（模型可能改写措辞）。
         """
+        if self.mode == "casual":
+            return  # 门控 G6：hit_skill 会写 teaching-skills.json（学习库），闲聊不该计命中
         text = ""
         for m in reversed(self.messages):
             if m.get("role") == "assistant" and m.get("content"):
@@ -361,6 +438,8 @@ class TeachingAgent(AgentCore):
 
     def _on_chain_end(self, log: list[dict[str, Any]]) -> None:
         """流程执行日志回写 learner_store（chain-runs.json，学情画像被驱动）。"""
+        if self.mode == "casual":
+            return  # 门控 G7：chain-runs.json 属学习库
         self.learner.append_chain_run({
             "chain_id": self._chain.chain.id,
             "chain_name": self._chain.chain.name,
@@ -377,11 +456,22 @@ class TeachingAgent(AgentCore):
         if self.state_machine.can_transit(target):
             self.state_machine.transit(target, reason=f"工具 {name} 确认完成")
 
+    def _trace_surface(self, surface: str) -> str:
+        """事件表面归类；casual 会话一律打 "casual"（门控 G4）。
+
+        "casual" **不在** `memory_v2.SYNTHESIS_SURFACES` 里 —— 画像合成的读取面天然
+        覆盖不到它。这是 G2 的结构性一半；另一半是 `_synthesize_profile` 里的显式过滤
+        （防跨模式串味：casual 聊完切回 teaching，teaching 那轮照样会捞到那批事件）。
+        """
+        return "casual" if self.mode == "casual" else (surface or "chat")
+
     def _trace_event(self, event_type: str, summary: str, detail: dict[str, Any] | None = None, surface: str = "") -> None:
+        if not self.traces_enabled:
+            return  # config traces.enabled（2026-09-14 接线：此前关不掉，属静默真值）
         try:
             self.tracer.append(TraceEvent(
                 ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                event_type=event_type, surface=surface or "chat",
+                event_type=event_type, surface=self._trace_surface(surface),
                 summary=summary,
                 detail=detail or {},
             ))
@@ -454,14 +544,32 @@ class TeachingAgent(AgentCore):
             target = AgentState.PLANNING if phase == "plan" else AgentState.EXECUTING
             if self.state_machine.can_transit(target):
                 self.state_machine.transit(target, reason=f"阶段切换 → {phase}")
-        self.tracer.append(TraceEvent(
-            ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
-            event_type="phase_change", surface="chat",
-            summary=f"阶段切换 → {phase}",
-            detail={"from": old_phase, "to": phase},
-        ))
+        # 经 _trace_event 统一落盘（2026-09-14）：原先直写 tracer，绕过了 traces.enabled
+        # 与 casual 表面映射 —— 同一类「写库点各自为政」的隐患
+        self._trace_event("phase_change", f"阶段切换 → {phase}",
+                          detail={"from": old_phase, "to": phase})
         self.events.emit(Event(EventType.PHASE_CHANGE, {"from": old_phase, "to": phase}))
         self.logger.info("阶段切换 → %s（状态 %s）", phase, self.state)
+
+    def set_mode(self, mode: str) -> None:
+        """切换会话模式（teaching / casual）—— 记忆门控的总开关。
+
+        casual：不写学习库（画像 / 错题 / 测验 / 学习路径 / 教法卡 / 链路记录），
+        事件只落 `traces/casual/`。**不给模型 set_mode 工具**："这轮算不算学习"不该由
+        模型自己判定 —— 那正是要防的东西。
+        """
+        if mode not in CASUAL_MODES:
+            raise ValueError(f"未知会话模式: {mode}（可选 {' / '.join(CASUAL_MODES)}）")
+        if mode == self.mode:
+            return
+        old_mode = self.mode
+        self.mode = mode
+        self.system_prompt = self._build_system_prompt()
+        self._trace_event("mode_change", f"会话模式切换 → {mode}",
+                          detail={"from": old_mode, "to": mode})
+        self.events.emit(Event(EventType.MODE_CHANGE, {"from": old_mode, "to": mode}))
+        self.logger.info("会话模式切换 → %s（学习库写入 %s）",
+                         mode, "关闭" if mode == "casual" else "开启")
 
     def set_style(self, style: str) -> None:
         """切换教学性格（personas 注册的导师 id），重建 system prompt。
@@ -486,12 +594,8 @@ class TeachingAgent(AgentCore):
             except OSError:
                 pass
         self._reset_context_state()  # 对话上下文状态单一来源（含状态机）
-        self.tracer.append(TraceEvent(
-            ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
-            event_type="style_change", surface="chat",
-            summary=f"切换教学人格 → {style}",
-            detail={"from": old_style, "to": style},
-        ))
+        self._trace_event("style_change", f"切换教学人格 → {style}",
+                          detail={"from": old_style, "to": style})
         self.events.emit(Event(EventType.STYLE_CHANGE, {"from": old_style, "to": style}))
         self.logger.info("教学性格切换 → %s（重置会话历史，切换记忆库）", style)
 
@@ -572,6 +676,23 @@ class TeachingAgent(AgentCore):
         self._prompt_file_cache[path] = (mtime, content)
         return content
 
+    def _mode_prompt(self) -> str:
+        """casual 模式的系统提示段（门控 G5 的另一半：不注入教学技能文本）。
+
+        技能正文里写着「用 memory_save 沉淀」「调用 quiz_*」，而 G3 已把这些工具隐藏 ——
+        注入技能会复现「要求调用看不见的工具」这个已知故障。这里明说「没有教学工具」，
+        比让模型自己发现调用失败要好。
+        """
+        if self.mode != "casual":
+            return ""
+        return (
+            "\n\n# 当前模式：闲聊\n\n"
+            "本轮是**闲聊模式**：不产生任何学习记录，也没有教学工具可用"
+            "（memory_save / teaching_skill_save / quiz_* / learning_path 均已隐藏）。\n"
+            "正常聊天即可 —— 不要提出「记录下来」「存进错题本」「来做个测验」，"
+            "也不要假装已经记录。若学生想开始学习，提醒他切到教学模式。"
+        )
+
     def _build_system_prompt(self) -> str:
         persona = self._load_persona(self.config.get("agent").get("persona_path"))
         skills = self._load_skills(self.style)
@@ -594,10 +715,13 @@ class TeachingAgent(AgentCore):
         skills_block = self.skill_store.render_skills_block()
         if skills_block:
             skills_block = "\n\n" + skills_block
+        # 会话模式段与阶段段相邻（两者都是「当前会话状态」的性质，不是导师人格）
+        mode_block = self._mode_prompt()
         return build_system_prompt(
             self.project_root,
             identity=persona,
-            extra_skills=skills + style_block + memory_block + rag_block + profile_block + skills_block + self.phase_prompt,
+            extra_skills=(skills + style_block + memory_block + rag_block + profile_block
+                          + skills_block + mode_block + self.phase_prompt),
         )
 
     def _load_style(self, style: str) -> str:
@@ -626,7 +750,13 @@ class TeachingAgent(AgentCore):
         return self._read_prompt_file(default).strip()
 
     def _load_skills(self, style: str) -> str:
-        """按当前导师的绑定技能清单，把对应技能指令注入 system prompt。"""
+        """按当前导师的绑定技能清单，把对应技能指令注入 system prompt。
+
+        casual 下返回空串（门控 G5）：技能正文要求调用教学工具，而那些工具在
+        casual 下不可见（G3）—— 注入技能 = 要求模型调用看不见的工具。
+        """
+        if self.mode == "casual":
+            return ""
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         base = os.path.join(here, "prompts", "skills")
         cfg_dir = self.config.get("agent").get("skills_dir")
@@ -828,6 +958,7 @@ class TeachingAgent(AgentCore):
                 messages=self.messages,
                 style=self.style,
                 phase=self.phase,
+                mode=self.mode,
                 title=title,
                 compaction=self._compaction_payload(),
             )
@@ -850,6 +981,11 @@ class TeachingAgent(AgentCore):
         phase = data.get("phase", "plan")
         if phase in ("plan", "execute"):
             self.phase = phase
+        # 模式随会话恢复：不恢复会让「设成 casual 后重启」静默回到 teaching ——
+        # 与「casual 下静默写库」相比方向相反但同样隐蔽。非法/缺失一律回落 teaching。
+        saved_mode = data.get("mode", "")
+        if saved_mode in CASUAL_MODES:
+            self.mode = saved_mode
         saved_style = data.get("style", "")
         if saved_style in self.valid_styles and saved_style != self.style:
             self.style = saved_style
@@ -882,8 +1018,8 @@ class TeachingAgent(AgentCore):
             self._compaction_boundary = len(self.messages)
         self._trim_history(allow_llm=False)
         self.logger.info(
-            "已自动恢复会话（%s，%d 条消息，阶段 %s，导师 %s）",
-            data.get("title", "未命名"), len(messages), self.phase, self.style,
+            "已自动恢复会话（%s，%d 条消息，阶段 %s，模式 %s，导师 %s）",
+            data.get("title", "未命名"), len(messages), self.phase, self.mode, self.style,
         )
 
     def _latest_autosave(self) -> dict[str, Any] | None:
@@ -939,9 +1075,19 @@ class TeachingAgent(AgentCore):
     # ---------- 画像合成（L3）----------
 
     def _maybe_synthesize_profile(self) -> None:
-        """检查是否需要更新 L3 学习者画像，如需则后台线程触发 LLM 综合。"""
+        """检查是否需要更新 L3 学习者画像，如需则后台线程触发 LLM 综合。
+
+        casual 下直接 return（门控 G1）。**G1 不能替代 G2**：casual 事件一旦落进
+        traces/，读取侧的 recent_events 就会捞到它 —— 采集侧挡不住读取侧；更麻烦的是
+        跨模式串味（casual 聊完切回 teaching，teaching 那次合成照样总结 casual 事件）。
+        所以读取侧还必须显式过滤（见 _synthesize_profile 首行）。
+        """
+        if self.mode == "casual":
+            return
+        if not self.profile_enabled:
+            return  # config profile.enabled（2026-09-14 接线：此前关不掉）
         event_count = self.tracer.event_count()
-        if not self.profile.needs_update(event_count, threshold=20):
+        if not self.profile.needs_update(event_count, threshold=self.profile_threshold):
             return
         recent = self.tracer.recent_events(n=30)
         if not recent:
@@ -962,6 +1108,12 @@ class TeachingAgent(AgentCore):
         threading.Thread(target=_run, daemon=True).start()
 
     def _synthesize_profile(self, recent: list[dict], event_count: int) -> None:
+        # 门控 G2（读取侧，**不能省**）：casual 事件不得进入画像。
+        # 专测「跨模式串味」的那条用例走的就是这里 —— 在 casual 聊完切回 teaching，
+        # teaching 会话合成时照样会把那批事件捞进来，只在采集侧打标记挡不住。
+        recent = [e for e in recent if e.get("surface") != "casual"]
+        if not recent:
+            return
         summary_lines = []
         for e in recent:
             surface_icon = {"chat": "💬", "code": "🔧", "quiz": "📝", "memory": "🧠"}.get(e.get("surface", ""), "")

@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS session_autosave (
     style TEXT NOT NULL,
     user_id TEXT NOT NULL DEFAULT 'default',
     phase TEXT NOT NULL DEFAULT 'plan',
+    mode TEXT NOT NULL DEFAULT 'teaching',
     title TEXT NOT NULL DEFAULT '',
     messages TEXT NOT NULL DEFAULT '[]',
     compaction TEXT NOT NULL DEFAULT '',
@@ -91,6 +92,13 @@ def open_db(db_path: str | Path) -> sqlite3.Connection:
                 conn.execute(f"ALTER TABLE {_table} ADD COLUMN compaction TEXT NOT NULL DEFAULT ''")
             except sqlite3.OperationalError:
                 pass
+        # 存量库迁移（2026-09-14）：session_autosave.mode 列补建（casual 记忆门控随会话恢复）
+        try:
+            conn.execute(
+                "ALTER TABLE session_autosave ADD COLUMN mode TEXT NOT NULL DEFAULT 'teaching'"
+            )
+        except sqlite3.OperationalError:
+            pass
         conn.commit()
         _schema_done.add(path)
     return conn

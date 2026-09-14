@@ -12,12 +12,20 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+# L3 画像合成的**读取面**（2026-09-14）：event_count / recent_events 只遍历这几个 surface。
+#
+# "casual"（闲聊模式事件）**故意不在其中** —— 画像合成的读取面天然覆盖不到它，
+# 这是 casual 记忆门控的结构性一半；另一半是 agent._synthesize_profile 里的显式过滤
+# （防跨模式串味：casual 聊完切回 teaching，teaching 那轮照样会捞到那批事件）。
+# 新增 surface 时注意：加进来 = 该表面的事件进入学习画像。
+SYNTHESIS_SURFACES = ("chat", "quiz", "code", "memory")
+
 
 @dataclass
 class TraceEvent:
     ts: str               # ISO 时间戳
-    event_type: str       # "tool_call" | "tool_result" | "user_msg" | "assistant_msg" | "quiz_answer" | "phase_change" | "style_change"
-    surface: str          # "chat" | "quiz" | "code" | "memory"
+    event_type: str       # "tool_call" | "tool_result" | "user_msg" | "assistant_msg" | "quiz_answer" | "phase_change" | "style_change" | "mode_change"
+    surface: str          # "chat" | "quiz" | "code" | "memory" | "casual"
     summary: str          # 一行摘要
     detail: dict          # 结构化详情
 
@@ -71,10 +79,10 @@ class TraceWriter:
         return events
 
     def recent_events(self, surfaces: Optional[list[str]] = None, n: int = 50, date: Optional[str] = None) -> list[dict]:
-        """最近 N 条事件。surfaces=None 表示跨所有 surface。"""
+        """最近 N 条事件。surfaces=None 表示跨 SYNTHESIS_SURFACES（不含 casual）。"""
         if date is None:
             date = time.strftime("%Y-%m-%d")
-        targets = surfaces or ["chat", "quiz", "code", "memory"]
+        targets = surfaces or list(SYNTHESIS_SURFACES)
         all_events: list[dict] = []
         for s in targets:
             path = os.path.join(self.base, "traces", s, f"{date}.jsonl")
@@ -92,13 +100,13 @@ class TraceWriter:
         return all_events[-n:]
 
     def event_count(self, surface: Optional[str] = None, date: Optional[str] = None) -> int:
-        """统计事件数。surface=None 跨所有。"""
+        """统计事件数。surface=None 跨 SYNTHESIS_SURFACES（不含 casual）。"""
         if date is None:
             date = time.strftime("%Y-%m-%d")
         if surface:
             return len(self.read_surface(surface, date))
         total = 0
-        for s in ("chat", "quiz", "code", "memory"):
+        for s in SYNTHESIS_SURFACES:
             total += len(self.read_surface(s, date))
         return total
 

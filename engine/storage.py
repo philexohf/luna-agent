@@ -66,7 +66,8 @@ class SessionBackend(ABC):
 
     @abstractmethod
     def save_autosave(self, messages: list[dict[str, Any]], style: str, phase: str, title: str,
-                      compaction: dict[str, Any] | None = None) -> str: ...
+                      compaction: dict[str, Any] | None = None,
+                      mode: str = "teaching") -> str: ...
 
     @abstractmethod
     def clear_autosave(self, style: str | None = None) -> None: ...
