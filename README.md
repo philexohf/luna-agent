@@ -27,7 +27,7 @@
 ### 环境要求
 
 - Python 3.11+（建议 conda 独立环境，见 `pyproject.toml`）
-- Node.js ≥ 18（构建前端，Vite 需要）
+- Node.js ≥ 20.19（构建前端，Vite 8 要求 ^20.19 或 ≥22.12）
 
 > Windows 注意：若 `where python` 指向商店占位程序，请先激活 conda 环境（`conda activate <环境名>`），或直接用环境绝对路径运行。
 
@@ -67,6 +67,12 @@ python cli.py --fresh                  # 不恢复上次自动保存的会话
 ```
 
 命令均在仓库根目录执行。首次使用需配置 LLM API Key（环境变量或启动后在界面「设置 → 模型与 API Key」填写）。
+
+### 数据与模型（首次使用前准备，缺一项只影响对应功能）
+
+- **语文受控题库**（`data/chinese_words.json`）：五年级字词（多音字 / 形近字 / 易错成语）的程序化出题判题数据源，**不随代码分发**（`data/` 已 gitignore）。缺失时语文出题工具不可用；自行准备 JSON（`{"items": [{"kind": "polyphone|lookalike|idiom", "question", "options", "answer", "explanation"}]}`）放入 `data/`。
+- **RAG embedding 权重**：`config.yaml` 默认 `rag.model: weights/bge-small-zh-v1.5`（本地目录，不入库）。两种方式二选一：改回 `BAAI/bge-small-zh-v1.5` → 首次检索自动从 Hugging Face 下载；或从 ModelScope 拉取 bge-small-zh-v1.5 权重放到 `weights/bge-small-zh-v1.5/`。未就绪时知识库自动降级纯 BM25 检索，不阻断主流程。
+- **RAG 教材**：教材 md 放 `RAG/`（版权自理，自行导入；结构分块 + 章节溯源）。
 
 ## 使用
 
