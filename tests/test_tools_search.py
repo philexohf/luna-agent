@@ -113,6 +113,37 @@ class TestGrepSkipsVendorDirs:
         for d in mirrors:
             assert d not in out
 
+    def test_unregistered_mirror_tree_is_skipped_by_convention(self, tmp_path, tools):
+        """2026-09-15 根治：docs/ 下的调研镜像树按**命名约定**跳过，不必逐棵登记。
+
+        复发史：v2.16（deepseek-harness）→ 2026-08-25（codex/crewAI/deepagents/hermes/langchain，
+        共 4.8 万文件）→ 2026-09-15（openclaw-main，4.28 万文件）。三次的症状完全相同：
+        全项目 grep 扫描文件数超预算提前停止 → engine/teaching 字母序在后，永远搜不到。
+        本用例造的是**从未登记过**的目录名——它必须靠约定被跳过，否则下次还会复发。
+        """
+        for d in ("brand-new-research-main", "another-tool-master", "acme-dev"):
+            p = tmp_path / "docs" / d
+            p.mkdir(parents=True, exist_ok=True)
+            (p / "x.py").write_text("needle in mirror\n", encoding="utf-8")
+        (tmp_path / "zz_keep.py").write_text("needle in src\n", encoding="utf-8")
+        out = tools["grep"].handler({"pattern": "needle"})
+        assert "zz_keep.py" in out
+        for d in ("brand-new-research-main", "another-tool-master", "acme-dev"):
+            assert d not in out, f"{d} 未被约定跳过（镜像树又漏登记了）"
+
+    def test_docs_material_dirs_are_not_skipped(self, tmp_path, tools):
+        """反向守卫：约定只认镜像树后缀，`docs/` 下的**资料**目录照常搜。
+
+        防「一刀切跳 docs 子目录」的过修——K12题库 / 课标OCR 这些是要被搜到的真资料。
+        """
+        for d in ("K12题库", "课标OCR", "render示例"):
+            p = tmp_path / "docs" / d
+            p.mkdir(parents=True, exist_ok=True)
+            (p / "x.txt").write_text("needle in material\n", encoding="utf-8")
+        out = tools["grep"].handler({"pattern": "needle"})
+        for d in ("K12题库", "课标OCR", "render示例"):
+            assert d in out, f"{d} 被误跳（约定过宽）"
+
     def test_scan_budget_halts(self, tmp_path, tools):
         """扫描文件数超预算 → 停止并提示收窄（防大目录无限扫）。
 

@@ -107,6 +107,27 @@ class TestKnowledgeBaseBM25Only:
         assert kb.search("任意查询") == []
         assert "空" in kb.as_index()
 
+    def test_encoder_none_means_bm25_only_no_model_import(self, tmp_path):
+        """encoder=None 且 model_name 为空 → 纯 BM25，绝不触发 torch/transformers 重依赖导入。
+
+        （2026-09-15 排查）：此前 `encoder or BGEEncoder(model_name)` 会把 None 替换成真 encoder，
+        search/load 意外同步 import transformers（>4s），在 Windows 长运行进程中首次加载
+        pyarrow C 扩展时概率性 access violation（pytest 全量跑稳定复现）。
+        """
+        import sys
+
+        from luna_agent.engine.rag import KnowledgeBase
+
+        rag_dir = tmp_path / "RAG"
+        rag_dir.mkdir()
+        (rag_dir / "a.md").write_text("# 标题\n\n注意力机制内容。", encoding="utf-8")
+        kb = KnowledgeBase(str(tmp_path), rag_dir="RAG", model_name="", encoder=None)
+        assert kb.encoder is None
+        hits = kb.search("注意力", top_k=1)
+        assert hits
+        assert "transformers" not in sys.modules
+        assert "torch" not in sys.modules
+
 
 class TestRecursiveScan:
     """教材按「科目/册/单元」分子目录是最自然的组织方式；非递归扫描会整个忽略子目录，

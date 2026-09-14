@@ -383,14 +383,28 @@ def make_engine_tools(
             # ——曾致全项目 grep 扫描文件数超 MAX_GREP_FILES 预算提前停止，engine/teaching/tests 等
             # 后序目录（字母序 docs < engine < teaching）永远搜不到（露娜 grep 命中不了事故根因）
             "codex-main", "crewAI-main", "deepagents-main", "hermes-agent-main", "langchain-master",
+            # 上面这些**保留**：`openworker` / `claw-code` / `vendor` 不带镜像后缀，约定判据覆盖不到。
+            # 但 issues/main/dev 后缀的镜像树不再逐棵登记——见下方 vendor_mirror_suffixes（2026-09-15）
             # 运行时数据（搜索代码不该扫进这些）
             "memory", "sessions", "snapshots", "logs", "rag_index", "dist", "imported_personas",
         }
+        # docs/ 下的调研镜像树按**命名约定**跳过（2026-09-15 根治）：
+        # 同一事故已复发三次（v2.16 deepseek-harness / 2026-08-25 codex 等 / 2026-09-15 openclaw-main
+        # 4.28 万文件），根因都不是名单写错，而是「下载一棵新镜像树 = 要记得手改这个名单」。
+        # 下载的第三方源码包默认目录名带 -main/-master/-dev 后缀，故此处按后缀判，且**只在 docs/ 这层生效**
+        # （docs/ 是资料区；别处的同名目录不受影响，也不误伤 docs 下的中文资料目录如 K12题库/课标OCR）。
+        vendor_mirror_suffixes = ("-main", "-master", "-dev")
         # 运行时数据/二进制扩展名：搜索代码时不该扫进结果（曾扫出 meter.db 乱码与 L1 追踪记录）
         skip_exts = (".pyc", ".jpg", ".png", ".pt", ".npy", ".db", ".db-wal", ".db-shm", ".log", ".jsonl")
         scanned = 0
         for dirpath, dirnames, filenames in os.walk(search_root):
-            dirnames[:] = [d for d in dirnames if d not in skip]
+            at_docs = os.path.basename(dirpath) == "docs"
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if d not in skip
+                and not (at_docs and d.endswith(vendor_mirror_suffixes))
+            ]
             for fn in filenames:
                 scanned += 1
                 if tool_cancelled():

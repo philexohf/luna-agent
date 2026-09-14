@@ -370,13 +370,19 @@ class KnowledgeBase:
         self.top_k = top_k
         self.chunk_max = chunk_max
         self.chunk_overlap = chunk_overlap
-        self.encoder = encoder or BGEEncoder(model_name)
+        self.encoder: Optional[BGEEncoder] = encoder
+        # encoder=None 时语义是「不提供 encoder」：只有 model_name 非空才装配默认 BGEEncoder。
+        # 不能 `encoder or BGEEncoder(model_name)`——会把「无 embedding」误解成真模型，
+        # search/load 意外同步 import torch/transformers（>4s），Windows 长运行进程首载 pyarrow
+        # C 扩展时概率性 access violation（2026-09-15 排查，见 test_rag 回归用例）。
+        if self.encoder is None and model_name:
+            self.encoder = BGEEncoder(model_name)
         self.cache_dir = os.path.join(self.root, cache_dir)
         # as_index 的列出上限（见 as_index 注释：截断必须显式声明，不能静默）
         self.index_max_sections = index_max_sections
         self.chunks: list[Chunk] = []
         self.bm25 = SimpleRetriever()
-        self.vector = VectorIndex(self.encoder)
+        self.vector = VectorIndex(self.encoder) if self.encoder is not None else _EmptyVector()
         self._loaded = False
         self._warm: bool | None = None  # None=未预热 True=预热完成 False=预热失败
 
