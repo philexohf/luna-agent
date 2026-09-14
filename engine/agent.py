@@ -52,6 +52,17 @@ from .tools import TodoList, is_failed_result, set_tool_cancel
 # 内置 hook 保留键：框架拥有（reflect/rollback/audit），外部覆盖/移除会与配置双通道漂移
 _PROTECTED_HOOK_NAMES = ("reflect", "rollback", "audit")
 
+# 工具参数 JSON 解析失败文案（v2.29）：解析失败**不得静默退化成空 dict**——下游
+# validate({}) 会报「缺少 xxx」，把「输出被长度上限截断」误报成「模型漏传参数」，
+# 模型据此整段重写、长参数更容易二次触顶（2026-09-14 真实事故：画系统架构图，
+# render 参数在 1941 字符处断在 `ax.add_patch(F`，日志 finish_reason=length）。
+# 文案必须同时说清「不是你漏传参数」与「怎么改」，否则模型无从自查。
+_ARGS_BROKEN_HINT = (
+    "工具参数不是完整 JSON（{detail}）——这通常是**输出被长度上限截断**，不是你漏传参数。"
+    "本次调用未执行。请重新发起这次调用并把参数压短：去掉注释与空行、合并重复语句；"
+    "内容确实很长时，拆成多次调用分步完成。"
+)
+
 # tool:{name} 步纠错循环上限：连续纯文本/重复输出达到上限即走 on_fail 兜底迁移，
 # 不把 step 超时整段烧在无效纠正上（实测模型连发 10+ 轮重复文本直至 90s 超时）
 _CHAIN_MAX_TOOL_CORRECTIONS = 3
@@ -680,10 +691,18 @@ class AgentCore:
                 continue
             tcid = tc["id"]
             name = tc["name"]
-            try:
-                arguments = json.loads(tc["arguments"]) if tc["arguments"] else {}
-            except json.JSONDecodeError:
-                arguments = {}
+            # 参数解析（v2.29）：解析失败不再静默当成 {}，否则下游 validate({}) 把
+            # 「参数被截断」报成「缺少 xxx」，模型会整段重写（见 _ARGS_BROKEN_HINT）。
+            raw_args = tc["arguments"]
+            args_error = ""
+            arguments: dict[str, Any] = {}
+            if isinstance(raw_args, dict):  # 已解析的 dict（内部调用方直传）
+                arguments = raw_args
+            elif raw_args:
+                try:
+                    arguments = json.loads(raw_args)
+                except (json.JSONDecodeError, TypeError) as exc:
+                    args_error = _ARGS_BROKEN_HINT.format(detail=exc)
             if not isinstance(arguments, dict):
                 arguments = {}
             args_str = json.dumps(arguments, ensure_ascii=False) if arguments else "{}"
@@ -705,7 +724,13 @@ class AgentCore:
                 on_tool_start(tcid, name, args_str)
             self.events.emit(Event(EventType.TOOL_START, {"id": tcid, "name": name, "args": args_str}))
 
-            result = self._execute_tool(name, arguments, cancel_event=cancel_event)
+            if args_error:
+                # 参数半截 → 跳过执行，回一条指向真因的结果（前缀仍为「参数错误: 」，
+                # 终态判定与审计口径不变）
+                self.logger.warning("工具 %s 参数无法解析，跳过执行：%s", name, args_error)
+                result = f"参数错误: {args_error}"
+            else:
+                result = self._execute_tool(name, arguments, cancel_event=cancel_event)
             status = self._tool_status(result)
             statuses.append((name, status, result[:150]))
 

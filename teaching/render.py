@@ -106,8 +106,117 @@ def loop_back(ax, from_bbox, to_bbox, side="right", label="", color="#0f5132", l
     return True
 
 
+# 分层架构图原语源码（v2.30）：几何由本函数算，调用者不手填坐标
+def layer_stack(ax, layers, width_pt=760.0, title_fs=13.5, body_fs=10.5,
+                arrow_labels=None, arrow_color="#333333", x_pad_pt=None,
+                fit_shrink=True):
+    """纵向分层架构图原语（v2.30）：标题独占顶部横带、正文逐行独占下方节距，按构造不重叠。
+
+    layers：每层一项，写成 (标题, [正文行...], 面色, 边色)；面色/边色可省（浅灰+深灰）。
+    arrow_labels：可选，第 i 项画在第 i 层与第 i+1 层之间的空隙里（空隙由本函数算出，
+      所以箭头也不会压框）。
+    返回：自上而下每层的框体 bbox 列表 [(x, y, w, h), ...]（1 数据单位 = 1 点）。
+
+    为什么必须有这个原语（2026-09-14 真实事故）：模型手算排版——标题写 y+H-0.4、
+    正文 va="bottom" 锚在 y+0.28H 且 linespacing=2.2，正文整块向上长进标题带，
+    实测 5 层标题 5/5 压住正文（垂直重叠 0.25-0.32 单位）。框高必须由「标题带 +
+    行数 × 行距」算出来，不能手填。本函数把全部尺寸写成字号的固定倍数，并令
+    1 数据单位 = 1 点（画布与坐标域同步设定），使间距与字号的关系精确、与画布无关。
+    """
+    from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+
+    items = []
+    for it in layers:
+        if hasattr(it, "get"):
+            title = str(it.get("title", ""))
+            rows = [str(r) for r in (it.get("rows") or it.get("lines") or [])]
+            face = str(it.get("face") or it.get("facecolor") or "#f2f2f4")
+            edge = str(it.get("edge") or it.get("edgecolor") or "#4a4a4a")
+        else:
+            seq = list(it)
+            title = str(seq[0]) if seq else ""
+            rows = [str(r) for r in (list(seq[1]) if len(seq) > 1 and seq[1] else [])]
+            face = str(seq[2]) if len(seq) > 2 else "#f2f2f4"
+            edge = str(seq[3]) if len(seq) > 3 else "#4a4a4a"
+        items.append((title, rows, face, edge))
+    n = len(items)
+    if n == 0:
+        return []
+
+    row_pitch = body_fs * 2.0      # 每行正文独占的竖直节距（2 倍字高）
+    title_band = title_fs * 2.1    # 标题独占的横带高度
+    pad_y = body_fs * 0.95         # 框上下内边距
+    gap = body_fs * 1.7            # 框与框之间的空隙
+    if x_pad_pt is None:
+        x_pad_pt = body_fs * 1.1
+
+    heights = [pad_y * 2.0 + title_band + max(1, len(r)) * row_pitch
+               for _, r, _, _ in items]
+    total = sum(heights) + gap * (n - 1)
+    h_pt = total + pad_y * 2.0
+
+    fig = ax.figure
+    fig.set_size_inches(width_pt / 72.0, h_pt / 72.0)
+    ax.set_position([0.0, 0.0, 1.0, 1.0])
+    ax.set_xlim(0.0, width_pt)
+    ax.set_ylim(0.0, h_pt)
+    ax.axis("off")
+
+    x0 = x_pad_pt * 0.5
+    width = width_pt - x_pad_pt
+    cx = x0 + width / 2.0
+    boxes = []
+    made = []
+    y = h_pt - pad_y
+    for (title, rows, face, edge), h in zip(items, heights):
+        y -= h
+        ax.add_patch(FancyBboxPatch((x0, y), width, h,
+                                    boxstyle="round,pad=0,rounding_size=14",
+                                    lw=2.0, edgecolor=edge, facecolor=face, zorder=1))
+        # 标题：落在「标题带」正中。带上沿由框高推出、下方紧邻正文顶，故不会相交。
+        made.append(ax.text(cx, y + h - pad_y - title_band / 2.0, title,
+                            ha="center", va="center", fontsize=title_fs,
+                            fontweight="bold", color=edge, zorder=3))
+        # 正文：逐行独立定位（不用多行块——多行块高度受 linespacing 影响、会向上溢出）
+        base = y + pad_y
+        for i, line in enumerate(rows):
+            made.append(ax.text(x0 + x_pad_pt * 0.5, base + row_pitch * (len(rows) - i - 0.5), line,
+                                ha="left", va="center", fontsize=body_fs,
+                                color="#1a1a1a", zorder=3))
+        boxes.append((x0, y, width, h))
+        y -= gap
+
+    if arrow_labels is not None:
+        for i, label in enumerate(list(arrow_labels)[: max(0, n - 1)]):
+            bottom = boxes[i][1]
+            nxt_top = boxes[i + 1][1] + boxes[i + 1][3]
+            ax.add_patch(FancyArrowPatch((cx, bottom), (cx, nxt_top), arrowstyle="-|>",
+                                         mutation_scale=18.0, lw=2.2, color=arrow_color,
+                                         shrinkA=0.0, shrinkB=0.0, zorder=2))
+            if label:
+                ax.text(cx + 14.0, (bottom + nxt_top) / 2.0, str(label), ha="left",
+                        va="center", fontsize=body_fs * 0.95, color="#444444", zorder=3)
+
+    if fit_shrink and made:
+        # 一次性收缩：正文长过框内宽度的自动降字号（只减不增），免得文字顶出框外
+        inner = width - x_pad_pt
+        try:
+            fig.canvas.draw()
+            rend = fig.canvas.get_renderer()
+            k = 72.0 / fig.dpi
+            for artist in made:
+                wide = artist.get_window_extent(renderer=rend).width * k
+                if wide > inner:
+                    artist.set_fontsize(max(6.0, artist.get_fontsize() * inner / wide * 0.98))
+            fig.canvas.draw()
+        except (AttributeError, RuntimeError, ValueError):
+            pass
+    return boxes
+
+
 # 原语源码注入包装模板（单一事实来源：单测直接测本函数，注入的是同一份源码）
 _LOOP_HELPER_SRC = inspect.getsource(loop_back)
+_LAYER_HELPER_SRC = inspect.getsource(layer_stack)
 
 _WRAPPER_TEMPLATE = """\
 import matplotlib
@@ -122,6 +231,8 @@ plt.rcParams["font.sans-serif"] = [
 plt.rcParams["axes.unicode_minus"] = False
 # 回环原语（v2.27）：沿图外缘连续绕行，避免手算几何导致的断线/穿框/悬浮
 {loop_helper}
+# 分层架构图原语（v2.30）：标题带 / 行距由内容算出，避免手填坐标导致压字
+{layer_helper}
 import numpy as np
 import pandas as pd
 import math, random, cmath
@@ -228,6 +339,7 @@ def _run_plot_code(code: str, out_path: str, timeout: int, image_path: str | Non
     preamble = _IMG_PREAMBLE.format(image_path=image_path) if image_path else ""
     wrapped = _WRAPPER_TEMPLATE.format(
         img_preamble=preamble, code=code, out_path=out_path, loop_helper=_LOOP_HELPER_SRC,
+        layer_helper=_LAYER_HELPER_SRC,
     )
     with tempfile.TemporaryDirectory(prefix="luna_plot_", ignore_cleanup_errors=True) as tmp:
         with open(os.path.join(tmp, _PLOT_FILENAME), "w", encoding="utf-8") as f:
@@ -388,6 +500,9 @@ def render_handler(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "generated"
         )
     os.makedirs(generated_dir, exist_ok=True)
+    # 绝对化（v2.30）：绘图在子进程里跑、cwd 是临时目录，相对路径会写不出去，
+    # 而且只回一句没头没尾的 FileNotFoundError（本仓库的老规矩：报错必须可自查）。
+    generated_dir = os.path.abspath(generated_dir)
     _cleanup_generated(generated_dir)
 
     staged: str | None = None
@@ -448,6 +563,14 @@ def render_handler(
             "[指令] 结合错误信息讲解原因，引导学生修正绘图代码后重试。"
             + image_note
         )
+    # 落一份源码在产物旁（v2.30）：两次绘图事故（2026-09-01 折射图全废、
+    # 2026-09-14 分层图标题压字）都拿不到当时的代码——会话是滚动 autosave、
+    # 日志只记 edit/run/memory_save。有代码才能回放，才能改而不是重画。
+    try:
+        with open(os.path.splitext(out_path)[0] + ".py", "w", encoding="utf-8") as f:
+            f.write(code)
+    except OSError:
+        pass
     if not os.path.isfile(out_path):
         return "[render] 图像生成失败（无产物）"
     size = os.path.getsize(out_path)

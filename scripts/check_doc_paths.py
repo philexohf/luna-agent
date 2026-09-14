@@ -93,6 +93,12 @@ IGNORE_EXACT: dict[str, str] = {
     "engine/web_guard.py": "设计文档标注「待开始」，尚未实现（SSRF 防护层提案）",
     "data/approved_families.yaml": "运行时审批白名单，gitignore，只可能由用户审批写入",
     "CONTEXT.md": "运行时上下文文件，已在 .gitignore",
+    "sessions/luna/default/autosave.json": (
+        "运行时会话 autosave（gitignore，滚动覆盖）——文档引为事故证据；文件随会话生灭"
+    ),
+    "sessions/artemis/default/030b137a2922.json": (
+        "运行时会话导出（gitignore，按会话 id 命名）——render 绘图指引引为证据；该会话不会重现"
+    ),
 }
 
 

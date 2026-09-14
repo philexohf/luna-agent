@@ -408,7 +408,15 @@ class TestRenderDrawingGuidance:
         from luna_agent.teaching.tools import make_tools
 
         d = {t.name: t for t in make_tools(str(tmp_path))}["render"].description
-        assert "贴上沿" in d and "贴下沿" in d, "框内文字分区排版提示丢失"
+        assert "layer_stack" in d, "分层图应指向 layer_stack 原语（v2.30）"
+
+    def test_desc_points_at_layer_stack_for_layered_diagrams(self, tmp_path):
+        """分层/架构图必须指向原语：手算排版必然压字（2026-09-14 实测 5/5 层全撞）。"""
+        from luna_agent.teaching.tools import make_tools
+
+        d = {t.name: t for t in make_tools(str(tmp_path))}["render"].description
+        assert "layer_stack()" in d, "未把分层图指向原语"
+        assert "分层" in d and "架构图" in d, "没说清什么时候该用它"
 
 
 class TestLoopBackPrimitive:
@@ -459,11 +467,17 @@ class TestLoopBackPrimitive:
         assert x[0] == channel and all(abs(v - channel) < 1e-9 for v in x), "左侧通道在框体之外"
 
     def test_wrapper_injects_helper(self):
-        from luna_agent.teaching.render import _LOOP_HELPER_SRC, _WRAPPER_TEMPLATE
+        from luna_agent.teaching.render import (
+            _LAYER_HELPER_SRC,
+            _LOOP_HELPER_SRC,
+            _WRAPPER_TEMPLATE,
+        )
 
         wrapped = _WRAPPER_TEMPLATE.format(
-            img_preamble="", code="", out_path="x.png", loop_helper=_LOOP_HELPER_SRC)
+            img_preamble="", code="", out_path="x.png",
+            loop_helper=_LOOP_HELPER_SRC, layer_helper=_LAYER_HELPER_SRC)
         assert "def loop_back" in wrapped, "模板应注入 loop_back 原语源码"
+        assert "def layer_stack" in wrapped, "模板应注入 layer_stack 原语源码（v2.30）"
 
     def test_tool_desc_mentions_helper(self, tmp_path):
         from luna_agent.teaching.tools import make_tools

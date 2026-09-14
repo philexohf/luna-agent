@@ -432,3 +432,223 @@ class TestDunderMessage:
     def test_safe_calls_still_blocked(self):
         assert "禁止" in _validate_plot_code("open('a.txt')")
         assert "禁止" in _validate_plot_code("plt.savefig('a.png')")
+
+class TestLayerStackPrimitive:
+    """分层架构图原语：标题与正文按构造不重叠（v2.30）。
+
+    真实事故：2026-09-14 08:31 用户要「项目智能体架构图」，模型手算排版——
+    标题写 y+H-0.4、正文 va="bottom" 锚在 y+0.28H 且 linespacing=2.2，
+    正文整块向上长进标题带，实测 5 层标题 **5/5** 压住正文（垂直重叠 0.25-0.32 单位）。
+    本组用例把「不重叠」变成可测的**几何不变量**，并留一份手算排版的**反证**，
+    确保测量装置本身能分辨好坏（不是空转断言）。
+    """
+
+    LAYERS = [
+        ("① 入口层 Entry", ["cli.py 终端对话   ｜   server.py FastAPI + SSE 流式",
+                            "frontend/ React 18 + Vite + TS  →  Web UI"], "#dce9fb", "#2f5b9e"),
+        ("② 教学应用层 teaching/", ["TeachingAgent ｜ persona 导师注册表 ｜ 教学工具工厂",
+                                    "三层记忆 learner_store ｜ 分科 math·chinese·english·code·render",
+                                    "教师工具箱 grader / exam_template / lesson_plan"], "#dff2e3", "#2e7d4f"),
+        ("③ 引擎层 engine/（领域无关·零教学词）",
+         ["AgentCore 主循环 ｜ orchestration 链路编排 ｜ tools 框架",
+          "llm 7 provider + ollama ｜ rag BM25+BGE+RRF ｜ safety/path_scope",
+          "snapshot 回滚 ｜ auth·db·meter·audit·events"], "#e6e0f5", "#5b4a94"),
+        ("④ Prompt 体系 prompts/", ["system.md 教学总纲 ｜ personas/ 六导师 Manifest",
+                                    "phases.md 双阶段 ｜ skills/ 30 个教法"], "#fde8d0", "#b5651d"),
+        ("⑤ 数据与配置", ["config.yaml ｜ RAG/ 知识库 ｜ chains/ 链路模板",
+                          "memory/ 双层记忆 ｜ data/ 上传与产物"], "#e8e8ea", "#555555"),
+    ]
+
+    # 手算版：与真实事故代码（sessions 消息[20]）同款排版数学
+    HAND = '''
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
+fig, ax = plt.subplots(figsize=(11, 13))
+ax.set_xlim(0, 12)
+ax.set_ylim(0, 15)
+ax.axis("off")
+X0, W, H = 0.8, 10.0, 1.85
+CX = X0 + W / 2
+rows = "TeachingAgent ｜ persona 导师注册表 ｜ 教学工具工厂\\n三层记忆 learner_store ｜ 分科 math·chinese·english·code·render\\n教师工具箱 grader / exam_template / lesson_plan"
+ax.add_patch(FancyBboxPatch((X0, 9.45), W, H, boxstyle="round,pad=0,rounding_size=0.15"))
+ax.text(CX, 9.45 + H - 0.4, "② 教学应用层 teaching/", ha="center", va="center",
+        fontsize=13.5, fontweight="bold")
+ax.text(X0 + 0.35, 9.45 + H * 0.28, rows, ha="left", va="bottom", fontsize=10.5,
+        linespacing=2.2)
+'''
+
+    def _exec(self, code):
+        """在进程内跑绘图代码（render_handler 走子进程，测不到 artist，故此处直跑）。"""
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        from luna_agent.teaching.render import _LAYER_HELPER_SRC
+
+        plt.close("all")
+        ns = {"__name__": "plot_probe"}
+        exec(
+            "import matplotlib\nmatplotlib.use('Agg')\nimport matplotlib.pyplot as plt\n"
+            # 字体必须与生产包装模板一致：换字体就会换文字宽度，几何断言随之失真
+            "plt.rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei',"
+            " 'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'PingFang SC',"
+            " 'Arial Unicode MS', 'DejaVu Sans']\n"
+            "plt.rcParams['axes.unicode_minus'] = False\n"
+            "import numpy as np\n" + _LAYER_HELPER_SRC + "\n" + code,
+            ns,
+        )
+        return plt.gcf(), ns
+
+    def _texts(self, fig, ax):
+        """所有可见文字的 (文本, 数据坐标 bbox)。"""
+        fig.canvas.draw()
+        rend = fig.canvas.get_renderer()
+        inv = ax.transData.inverted()
+        out = []
+        for t in ax.texts:
+            if not t.get_text().strip():
+                continue
+            bb = t.get_window_extent(renderer=rend)
+            (x0, y0), (x1, y1) = inv.transform([[bb.x0, bb.y0], [bb.x1, bb.y1]])
+            out.append((t.get_text(), (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))))
+        return out
+
+    @staticmethod
+    def _overlaps(items):
+        hits = []
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = items[i][1], items[j][1]
+                ox = min(ax1, bx1) - max(ax0, bx0)
+                oy = min(ay1, by1) - max(ay0, by0)
+                if ox > 0 and oy > 0:
+                    hits.append((items[i][0], items[j][0], ox, oy))
+        return hits
+
+    def _layer_code(self):
+        spec = ",\n    ".join(
+            "(" + repr(t) + ", [" + ", ".join(repr(r) for r in rws) + "], "
+            + repr(f) + ", " + repr(e) + ")"
+            for t, rws, f, e in self.LAYERS)
+        return (
+            "fig, ax = plt.subplots(figsize=(11, 13))\n"
+            "boxes = layer_stack(ax, [\n    " + spec + ",\n], "
+            "arrow_labels=['CLI 参数 / HTTP + SSE', 'chat() 调用', '装配注入', '配置 / 知识库'], "
+            "width_pt=760.0)\n"
+        )
+
+    # ---- 模板契约 ----
+
+    def test_helper_source_is_safe_for_template_format(self):
+        """原语源码要拼进渲染模板过 .format()，出现花括号会把模板打崩。"""
+        from luna_agent.teaching.render import _LAYER_HELPER_SRC
+
+        assert "{" not in _LAYER_HELPER_SRC and "}" not in _LAYER_HELPER_SRC
+
+    # ---- 核心不变量 ----
+
+    def test_five_layers_have_no_text_overlap(self):
+        fig, ns = self._exec(self._layer_code())
+        hits = self._overlaps(self._texts(fig, ns["ax"]))
+        assert not hits, "标题/正文重叠：\n" + "\n".join(
+            f"  {a[:24]!r} ⨯ {b[:24]!r}  {ox:.2f}×{oy:.2f}" for a, b, ox, oy in hits)
+
+    def test_each_layer_text_sits_inside_its_own_box(self):
+        fig, ns = self._exec(self._layer_code())
+        got = dict(self._texts(fig, ns["ax"]))
+        for idx, (title, rows, _, _) in enumerate(self.LAYERS):
+            bx, by, bw, bh = ns["boxes"][idx]
+            for label in [title] + list(rows):
+                x0, y0, x1, y1 = got[label]
+                assert bx - 0.01 <= x0 and x1 <= bx + bw + 0.01, f"{label!r} 横向出框"
+                assert by - 0.01 <= y0 and y1 <= by + bh + 0.01, f"{label!r} 纵向出框"
+
+    def test_text_never_leaves_the_canvas(self):
+        """画布必须按内容算出来——否则长标题会被裁掉半截。"""
+        fig, ns = self._exec(self._layer_code())
+        x_lo, x_hi = ns["ax"].get_xlim()
+        y_lo, y_hi = ns["ax"].get_ylim()
+        for txt, (x0, y0, x1, y1) in self._texts(fig, ns["ax"]):
+            assert x_lo - 0.01 <= x0 and x1 <= x_hi + 0.01, f"{txt!r} 越出画布横向"
+            assert y_lo - 0.01 <= y0 and y1 <= y_hi + 0.01, f"{txt!r} 越出画布纵向"
+
+    # ---- 结构与返回值 ----
+
+    def test_boxes_are_returned_top_to_bottom(self):
+        fig, ns = self._exec(self._layer_code())
+        tops = [y + h for _, y, _, h in ns["boxes"]]
+        assert len(tops) == len(self.LAYERS)
+        assert tops == sorted(tops, reverse=True), "返回顺序必须是自上而下"
+
+    def test_more_rows_get_a_taller_box(self):
+        """框高必须由行数算出：3 行的层要比 2 行的层高。"""
+        fig, ns = self._exec(self._layer_code())
+        heights = [h for _, _, _, h in ns["boxes"]]
+        assert heights[1] > heights[0], "3 行层的框没有比 2 行层高"
+        assert abs(heights[0] - heights[3]) < 1e-6, "行数相同的层高应一致"
+
+    def test_rows_keep_reading_order(self):
+        """第 0 行在最上——行序反了读起来就是错的（本原语初版就踩过）。"""
+        fig, ns = self._exec(self._layer_code())
+        got = dict(self._texts(fig, ns["ax"]))
+        rows = self.LAYERS[1][1]
+        ys = [got[r][3] for r in rows]
+        assert ys == sorted(ys, reverse=True), f"正文行序反了: {ys}"
+
+    def test_arrow_labels_land_between_layers(self):
+        fig, ns = self._exec(self._layer_code())
+        got = dict(self._texts(fig, ns["ax"]))
+        gap_low = ns["boxes"][1][1] + ns["boxes"][1][3]
+        gap_high = ns["boxes"][0][1]
+        y0, y1 = got["CLI 参数 / HTTP + SSE"][1], got["CLI 参数 / HTTP + SSE"][3]
+        assert gap_low <= y0 and y1 <= gap_high, "箭头标签没落在两层之间的空隙"
+
+    # ---- 反证：测量装置必须能分辨好坏 ----
+
+    def test_hand_computed_layout_still_overlaps(self):
+        """手算排版（真实事故同款数学）必须被测出重叠——否则上面的断言是空转。"""
+        fig, ns = self._exec(self.HAND)
+        hits = self._overlaps(self._texts(fig, ns["ax"]))
+        assert hits, "手算排版竟测不出重叠，说明测量装置失效"
+        assert any(a.startswith("②") for a, _, _, _ in hits), f"重叠的不是标题与正文: {hits}"
+
+
+class TestRenderSourceIsKept:
+    """出图时把绘图源码落在 PNG 旁（v2.30）。
+
+    两次绘图事故都取不到当时的代码——会话是滚动 autosave（事后被新会话覆盖），
+    日志只记 edit/run/memory_save。没有代码就无法回放、无法照原样改，只能重画。
+    """
+
+    CODE = "import matplotlib.pyplot as plt\nplt.plot([3, 1, 2])\nplt.title('probe')\n"
+
+    def test_source_saved_next_to_png(self, tmp_path):
+        gdir = tmp_path / "g"
+        result = render_handler({"code": self.CODE}, generated_dir=str(gdir))
+        assert result.startswith("[render] 已生成图像"), result
+        pngs = sorted(gdir.glob("*.png"))
+        assert len(pngs) == 1, sorted(x.name for x in gdir.iterdir())
+        src = pngs[0].with_suffix(".py")
+        assert src.is_file(), f"PNG 旁没有源码文件：{sorted(x.name for x in gdir.iterdir())}"
+        # render_handler 会 strip 代码，落档的是**实际被执行**的那份（去掉首尾空行）
+        assert src.read_text(encoding="utf-8") == self.CODE.strip(), "落档的源码与执行的不一致"
+
+    def test_relative_generated_dir_is_absolutized(self, tmp_path, monkeypatch):
+        """子进程 cwd 是临时目录：相对产物目录必须绝对化，否则报没头没尾的 FileNotFoundError。"""
+        monkeypatch.chdir(tmp_path)
+        result = render_handler({"code": self.CODE}, generated_dir="out")
+        assert result.startswith("[render] 已生成图像"), result
+        assert list((tmp_path / "out").glob("*.png")), "相对产物目录下没有图"
+
+    def test_no_source_file_for_pure_image_display(self, tmp_path):
+        """纯展示图片（只有 image_path）不该落空源码。"""
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        (proj / "a.png").write_bytes(
+            bytes([137, 80, 78, 71, 13, 10, 26, 10]) + b"0" * 64)
+        gdir = tmp_path / "g"
+        result = render_handler({"image_path": "a.png"}, generated_dir=str(gdir),
+                                project_root=str(proj))
+        assert result.startswith("[render] 已展示图片"), result
+        assert list(gdir.glob("*.py")) == [], "纯展示路径不该产生源码文件"

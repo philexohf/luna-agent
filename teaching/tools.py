@@ -667,7 +667,9 @@ def make_teaching_tools(
             "ax.annotate(arrowprops=dict(arrowstyle='->'))——plt.Line2D 不吃 arrowstyle 参数；"
             "②画布是白底，不要用白色/极浅色画线或写文字（会看不见），对比色一律用深色；"
             "③不要写 class 定义或子类（安全白名单会拒 dunder 调用），直接用现成图元类传参；"
-            "④结构示意图的框内文字按「标题贴上沿、正文贴下沿」分两区，别手算坐标硬贴（易重叠）。"
+            "④分层/架构图一律用内置 layer_stack() 原语：框高由「标题带 + 行数」算出，"
+            "标题与正文按构造不重叠（手算坐标必然压字——实测 5 层全撞）；它返回各层 bbox，"
+            "连线也用返回值锚定。"
             f"代码上限 {_render_limit} 字符，超限会被拒绝。",
             parameters={
                 "code": {"type": "string", "description": "matplotlib/cv2 绘图代码（Python，无需 plt.savefig，自动保存；image_path 提供时可省略）", "optional": True},

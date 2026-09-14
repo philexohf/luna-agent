@@ -13,6 +13,20 @@ from luna_agent.engine import messages as msg_mod
 from luna_agent.engine.uploads import (
     ALLOWED_EXTS, IMAGE_EXTS, image_data_url, save_upload,
 )
+import luna_agent.teaching.agent as agent_mod  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolate_agent_root(tmp_path, monkeypatch):
+    """agent_root() 默认是全局包根——隔离到临时目录，避免测试污染真实数据。
+
+    2026-09-14 修：本文件此前只覆盖 project_root，但**运行时数据（会话 autosave、L1 traces、
+    快照）全部以 agent_root（包根）为基准落盘**，project_root 覆盖不到它（见
+    teaching/agent.py:121「运行时数据固定落在智能体包根」）。后果：跑一次本文件就在真实
+    `sessions/` 与 `memory/learner/` 留下 autosave + trace（内含 `data:image/png;base64,AAAA`
+    假图与「看这张图」），真实会话恢复时读到这些垃圾 → 模型对着 `[图片]` 占位说「读不到图」。
+    """
+    monkeypatch.setattr(agent_mod, "agent_root", lambda: str(tmp_path / "agent_root"))
 
 
 def _mk_agent(tmp_path, monkeypatch):
