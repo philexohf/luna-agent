@@ -66,6 +66,8 @@ export interface ChainTemplateRow {
   steps: number
   source: 'builtin' | 'user'
   error?: string
+  /** 教学规则（R1~R4）违规说明；空/缺省 = 通过。存量违规链路只靠它才看得见。 */
+  issues?: string[]
 }
 
 export interface ChainStepPreview {
@@ -90,6 +92,8 @@ export interface ChainPreview {
   entry: string
   warnings: string[]
   missing_tools: string[]
+  /** 教学规则（R1~R4）违规说明 —— 非空则确认导入会被后端拒绝。 */
+  issues: string[]
   steps: ChainStepPreview[]
 }
 
@@ -186,7 +190,7 @@ export const endpoints = {
       preview?: ChainPreview
     }>('/api/chain/import', { name, yaml }),
   chainImportConfirm: (name: string, yaml: string) =>
-    apiPost<{ ok: boolean; error?: string; name?: string }>('/api/chain/import/confirm', { name, yaml }),
+    apiPost<{ ok: boolean; error?: string; name?: string; issues?: string[] }>('/api/chain/import/confirm', { name, yaml }),
   chainDelete: (name: string) =>
     api<{ ok: boolean; error?: string }>(`/api/chain/templates/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 

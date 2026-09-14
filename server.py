@@ -31,6 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from luna_agent.teaching.agent import TeachingAgent
+from luna_agent.teaching.chain_rules import validate_chain
 from luna_agent.engine.auth import (
     AuthModeError,
     RateLimiter,
@@ -1843,7 +1844,8 @@ def _list_chain_dir(d: Path, source: str, templates: list[dict]) -> None:
         try:
             c = load_chain_yaml(p)
             templates.append({"name": p.stem, "id": c.id, "subject": c.subject,
-                              "steps": len(c.steps), "source": source})
+                              "steps": len(c.steps), "source": source,
+                              "issues": validate_chain(c)})
         except ChainError as e:
             templates.append({"name": p.stem, "id": None, "source": source, "error": str(e)})
 
@@ -1901,6 +1903,8 @@ def chain_import_preview(req: ChainImportRequest) -> dict:
         return {"ok": False, "error": f"id「{chain.id}」与 name「{req.name}」不一致，请保持一致"}
     known = frozenset(get_agent().tool_map)
     missing = sorted({t for s in chain.steps.values() for t in (s.tools or [])} - known)
+    # 教学规则（拒绝级）：结构过了不等于能上好一节课 —— 见 teaching/chain_rules.py
+    issues = validate_chain(chain)
     exists = (_user_chains_dir() / f"{req.name}.yaml").is_file()
     conflict_builtin = (_builtin_chains_dir() / f"{req.name}.yaml").is_file()
     return {
@@ -1913,6 +1917,7 @@ def chain_import_preview(req: ChainImportRequest) -> dict:
             "entry": chain.entry,
             "warnings": chain.warnings,
             "missing_tools": missing,
+            "issues": issues,
             "steps": [
                 {
                     "id": s.id, "step": s.step, "tools": s.tools, "prompt": s.prompt,
@@ -1942,6 +1947,14 @@ def chain_import_confirm(req: ChainImportRequest) -> dict:
         return {"ok": False, "error": str(e)}
     if chain.id != req.name:
         return {"ok": False, "error": f"id「{chain.id}」与 name「{req.name}」不一致，请保持一致"}
+    issues = validate_chain(chain)
+    if issues:
+        return {
+            "ok": False,
+            "error": "教学规则校验未通过，已拒绝导入（每条都对应一次实测事故）：\n"
+                     + "\n".join(f"  {i}" for i in issues),
+            "issues": issues,
+        }
     chains_dir = _user_chains_dir()
     target = chains_dir / f"{req.name}.yaml"
     tmp = chains_dir / f"{req.name}.yaml.tmp-{uuid.uuid4().hex[:8]}"

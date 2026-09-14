@@ -114,6 +114,8 @@ def test_chain_templates_endpoint_lists_templates(monkeypatch):
     assert all(t.get("error") is None for t in resp["templates"])  # 模板永不腐化
 
 
+# 导入样例：必须是**合规链** —— 导入确认现在会跑 teaching/chain_rules.py 的 R1~R4，
+# 不合规一律拒绝（这个样例以前缺 s1 的 on_fail，正好踩中 R3，去掉它测试会立刻翻红）。
 SAMPLE_YAML = """id: my-drill
 name: 我的练习
 subject: 数学
@@ -128,6 +130,7 @@ steps:
       wrong: s2
     timeout_s: 60
     on_timeout: s2
+    on_fail: s2
     prompt: |-
       出题并等待作答。
   - id: s2

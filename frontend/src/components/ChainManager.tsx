@@ -110,6 +110,11 @@ export function ChainManager() {
                 <Tag color={r.source === 'builtin' ? 'geekblue' : 'purple'}>
                   {r.source === 'builtin' ? '内置' : '用户'}
                 </Tag>
+                {!!r.issues?.length && (
+                  <Tag color="red" title={r.issues.join('\n')}>
+                    规则 ×{r.issues.length}
+                  </Tag>
+                )}
               </Space>
             ),
           },
@@ -147,8 +152,13 @@ export function ChainManager() {
           },
         ]}
       />
-      {rows.some((t) => t.error) && (
-        <Alert className="mt-2" type="warning" showIcon message="存在解析失败的模板（红色标出），不会被激活。" />
+      {rows.some((t) => t.error || t.issues?.length) && (
+        <Alert
+          className="mt-2"
+          type="warning"
+          showIcon
+          message="标记说明：红色名字 = 解析失败（不会被激活）；「规则 ×n」= 违反教学规则 R1~R4（鼠标悬停看详情）——导入同内容会被拒绝，存量需改 YAML 后重新导入。"
+        />
       )}
 
       <div className="mt-4 border-t border-border pt-3">
@@ -207,6 +217,21 @@ export function ChainManager() {
               message={`声明了未注册工具: ${preview.missing_tools.join('、')}——这些步骤将拿不到对应工具。`}
             />
           )}
+          {preview.issues.length > 0 && (
+            <Alert
+              className="mb-2"
+              type="error"
+              showIcon
+              message="违反教学规则，确认导入会被拒绝（改完 YAML 再导入）："
+              description={
+                <ul className="m-0 pl-4">
+                  {preview.issues.map((i) => (
+                    <li key={i}>{i}</li>
+                  ))}
+                </ul>
+              }
+            />
+          )}
           {preview.warnings.length > 0 && (
             <Alert className="mb-2" type="info" showIcon message={preview.warnings.join('；')} />
           )}
@@ -249,7 +274,7 @@ export function ChainManager() {
             className="mt-2"
             type="primary"
             onClick={() => void doConfirm()}
-            disabled={meta.conflict_builtin}
+            disabled={meta.conflict_builtin || preview.issues.length > 0}
           >
             {meta.exists ? '确认导入（覆盖）' : '确认导入'}
           </Button>
