@@ -258,12 +258,17 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
       .then((d) => {
         setMode(d.mode === 'casual' ? 'casual' : 'teaching')
         if (d.mode === 'casual') {
-          message.info('已切换到聊天模式：不写入学习库，教学工具已隐藏')
+          message.info(
+            d.chain_cleared
+              ? '已切换到聊天模式：这次对话不写进学情，也不会出题考你；教学链路已退出'
+              : '已切换到聊天模式：这次对话不写进学情，也不会出题考你',
+          )
         } else {
-          message.success('已切换到学习模式：学习库写入恢复，教学工具可见')
+          message.success('已切换到学习模式：学情恢复记录，导师会出题考察')
         }
         qc.invalidateQueries({ queryKey: ['info'] })
         qc.invalidateQueries({ queryKey: ['state'] })
+        qc.invalidateQueries({ queryKey: ['chainStatus'] })
       })
       .catch((e) => {
         setMode(prev)
@@ -502,12 +507,15 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
       )}
 
       {/* 聊天模式提示条（2026-09-14）：静默「不记录」比「记错了」更难被发现——
-          这个提示条是设计的一部分，不是装饰，别为了整洁删掉。 */}
+          这个提示条是设计的一部分，不是装饰，别为了整洁删掉。
+          2026-09-14 文案修订：原句「教学工具已隐藏」**不属实**（当时出题/提问工具仍可见），
+          且术语三套并存（学习库/学情/学习记录）、混入内部名词（画像/教法卡）。
+          现改为承诺式，并统一用「学情」。 */}
       {mode === 'casual' && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-border bg-panel px-4 py-1.5 text-xs text-dim">
           <span className="font-bold text-accent">聊天模式</span>
-          <span>不写入学习库：画像 / 错题本 / 测验 / 学习路径 / 教法卡都不会变，教学工具已隐藏。</span>
-          <span>想继续学习就切回「学习」。</span>
+          <span>随便聊 —— 不考你、不催你学，这次对话也不会写进学情。</span>
+          <span>想记录学情就切回「学习」。</span>
         </div>
       )}
 
@@ -530,7 +538,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
             busy
               ? '当前任务进行中，回车排队…'
               : mode === 'casual'
-                ? '随便聊聊，不会写入学习记录…'
+                ? '随便聊聊，不会写进学情…'
                 : '问我任何问题…'
           }
           aria-label="消息输入"

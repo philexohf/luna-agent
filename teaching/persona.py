@@ -197,11 +197,18 @@ def list_personas(prompts_dir: str, imported_dir: str | None = None) -> tuple[di
     return registry, errors
 
 
-def format_persona_block(manifest: PersonaManifest) -> str:
-    """manifest → 可注入 system prompt 的「当前人格」段。"""
+def format_persona_block(manifest: PersonaManifest, tools: list[str] | None = None) -> str:
+    """manifest → 可注入 system prompt 的「当前人格」段。
+
+    tools：**生效**工具集（会话模式 / 阶段只读 / 可用性 / 链路环节四层过滤后的结果）。
+    不传则退回 manifest 声明的原始清单 —— 但那样在 casual 下会把已隐藏的写库工具
+    照旧广告出去（实测广告 7 个不可见工具），等于提示模型调用看不见的工具。
+    调用方（teaching/agent.py）一律传生效集。
+    """
     head = f"## 当前人格：{manifest.name}（{manifest.role}）"
     parts = [f"{manifest.tagline}。", manifest.body]
-    if manifest.tools:
-        note = "工具白名单：" + " / ".join(manifest.tools) + "（阶段只读规则仍然生效）"
+    effective = list(manifest.tools) if tools is None else list(tools)
+    if effective:
+        note = "工具白名单：" + " / ".join(effective) + "（已按当前模式与阶段过滤，以工具列表为准）"
         parts.append(note)
     return f"\n\n{head}\n\n" + "\n\n".join(parts)

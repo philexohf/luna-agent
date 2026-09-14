@@ -1735,6 +1735,10 @@ def set_mode(req: ModeRequest) -> dict:
     教学工具从可见集剔除，事件只落 traces/casual/。默认 teaching。
     """
     agent = get_agent()
+    # 切到 casual 会**自动卸载教学链路**（链路环节白名单可能只含被 casual 剔除的工具，
+    # 留着会让可见工具归零）。这里把它作为事实回传给前端 —— 「链路被退出了」不该是个
+    # 静默副作用，用户得知道刚才那个环节没了。
+    had_chain = agent.chain_status() is not None
     try:
         agent.set_mode(req.mode)
     except ValueError as e:
@@ -1743,6 +1747,7 @@ def set_mode(req: ModeRequest) -> dict:
         "ok": True,
         "mode": agent.mode,
         "active_tools": [t.name for t in agent.tools],
+        "chain_cleared": bool(had_chain and agent.chain_status() is None),
     }
 
 

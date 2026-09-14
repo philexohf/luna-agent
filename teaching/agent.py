@@ -7,6 +7,7 @@
 
 import json
 import os
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -40,11 +41,80 @@ from luna_agent.engine.agent import AgentCore, StepResult
 # 所以「把 aurora 改成聊天角色」挡不住污染，换成任何导师都照写。
 CASUAL_MODES = ("teaching", "casual")
 
-# casual 下从工具集剔除的「会写学习库」工具。
-# 锚点：tests/test_casual_mode.py 用 AST 从 engine/tools.py + teaching/tools.py 反推
-# 「handler 真的会写 learner_store / skill_store / memory_store 的工具」，与本集合做
-# **双向相等**断言 —— 新增写库工具忘了登记会翻红，登记了不写库的工具也会翻红。
-CASUAL_DENIED_TOOLS = frozenset({
+# ---------- 「教学法」标记：casual 注入时剥离 ----------
+#
+# prompts/system.md 是**所有导师共享的总纲**，里面混着两类内容：
+#   ① 人物底座（身份/口吻/人格纪律/安全红线）—— 闲聊模式也要
+#   ② 教学法（教学原则/出题/场景话术/记忆沉淀/阶段流程）—— 闲聊模式不要
+# 用标记把 ② 圈出来，casual 注入前剥离；teaching 原样注入。
+#
+# 标记写进 .md 用 HTML 注释（GitHub 预览时不显示），且**从不进入模型上下文**（剥离后才拼）。
+# 等价于「把 system.md 拆成两个文件」，但保住「总纲只有一份、人在一处读全文」。
+TEACHING_ONLY_OPEN = "<!-- teaching-only -->"
+TEACHING_ONLY_CLOSE = "<!-- /teaching-only -->"
+_TEACHING_ONLY_RE = re.compile(
+    re.escape(TEACHING_ONLY_OPEN) + r".*?" + re.escape(TEACHING_ONLY_CLOSE),
+    re.S,
+)
+
+
+def strip_teaching_only(text: str) -> str:
+    """剥离标记内的教学法内容，并折叠因此产生的多余空行。
+
+    宽容策略：**未闭合的 OPEN 标记不删内容**（宁可多注入也不静默丢掉人物底座），
+    闭合性由 tests/test_casual_mode.py 对 prompts/*.md 逐个断言 —— 那种配置错误
+    该在测试里翻红，不该在运行时猜。
+    """
+    if not text:
+        return text
+    out = _TEACHING_ONLY_RE.sub("", text)
+    out = re.sub(r"[ \t]+\n", "\n", out)      # 行尾残留空白
+    out = re.sub(r"\n{3,}", "\n\n", out)       # 折叠空行
+    return out
+
+
+_MARKER_ALT = re.escape(TEACHING_ONLY_OPEN) + "|" + re.escape(TEACHING_ONLY_CLOSE)
+_MARKER_RE = re.compile(_MARKER_ALT)
+_MARKER_LINE_RE = re.compile(r"^[ \t]*(?:" + _MARKER_ALT + r")[ \t]*\r?\n", re.M)
+
+
+def clear_teaching_only_markers(text: str) -> str:
+    """只去掉标记、**保留**标记内的内容（teaching 模式用）。
+
+    标记是给人读的结构信息，绝不能进模型上下文 —— 否则 prompt 里混进 HTML 注释，
+    既白占 token，又可能被模型当成一条指令去解读（实测漏过一次：teaching 的
+    system prompt 里赫然带着 `<!-- teaching-only -->`）。
+    """
+    if not text:
+        return text
+    out = _MARKER_LINE_RE.sub("", text)   # 独占一行的标记：整行删掉
+    out = _MARKER_RE.sub("", out)         # 行内标记（红线的半句）：只删注释本身
+    return re.sub(r"\n{3,}", "\n\n", out)
+
+
+def render_prompt_for_mode(text: str, mode: str) -> str:
+    """按会话模式渲染 prompt 素材 —— 两条路径都**不许**把标记漏进上下文。
+
+    casual：摘掉教学法（连同标记）。teaching：原样保留教学法，只去掉标记。
+    """
+    if mode == "casual":
+        return strip_teaching_only(text)
+    return clear_teaching_only_markers(text)
+
+
+def teaching_only_markers_balanced(text: str) -> bool:
+    """标记成对（供测试对 prompts/*.md 断言）。"""
+    return text.count(TEACHING_ONLY_OPEN) == text.count(TEACHING_ONLY_CLOSE)
+
+# ── casual 剔除集 = ①「会写学习库」+ ②「出题 / 提问考察」─────────────────────────
+# 分两个集合的理由：① 可由 AST 从 handler 源码反推（所以能双向锁死）；
+# ② 是**语义分类**、推不出来（出题工具并不写学习库），只能手工维护。
+# 过滤只读 CASUAL_DENIED_TOOLS（并集）—— 别在两处各写一遍。
+
+# ① 会写学习库的工具。锚点：tests/test_casual_mode.py 用 AST 反推
+# 「handler 真的会写 learner_store / skill_store / memory_store 的工具」，
+# 与本集合做**双向相等**断言 —— 新增写库工具忘了登记会翻红，登记了不写库的也翻红。
+CASUAL_WRITE_TOOLS = frozenset({
     "memory_save",          # → memory/<style>/learner/<uid>/（L2）与 wrong/<topic>.md
     "teaching_skill_save",  # → teaching-skills.json（最容易顺手沉淀的那个）
     "quiz_start",           # → quiz-session.json
@@ -53,15 +123,35 @@ CASUAL_DENIED_TOOLS = frozenset({
     "learning_path",        # → learning-path.json
 })
 
+# ② 出题 / 提问考察类工具（2026-09-14 补，用户选「全关」且要硬保证）。
+# 它们**不写学习库**，所以进不了 ① 的 AST 锁；但「casual 不出题、不考察」若只靠
+# _mode_prompt 的软声明，模型不遵守时没有任何结构拦得住 —— 而界面承诺的是「不考你」。
+# 故在工具层做硬保证，让承诺与实现对齐。
+#   ⚠ 教训：首版只盯「写库」这一个维度，起草时只想到 math_problem / code_quiz，
+#     漏了 chinese_quiz / english_quiz —— 对语文/英语就仍是**错误承诺**，
+#     与要修的 bug 同类。现已加 test_quiz_named_tools_are_all_gated 命名启发式兜底。
+CASUAL_TEACHING_TOOLS = frozenset({
+    "math_problem",    # 出数学题
+    "code_quiz",       # 出编程题
+    "chinese_quiz",    # 出语文题
+    "english_quiz",    # 出英语题
+    "ask_user",        # 弹选项卡 —— 是「提问考察」的载体
+})
+
+# 实际剔除集 = 两者并集（过滤只看这一个）。
+CASUAL_DENIED_TOOLS = CASUAL_WRITE_TOOLS | CASUAL_TEACHING_TOOLS
+
 # casual 下保留的工具：只读工具 + 不碰用户层的执行面（render 落 data/generated/）。
 # 此集合与 CASUAL_DENIED_TOOLS 的并集必须**恰好等于**全部工具名（tests 守）——
 # 于是「新增一个工具」会强制一次表态，而不是静默沿用旧分类。
+# 保留 math_calc / math_verify / chinese_verify / english_verify：它们是**算/判**
+# 而不是**出题**，闲聊里「我算得对吗」属正常对话，如实回答并不掉回教学流程。
 CASUAL_ALLOWED_TOOLS = frozenset({
-    "ask_user", "read", "grep", "list", "run", "edit", "write",
+    "read", "grep", "list", "run", "edit", "write",
     "rag_search", "memory_search", "todo_write", "read_upload", "render",
-    "math_calc", "math_verify", "math_problem",
-    "chinese_quiz", "chinese_verify", "english_quiz", "english_verify",
-    "code_run", "code_quiz",
+    "math_calc", "math_verify",
+    "chinese_verify", "english_verify",
+    "code_run",
 })
 
 
@@ -564,6 +654,13 @@ class TeachingAgent(AgentCore):
             return
         old_mode = self.mode
         self.mode = mode
+        # 切到 casual 时自动卸载教学链路（2026-09-14）。理由不是"整洁"，是**故障**：
+        # 链路环节的白名单来自 step.tools，而 review-srs 的 s1 白名单就是 quiz_review ——
+        # 该工具在 casual 被剔除 ⇒ 环节可见工具归零，同时注入的环节指令还在说
+        # 「本环节仅可用 quiz_review，其他调用会被拒绝」→ 模型被要求调用一个已被拒绝的工具。
+        # 与 set_style 切导师时的 clear_chain() 同路数（链路本就绑定单次流程，不属于闲聊）。
+        if mode == "casual":
+            self.clear_chain()
         self.system_prompt = self._build_system_prompt()
         self._trace_event("mode_change", f"会话模式切换 → {mode}",
                           detail={"from": old_mode, "to": mode})
@@ -657,6 +754,10 @@ class TeachingAgent(AgentCore):
             return f"\n\n# 当前阶段：{self.phase}"
         nxt = text.find("\n## ", start + 3)
         section = text[start:nxt if nxt > 0 else len(text)]
+        # phases.md 走的是本属性，**不经过 _load_persona** —— 渲染必须在这里也做一次。
+        # 漏了它的后果实测过：casual 仍注入「不直接甩答案」「链路例外：quiz 必须用
+        # ask_user」以及「可用工具：…memory_save…」；teaching 则会把标记本身注入。
+        section = render_prompt_for_mode(section, self.mode)
         return f"\n\n# 当前阶段：{self.phase}\n{section.strip()}"
 
     def _read_prompt_file(self, path: str) -> str:
@@ -677,20 +778,33 @@ class TeachingAgent(AgentCore):
         return content
 
     def _mode_prompt(self) -> str:
-        """casual 模式的系统提示段（门控 G5 的另一半：不注入教学技能文本）。
+        """casual 模式的契约段 —— **覆盖**总纲里的教学法（门控 G5 的另一半）。
 
-        技能正文里写着「用 memory_save 沉淀」「调用 quiz_*」，而 G3 已把这些工具隐藏 ——
-        注入技能会复现「要求调用看不见的工具」这个已知故障。这里明说「没有教学工具」，
-        比让模型自己发现调用失败要好。
+        为什么必须是「覆盖式」而不是「补一句」：总纲的 §教学原则（Socratic 先提问）、
+        §教学互动（必须用 ask_user 出题）、§红线（闲聊适度、主线围绕学习主题）
+        **排在前面且语气强硬**，只补一句软声明压不住（2026-09-14 实测：
+        casual 的 system prompt 里 18552→5615 字符只砍掉了技能 md，教学法整段都在，
+        用户观察到「闲聊时导师还是提问」就是这个原因）。
+
+        所以现在是两层：**结构层**用 strip_teaching_only 摘掉总纲的教学法段，
+        **声明层**用本段明确"本模式不做教学法"，两者互为兜底。
         """
         if self.mode != "casual":
             return ""
         return (
             "\n\n# 当前模式：闲聊\n\n"
-            "本轮是**闲聊模式**：不产生任何学习记录，也没有教学工具可用"
-            "（memory_save / teaching_skill_save / quiz_* / learning_path 均已隐藏）。\n"
-            "正常聊天即可 —— 不要提出「记录下来」「存进错题本」「来做个测验」，"
-            "也不要假装已经记录。若学生想开始学习，提醒他切到教学模式。"
+            "本轮是**闲聊模式**：不产生任何学习记录，也没有教学工具可用。"
+            "**写库类**（memory_save / teaching_skill_save / quiz_* / learning_path）"
+            "与**出题类**（math_problem / code_quiz / chinese_quiz / english_quiz / ask_user）"
+            "都已从你的工具列表移除 —— 你看不到它们，也不要假装调用、更不要假装已经记录。\n\n"
+            "**本模式不做教学法**（下述覆盖任何教学类规则）：\n"
+            "- 不主动提问考察、不出题、不弹选择题、不布置「下一步」——学生想聊什么就聊什么；\n"
+            "- 不把话题往学习上带，也不要求学生「先说说你的理解」；\n"
+            "- 不提出「记录下来」「存进错题本」「来做个测验」，也不要假装已经记录；\n"
+            "- 学生**主动**问知识问题仍如实、准确地回答，只是不进入教学流程。\n\n"
+            "仍然生效：当前人格与口吻、用中文回答（术语首次出现可附英文原名）、不编造、"
+            "以及阶段对工具的限制（规划=只读、执行=可写，以工具列表为准）。\n"
+            "若学生想开始学习，提醒他切到「学习模式」。"
         )
 
     def _build_system_prompt(self) -> str:
@@ -712,7 +826,10 @@ class TeachingAgent(AgentCore):
                 "检索结果会带来源文档/章节。若 rag_search 无结果，再改用 read 读源码或文档。"
             )
         profile_block = self.profile.as_prompt_block()
-        skills_block = self.skill_store.render_skills_block()
+        # L4 教学技能卡（teaching-skills.json → 「已验证有效的教法」）也是教学法，
+        # casual 不注入。G5 原先只 gate 了 _load_skills（prompts/skills/*.md），
+        # **没覆盖这里** —— 两条来源不同，漏一条就会照旧注入。
+        skills_block = "" if self.mode == "casual" else self.skill_store.render_skills_block()
         if skills_block:
             skills_block = "\n\n" + skills_block
         # 会话模式段与阶段段相邻（两者都是「当前会话状态」的性质，不是导师人格）
@@ -727,7 +844,10 @@ class TeachingAgent(AgentCore):
     def _load_style(self, style: str) -> str:
         manifest = self._persona_manifest(style)
         if manifest is not None:
-            return format_persona_block(manifest)
+            # 传**生效**工具集（四层过滤后的 self.tools），不传 manifest 声明的原始清单：
+            # 原先直接打印 manifest.tools，casual 下会把 6 个已隐藏的写库工具照旧广告出去
+            # （实测「广告 7 个但不可见」），等于提示模型去调用看不见的工具。
+            return format_persona_block(manifest, tools=[t.name for t in self.tools])
         # 兜底：人格文件缺失或解析失败。此前是**静默**的——导师变成没有性格的空壳，
         # 而失败原因只体现在 valid_styles 少一项（学生看不到、老师也看不到）。
         # 每个 style 只告警一次，避免逐轮刷屏（漏配应当被发现，不是被容忍）。
@@ -743,11 +863,14 @@ class TeachingAgent(AgentCore):
         return f"\n\n# 当前人格：{style}"
 
     def _load_persona(self, path: str | None) -> str:
-        if path:
-            return self._read_prompt_file(path).strip()
+        """总纲文本；casual 模式下剥离其中的「教学法」段（见 strip_teaching_only）。
+
+        剥离放在这里（而不是 _build_system_prompt）的理由：本方法的名字就是
+        「装载总纲」，按会话模式给出该给的正文是它的职责；缓存的原始文本不受影响。
+        """
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        default = os.path.join(here, "prompts", "system.md")
-        return self._read_prompt_file(default).strip()
+        target = path or os.path.join(here, "prompts", "system.md")
+        return render_prompt_for_mode(self._read_prompt_file(target), self.mode).strip()
 
     def _load_skills(self, style: str) -> str:
         """按当前导师的绑定技能清单，把对应技能指令注入 system prompt。
