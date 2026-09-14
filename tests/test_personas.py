@@ -283,6 +283,39 @@ class TestDegradationIsLoud:
         assert "__no_such_mentor__" in str(hits[0].getMessage())
 
 
+class TestSubjectToolsAreDeclared:
+    """持有某学科工具 → 人格正文必须声明该学科（2026-09-14 新增）。
+
+    成因：`artemis` 的 `math_*` 是修「技能文件要求调用、导师白名单却没有」那个 bug 时
+    补上的（`CHANGELOG` v2.26「给阿尔忒弥斯补 math_*（科学要算数）」），**补了工具没补人格**——
+    实测它的正文一条都没提数学。同类风险：`luna`（编程）持 `math_*` 靠的是正文那句
+    「理科通用：代码里很多逻辑本就是数学的实现」（同一轮补上因果）。
+
+    「有工具但模型不知道自己该用」是**静默的**：`test_tools_required_by_bound_skills_are_visible`
+    只保证「技能要求的工具拿得到」，不保证「拿了工具的人知道要用」。所以这里机械钉住。
+    判据刻意宽松（词根任一命中即可）——它是**底线**，不是精确断言。
+    """
+
+    DECLARATIONS = {
+        "math": ("数学", "数理", "算数", "计算"),
+        "chinese": ("语文", "文言", "诗", "写作"),
+        "english": ("英语", "英文", "词源"),
+    }
+
+    def test_each_subject_tool_family_is_declared_in_body(self):
+        reg, _ = _registry()
+        offenders: dict[str, list[str]] = {}
+        for pid, m in reg.items():
+            families = {t.split("_")[0] for t in m.tools} & set(self.DECLARATIONS)
+            for fam in sorted(families):
+                if not any(w in m.body for w in self.DECLARATIONS[fam]):
+                    offenders.setdefault(pid, []).append(fam)
+        assert not offenders, (
+            "这些导师拿到了学科工具，但人格正文没有任何该学科的声明（模型不会主动用）"
+            f"——补正文，或摘掉工具：{offenders}"
+        )
+
+
 class TestMythologyClaims:
     """神话口径守卫（2026-09-14 新增）。
 

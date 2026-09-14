@@ -4,16 +4,17 @@
 
 > 独立运行的通用 LLM 教学助手：面向任意代码项目或学科，讲解概念、逐行读代码、诊断训练问题、出题测验、修改代码、沉淀经验。教学场景中替代 AI 编程助手和办公智能体，安全标准对齐商业产品。
 >
-> **当前版本 v2.28**（2026-09-01）。
+> **当前版本 v2.31**（2026-09-14）。
 
 ## 特性一览
 
-- **6 位导师人格**：独立档案与记忆，前端自动发现、可导入自定义模板
+- **6 位导师人格**：一人一份 Manifest（`prompts/personas/{id}.md`），学科 / 口吻 / 工具白名单各自声明；前端自动发现、可导入自定义模板
 - **两种教学模式**：项目教学（读真实代码：架构 / 逐行 / 调试 / 修改）与学科教学（基于 RAG 知识库讲授与出题）
+- **会话模式：学习 / 聊天**（v2.31）：聊天模式**不写学习库**——画像 / 错题本 / 测验 / 学习路径都不变，教学与出题工具一并隐藏；输入栏一键切换
 - **规划 / 执行双阶段**：plan 只读摸清问题 → execute 才可运行与修改，切换有审批
 - **程序化出题判题**（治 LLM 自编题必错）：数学 sympy 精确生成与验证、语文受控题库、英语课标出题、编程代码运行判题
 - **教学工具箱**（Web `/toolbox`）：成绩分析、教案生成、考试出卷、试卷批改（客观题程序化判定 + 主观题 AI 语义判分；出卷与教案支持 docx 模板驱动）
-- **多层记忆**：导师 × 学员隔离，长记忆沉淀 + 错题本 + 学习路径 + 间隔重复复习（1/3/7/30 天）
+- **多层记忆**：L1 事件追踪 + L2 话题记忆（按导师 × 学员隔离）+ L3 学习者画像；**学情主体（画像 / 错题本 / 学习路径 / 轨迹）按学员跨导师共享**——换导师不断档；含间隔重复复习（1/3/7/30 天）
 - **RAG 知识库**：结构分块 + BM25/bge 双路召回 + RRF 融合，本地 embedding 可跑
 - **多学员账号 + 管理后台**：管理员注册学员、重置密码；`/admin` 管项目切换 / 教学链路 / 附件 / 导师模板 / 安全审计；档案与错题本跨导师共享
 - **多模态问答**：上传 PDF / Word / 图片附件随问随答，视觉模型可识图（非视觉模型自动降级）
@@ -121,7 +122,7 @@ tools: [read, grep, list]  # 可选工具白名单；缺省=不限制（仍受�
 - **思考折叠条**：模型思考过程默认收起，点击「思考中 ›」展开查看正文（随会话历史回显）
 - **附件上传**：输入框可附图片 / PDF / Word / 文本；视觉模型直接识图，非视觉模型自动降级为 `[图片]` 占位
 - 左上：会话面板（保存 / 加载 / 导出 Markdown / 删除）
-- 右上角：阶段切换（plan / execute）
+- 输入栏右侧：**会话模式**（学习 / 聊天，单按钮轮流切换）与**阶段**（规划 / 执行）控件；设置 / 附件 / 语音 / 发送 亦在此栏
 - 顶栏：教学工具箱 `/toolbox`（见下）；管理后台 `/admin`（项目切换 / 教学链路 / 上传附件 / 导师模板 / 安全审计）
 - 语音输入：Web Speech API，Chrome/Edge/Safari 可用，零后端依赖
 
@@ -247,7 +248,8 @@ luna_agent/
 │   ├── lesson_plan.py / lesson_plan_template.py / docx_util.py   # 教案：快速五段式 / docx 模板驱动
 │   ├── exam_builder.py / exam_template.py   # 出卷：程序化组装 / docx 模板驱动（100 分归一）
 │   └── grader.py / ai_grading.py / grade_analysis.py  # 客观题归一判定 / AI 语义判分 / 成绩分析
-├── chains/                  # 教学链路模板（YAML：decompose/explain/quiz/review 信号驱动迁移）
+├── chains/                  # 内置教学链路模板（YAML：decompose/explain/quiz/review 信号驱动迁移）
+├── data/chains/             # 用户导入的链路（管理后台写入；gitignored，按 --project-root 隔离）
 ├── prompts/
 │   ├── system.md            # 教学总纲（人设/原则/红线/排版纪律）
 │   ├── personas/            # 6 位导师（frontmatter 自动发现）
@@ -262,11 +264,11 @@ luna_agent/
 
 ## 扩展开发
 
-**新增导师 = 三步**：① 新建 `prompts/personas/{id}.md`（frontmatter：`name/role/tagline` 必填，`tools` 须在已知工具集内，id 与文件名一致）；② `config.yaml` 的 `mentors:` 段加一条绑定 skills；③ 运行 `python scripts/persona_eval.py --check-only` 校验（frontmatter + id 唯一性 + 白名单 + mentors 一致性）。
+**新增导师 = 三步**：① 新建 `prompts/personas/{id}.md`（frontmatter：`name/role/tagline/subject` 必填，`tools` 须在已知工具集内，id 与文件名一致）；② `config.yaml` 的 `mentors:` 段加一条绑定 skills；③ 运行 `python scripts/persona_eval.py --check-only` 校验（frontmatter + id 唯一性 + 白名单 + mentors 一致性）。
 
 **新增 provider**：`engine/llm.py` 的 `_PRESET_ROUTES` 加一行。
 
-**新增教学链路**：`chains/` 下建 YAML（内置 5 模板：project-intro / concept-lesson / drill-choice / code-debug / review-srs 可参考）。
+**新增教学链路**：内置模板在 `chains/`（5 个：project-intro / concept-lesson / drill-choice / code-debug / review-srs）；**老师自己的链路**放 `data/chains/`——管理后台「教学链路管理」粘贴 YAML → 校验并预览生效内容 → 确认导入。不会写 YAML 的老师用 `docs/老师备课卡.md` 填一页纸，再跑 `python scripts/lesson_card.py <卡片文件> --id <英文名>` 确定性生成（quiz 必绑信号 / tool 步必带 on_fail / 备课步绑检索，三条硬规则由构造保证，不依赖模型）。
 
 ## 测试与验收
 
