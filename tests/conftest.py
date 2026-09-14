@@ -24,8 +24,11 @@
     def _isolate_agent_root(tmp_path, monkeypatch):
         monkeypatch.setattr(agent_mod, "agent_root", lambda: str(tmp_path / "agent_root"))
 
-本守卫是兜底，不是替代：漏隔离的测试会在这里直接翻红并列出被写脏的文件，
+本守卫是兜底，不是替代：漏隔离的测试会在这里直接翻红并列出被写脏/被删除的文件，
 而不是静默把脏数据写进真仓库。
+
+2026-09-14 补：初版只比对「新增」与「被改动」（`set(after) - set(before)` 及其交集），
+**看不见删除**——一个删掉真实运行时文件的用例会静默通过。现已加 `removed` 维度。
 """
 
 from __future__ import annotations
@@ -67,12 +70,15 @@ def _guard_runtime_dirs():
     yield
     after = _snapshot()
     added = sorted(set(after) - set(before))
+    removed = sorted(set(before) - set(after))
     changed = sorted(k for k in set(after) & set(before) if after[k] != before[k])
-    if not (added or changed):
+    if not (added or removed or changed):
         return
     detail = []
     if added:
         detail.append("新增: " + ", ".join(added))
+    if removed:
+        detail.append("被删除: " + ", ".join(removed))
     if changed:
         detail.append("被改动: " + ", ".join(changed))
     pytest.fail(

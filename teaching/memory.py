@@ -37,7 +37,8 @@ class MemoryStore(MemoryBackend):
         """按当前 namespace + user_id 计算存储目录（双层存储，ADR #19）。
 
         导师层：memory/<namespace>/learner/<user_id>/（导师×学员个性化 L2 记忆，gitignore）；
-        导师人格档案（*-profile.md / *-story.md）在 memory/<namespace>/ 级，随仓库提交。
+        导师人格档案曾在 memory/<namespace>/ 级（随仓库提交），2026-09-14 起并入
+        docs/人物神话考据.md —— 本目录不再存放档案文件。
         空 namespace 直接拒绝——避免调用方漏设 namespace 时记忆静默串到公共区
         memory/learner/（该目录还不匹配 .gitignore 的 memory/*/learner/ 模式）。
         """

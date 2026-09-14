@@ -365,3 +365,37 @@ class TestMythologyClaims:
         """「炎帝之女」（先秦《山海经》）与「云华夫人＝西王母第二十三女」（唐代道教）
         是两套互斥血缘，同时使用就必须点明后者是后世封号。"""
         assert "后世" in self._body("yaoji")
+
+
+class TestMentorLineageEchoes:
+    """导师「谱系呼应」必须**双向**（2026-09-14 新增）。
+
+    起因：`docs/人物神话考据.md` §七 拍板「不删减任何一位的定位，改写成同源呼应」时，
+    **只改了奥斯特拉一侧**——她声明「我与欧若拉同词根」，而 `aurora.md` / `luna.md`
+    连交接关系都没写。单向声明的代价不是文案不美，是**孩子先问奥斯特拉再问欧若拉时，
+    两位导师互相矛盾**；而这类错自查看不出来，所以靠这条断言钉住。
+
+    名单以考据底账 §七 的谱系为准；**新增一条前请先把谱系写进底账**（§八.2）。
+    """
+
+    # (导师 A, A 须提到的名字, 导师 B, B 须提到的名字)
+    LINEAGE_ECHOES = [
+        ("ostara", "欧若拉", "aurora", "奥斯特拉"),
+        ("aurora", "露娜", "luna", "欧若拉"),
+    ]
+
+    def _body(self, pid: str) -> str:
+        reg, _ = _registry()
+        return reg[pid].body
+
+    @pytest.mark.parametrize("pid_a, name_b, pid_b, name_a", LINEAGE_ECHOES)
+    def test_lineage_is_echoed_on_both_sides(self, pid_a, name_b, pid_b, name_a):
+        body_a, body_b = self._body(pid_a), self._body(pid_b)
+        assert name_b in body_a, (
+            f"{pid_a}: 正文未提到「{name_b}」——单向声明会让两位导师互相矛盾"
+            f"（考据底账 §七 的谱系呼应必须两边都有名字）"
+        )
+        assert name_a in body_b, (
+            f"{pid_b}: 正文未提到「{name_a}」——单向声明会让两位导师互相矛盾"
+            f"（考据底账 §七 的谱系呼应必须两边都有名字）"
+        )

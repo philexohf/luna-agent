@@ -5,7 +5,9 @@ auth_users.json
 # 自定义导师导入（v2.14：运行时数据，不随仓库）
 imported_personas/
 
-# Runtime memory — learner data only (mentor persona profiles/stories are committed)
+# Runtime memory — learner data only
+# （六导师档案 memory/<id>/*-profile.md|*-story.md 已于 2026-09-14 并入
+#   docs/人物神话考据.md 后删除，本目录不再存放档案文件）
 memory/*/learner/
 memory/learner/
 
