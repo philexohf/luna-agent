@@ -1,12 +1,12 @@
-"""L4 教学技能层（v2.26 吸收 hermes，对1+露4 定调主项）。
+"""教学技能层（定调主项）。
 
 把「哪些教法对某学生/知识点有效」沉淀为结构化技能卡片（学生+知识点维度），
-下次会话经 L3 画像旁路自动注入——教学效果复利（hermes"记一次学一次"闭环的教学对应物）。
+下次会话经 L3 画像旁路自动注入——教学效果复利（「记一次学一次」闭环的教学对应物）。
 
 设计（compose 而非 rewrite）：
   - 独立 JSON 存储（memory/learner/{user_id}/teaching-skills.json），不重构既有 L1-L3；
-  - 生命周期纯时间戳（active → stale → archived，无 LLM）——露4 状态接口前置落地，
-    curator 策展（LLM 评审）后置（阶段 B）；
+  - 生命周期纯时间戳（active → stale → archived，无 LLM）——状态接口前置落地，
+    curator 策展（LLM 判定）后置（阶段 B）；
   - 命中计数：注入后模型引用对应技能时 hit_skill() 更新 last_hit_at，衰减据此推进。
 """
 
@@ -87,7 +87,7 @@ class TeachingSkillStore:
                 return
 
     def _advance_states(self) -> None:
-        """纯时间戳衰减推进（露4 生命周期接口；无 LLM）。"""
+        """纯时间戳衰减推进（生命周期接口；无 LLM）。"""
         now = time.time()
         changed = False
         for card in self._data["skills"]:

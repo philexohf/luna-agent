@@ -4,7 +4,7 @@ import { endpoints } from '../api/endpoints'
 import { setToken } from '../api/client'
 import { useAuthStore } from '../store/auth'
 
-/** 登录/注册遮罩（v2.16 多学员）：登录 → 存 token → 关遮罩；无管理员时注册入口。
+/** 登录/注册遮罩（多学员）：登录 → 存 token → 关遮罩；无管理员时注册入口。
  *  显示与否由 auth store 的 showLogin 控制（401 联动 / 初始探测）。 */
 export function LoginOverlay() {
   const { showLogin, setShowLogin, setSession, loginErr, setLoginErr } = useAuthStore()
@@ -46,7 +46,7 @@ export function LoginOverlay() {
   const checkAdmin = async () => {
     try {
       const r = await fetch('/api/users')
-      // v2.16 修复：200 且 admin 为空 = 尚无管理员可注册；
+      // 修复：200 且 admin 为空 = 尚无管理员可注册；
       // 401（已有管理员+未带 token）/403（非管理员）都不可注册
       if (r.status === 200) {
         const d = (await r.json()) as { admin: string }

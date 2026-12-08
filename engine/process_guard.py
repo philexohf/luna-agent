@@ -2,7 +2,7 @@
 
 通用引擎能力（领域无关）：渲染/代码执行等 subprocess 隔离场景共用，
 防止 `numpy.zeros((10**9, 10**9))` 类瞬时大分配 OOM 宿主（timeout 只防死循环，
-不防瞬时分配——审核 P2）。非 Windows 平台为 no-op（POSIX 后续可接
+不防瞬时分配）。非 Windows 平台为 no-op（POSIX 后续可接
 resource.setrlimit / 容器）。
 """
 
@@ -93,7 +93,7 @@ def terminate_job_tree(proc: Any) -> None:
 
 
 def release_process_handle(proc: Any) -> None:
-    """主动释放挂载的 Job 句柄（v2.26 评审 P2-3）。
+    """主动释放挂载的 Job 句柄。
 
     进程已退出但 Job 句柄仍存活时，Job 对已死进程的引用会滞留其 cwd 目录句柄，
     导致 TemporaryDirectory 清理 rmtree 报 WinError 32（%TEMP% 泄漏）。调用方在

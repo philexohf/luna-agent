@@ -1,10 +1,10 @@
 @import "tailwindcss";
 
-/* ── 露娜主题系统（v2.16）：CSS 变量 = 唯一事实源 ──
+/* ── 露娜主题系统：CSS 变量 = 唯一事实源 ──
    Tailwind 自由区用 var(--color-*) 映射 utility；AntD 组件经
    src/lib/theme.ts 的 antdTokens() 从同一组变量生成 token。
    七主题：moon（月夜）/ dawn（晨曦）/ plain（简约）+ 四女神
-   （artemis 阿尔忒弥斯 / ishtar 伊什塔尔 / ostara 奥斯塔拉 / yaoji 瑶姬，v2.27）。
+   （artemis 阿尔忒弥斯 / ishtar 伊什塔尔 / ostara 奥斯塔拉 / yaoji 瑶姬）。
    主题切换 = html[data-theme] 换类，仅此一处。 */
 
 :root,
@@ -52,7 +52,7 @@ html[data-theme="plain"] {
   --warn: #b45309;
 }
 
-/* ── 四女神主题（v2.27）：阿尔忒弥斯/伊什塔尔/奥斯塔拉/瑶姬——每套一套色系+配套背景图 ── */
+/* ── 四女神主题：阿尔忒弥斯/伊什塔尔/奥斯塔拉/瑶姬——每套一套色系+配套背景图 ── */
 
 html[data-theme="artemis"] {
   --bg: #0c1220;        /* 寒冬：暗夜冰蓝底 */
@@ -125,7 +125,7 @@ body {
   font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
 }
 
-/* ── 背景图案层（v2.16 对齐旧版 bgLayer）：固定覆盖、不拦截交互，
+/* ── 背景图案层：固定覆盖、不拦截交互，
    主体内容 #root 置于其上；透明度由 --bg-opacity 控制 ── */
 body::before {
   content: "";
@@ -155,7 +155,7 @@ body::before {
   --color-accent: var(--accent);
 }
 
-/* 用户气泡染色（v2.27）：颜色与不透明度逐主题可调——缺省 accent/25%（各主题现况），
+/* 用户气泡染色：颜色与不透明度逐主题可调——缺省 accent/25%（各主题现况），
    花信覆写为深绿/50%。@supports 兜底对齐 Tailwind 现有 bg-accent/N 模式。 */
 .bubble-user-bg {
   background-color: var(--bubble-user, var(--accent));
@@ -164,17 +164,17 @@ body::before {
   }
 }
 
-/* 用户气泡文字色（v2.27）：深底气泡（如花信深绿）需配浅字，缺省=主题文字色 */
+/* 用户气泡文字色：深底气泡（如花信深绿）需配浅字，缺省=主题文字色 */
 .bubble-user-text {
   color: var(--bubble-user-text, var(--text));
 }
 
-/* 花信头部控件白底（v2.27）：导师下拉框等 AntD 控件底色改 --control，与自定义控件一致 */
+/* 花信头部控件白底：导师下拉框等 AntD 控件底色改 --control，与自定义控件一致 */
 html[data-theme="ostara"] .ant-select .ant-select-selector {
   background-color: var(--control);
 }
 
-/* ── 标题炫光（v2.16 对齐旧版）：渐变文字流光 + ✦ 呼吸 ── */
+/* ── 标题炫光：渐变文字流光 + ✦ 呼吸 ── */
 .luna-title {
   font-size: 18px;
   font-weight: 800;
@@ -200,7 +200,7 @@ html[data-theme="ostara"] .ant-select .ant-select-selector {
   50% { opacity: 0.3; }
 }
 
-/* ── 阶段颜色逻辑（v2.16）：规划黄 / 执行绿——按主题自适应（浅色主题用深色变体） ── */
+/* ── 阶段颜色逻辑：规划黄 / 执行绿——按主题自适应（浅色主题用深色变体） ── */
 .phase-seg-plan .ant-segmented-item-selected { color: var(--plan); }
 .phase-seg-execute .ant-segmented-item-selected { color: var(--execute); }
 .phase-plan .ant-input:focus,
@@ -224,10 +224,10 @@ html[data-theme="ostara"] .ant-select .ant-select-selector {
 .luna-note-err { color: var(--err); }
 .luna-note-warn { color: var(--warn); }
 
-/* ── 消息正文排版（v2.16）：横线弱化（段落缩进已回退） ── */
+/* ── 消息正文排版：横线弱化（段落缩进已回退） ── */
 .break-words hr { border: none; border-top: 1px solid var(--border); opacity: 0.5; margin: 1em auto; width: 50%; }
 
-/* ── 中文框线图解（v2.16）：CJK 双宽 + 框线单宽，用 NSimSim/SimSun 才能列对齐 ── */
+/* ── 中文框线图解：CJK 双宽 + 框线单宽，用 NSimSim/SimSun 才能列对齐 ── */
 .break-words pre code.code-diagram {
   font-family: "NSimSun", "SimSun", "Noto Sans Mono CJK SC", monospace;
   font-size: 12px;

@@ -1,4 +1,4 @@
-"""教学装配层（Phase B P4，2026-08-19）——TeachingAgent = engine.AgentCore + 教学插件装配。
+"""教学装配层——TeachingAgent = engine.AgentCore + 教学插件装配。
 
 引擎主循环/工具执行/流程编排在 engine/agent.py（AgentCore，零教学词）；
 本模块负责教学装配：persona/风格、记忆/画像、系统提示构建、阶段语义（plan/execute）、
@@ -19,7 +19,7 @@ from luna_agent.engine.events import Event, EventType
 from luna_agent.engine.messages import content_text
 from .learner_store import LearnerStore, migrate_legacy_memory, safe_name
 from .memory import MemoryStore
-from .memory_v2 import LearnerProfile, TraceEvent, TraceWriter
+from .memory_layers import LearnerProfile, TraceEvent, TraceWriter
 from .teaching_skill import TeachingSkillStore
 from .persona import ManifestError, PersonaManifest, format_persona_block, list_personas, parse_persona
 from luna_agent.engine.rag import KnowledgeBase, iter_rag_docs
@@ -27,7 +27,7 @@ from luna_agent.engine.safety import SafetyPolicy
 from .session import create_session_manager, migrate_legacy_sessions
 from luna_agent.engine.snapshot import SnapshotManager
 from luna_agent.engine.state import AgentState, TaskStateMachine
-from .tools import TodoList, Tool, make_tools  # 组合工厂（通用+教学，P7 正典位置）
+from .tools import TodoList, Tool, make_tools  # 组合工厂（通用+教学）
 from luna_agent.engine.agent import AgentCore, StepResult
 
 
@@ -232,7 +232,7 @@ class TeachingAgent(AgentCore):
             log_level=log_cfg.get("level", "INFO"),
             log_enabled=bool(log_cfg.get("enabled", True)),
         )
-        # aux 模型路由（v2.26 对2）：压缩等后台任务可用弱模型（配置 context.compression.aux_model）
+        # aux 模型路由：压缩等后台任务可用弱模型（配置 context.compression.aux_model）
         _aux_model = self.config.get("context").get("compression").get("aux_model") or None
         self._compressor = (
             ContextCompressor(self.llm, aux_model=_aux_model) if self.compression_enabled else None
@@ -246,7 +246,7 @@ class TeachingAgent(AgentCore):
         self._confirm_callback = confirm_callback or self._default_confirm
         self._ask_callback = ask_callback or self._default_ask
 
-        # 会话持久化（v2.4）：保存/恢复完整教学对话；后端可切换（file 默认 / sqlite 多实例）
+        # 会话持久化：保存/恢复完整教学对话；后端可切换（file 默认 / sqlite 多实例）
         session_cfg = cfg.get("session").to_dict()
         self._session_mgr = create_session_manager(
             self.agent_root,
@@ -291,7 +291,7 @@ class TeachingAgent(AgentCore):
         user_learner_dir = os.path.join(self.agent_root, "memory", "learner", safe_name(self.user_id))
         self.tracer = TraceWriter(user_learner_dir, user_id=self.user_id)
         self.profile = LearnerProfile(user_learner_dir, user_id=self.user_id)
-        # L4 教学技能层（v2.26 吸收 hermes 对1）：教法有效性技能卡，会话开始经画像旁路注入
+        # 教学技能层：教法有效性技能卡，会话开始经画像旁路注入
         self.skill_store = TeachingSkillStore(user_learner_dir)
         for err in persona_errors:
             self.logger.warning("Persona manifest 问题: %s", err)
@@ -322,7 +322,7 @@ class TeachingAgent(AgentCore):
         reflect_cfg = cfg.get("reflect").to_dict()
         self.reflect_enabled = bool(reflect_cfg.get("enabled", True))
         self.reflect_frequency = reflect_cfg.get("frequency", "milestone")
-        # 露3 主动反思（v2.26 吸收 hermes）：N 轮教学结束注入沉淀 nudge 的轮次计数
+        # 主动反思：N 轮教学结束注入沉淀 nudge 的轮次计数
         self._turns_since_reflect = 0
 
         # L1/L3 开关接线（2026-09-14）：traces.enabled / profile.enabled / profile.threshold
@@ -355,12 +355,12 @@ class TeachingAgent(AgentCore):
             todo_list=self.todo_list,
             ask_callback=self._ask_callback,
             approve_token_ttl=float(perm.get("approve_token_ttl", 0)),
-            # run 子进程内存上限（MB，0=关闭）：Windows Job Object 防瞬时大分配 OOM（v2.29）
+            # run 子进程内存上限（MB，0=关闭）：Windows Job Object 防瞬时大分配 OOM
             run_memory_mb=int(perm.get("run_memory_mb", 1536) or 0),
-            # L2 审批永久白名单（v2.27 吸收 hermes）：data/ 受保护且 gitignore——
+            # 审批永久白名单：data/ 受保护且 gitignore——
             # agent 工具改不了它，always 作用域只可能来自用户审批
             approve_whitelist_path=os.path.join(self.agent_root, "data", "approved_families.yaml"),
-            # render 绘图代码上限（v2.27）：config render.max_code_chars（0=默认 4000）
+            # render 绘图代码上限：config render.max_code_chars（0=默认 4000）
             render_max_code_chars=int(cfg.get("render").get("max_code_chars", 0) or 0),
             english_grades=cfg.get("english").get("grades").to_dict(),
             uploads_dir=os.path.join(self.agent_root, str(cfg.get("upload").get("dir", "data/uploads"))),
@@ -384,7 +384,7 @@ class TeachingAgent(AgentCore):
         # 策略 post hooks（reflect 自检 / rollback 回滚）——框架保留名，走装配层特权入口
         self.install_builtin_hook("post", "reflect", self._reflect_hook)
         self.install_builtin_hook("post", "rollback", self._rollback_hook)
-        # 会话自动保存/恢复（v2.5）：每轮对话落盘滚动会话，重启后恢复上下文
+        # 会话自动保存/恢复：每轮对话落盘滚动会话，重启后恢复上下文
         self.autosave_enabled = bool(session_cfg.get("autosave", True))
         if self.autosave_enabled and not fresh:
             self._autorestore()
@@ -400,7 +400,7 @@ class TeachingAgent(AgentCore):
             base = list(self._all_tools)
         else:
             base = [t for t in self._all_tools if t.readonly]
-        # L4 可用性门控（v2.27 吸收 hermes check_fn）：依赖未装配的工具从 schema 隐藏
+        # 可用性门控：依赖未装配的工具从 schema 隐藏
         # （零 schema 占用，模型不会拿到必失败的调用面）
         base = [t for t in base if t.is_available()]
         if not self._rag_enabled:
@@ -411,8 +411,8 @@ class TeachingAgent(AgentCore):
             allowed = set(manifest.tools)
             base = [t for t in base if t.name in allowed]
         if self._chain is not None and self._chain.active:
-            # 教学链路（v2.16）：当前 step 的工具白名单再叠加过滤——
-            # 数据驱动的「已有工具可见性」，非动态建工具（与三槽 ADR 的边界）
+            # 教学链路：当前 step 的工具白名单再叠加过滤——
+            # 数据驱动的「已有工具可见性」，非动态建工具
             step_tools = self._chain.current_tools()
             if step_tools is not None:
                 base = [t for t in base if t.name in step_tools]
@@ -438,15 +438,15 @@ class TeachingAgent(AgentCore):
             self.state_machine.transit(AgentState.IDLE, reason="本轮任务结束")
         self.events.emit(Event(EventType.TURN_END, {}))
         self._maybe_synthesize_profile()
-        # L4 技能卡命中检测（v2.26 对1 接线）：本轮回复引用了注入的教法 → 保活命中计时
+        # 技能卡命中检测：本轮回复引用了注入的教法 → 保活命中计时
         self._hit_skills_from_turn()
-        # 露3 主动反思（v2.26 吸收 hermes）：每 N 轮教学结束提示模型自评是否值得沉淀
+        # 主动反思：每 N 轮教学结束提示模型自评是否值得沉淀
         self._maybe_reflect_nudge()
 
     def _maybe_reflect_nudge(self) -> None:
-        """N 轮反思钩子（露3）：连续教学 sediment_every_n 轮后注入沉淀自检提示。
+        """N 轮反思钩子：连续教学 sediment_every_n 轮后注入沉淀自检提示。
 
-        语义对齐 hermes `_on_turn_end` 到期检查：只提示不自写——沉淀与否由模型
+        到期检查：只提示不自写——沉淀与否由模型
         调用 memory_save / teaching_skill_save 决定；近期已沉淀过则免提示（噪音降级）。
         提示注入为 system 消息（与 verify-on-stop 同模式），只影响下一轮 LLM 上下文。
 
@@ -465,7 +465,7 @@ class TeachingAgent(AgentCore):
         self._turns_since_reflect = 0
         if self._turn_used_sediment_tool():
             return
-        # 创作类 turn（用过 render）免 nudge（v2.27）：绘图迭代不打断、不累积噪音
+        # 创作类 turn（用过 render）免 nudge：绘图迭代不打断、不累积噪音
         if self._turn_used_render():
             return
         self._inject_correction(
@@ -549,7 +549,7 @@ class TeachingAgent(AgentCore):
     def _trace_surface(self, surface: str) -> str:
         """事件表面归类；casual 会话一律打 "casual"（门控 G4）。
 
-        "casual" **不在** `memory_v2.SYNTHESIS_SURFACES` 里 —— 画像合成的读取面天然
+        "casual" **不在** `memory_layers.SYNTHESIS_SURFACES` 里 —— 画像合成的读取面天然
         覆盖不到它。这是 G2 的结构性一半；另一半是 `_synthesize_profile` 里的显式过滤
         （防跨模式串味：casual 聊完切回 teaching，teaching 那轮照样会捞到那批事件）。
         """
@@ -566,7 +566,7 @@ class TeachingAgent(AgentCore):
                 detail=detail or {},
             ))
         except OSError as e:
-            # 磁盘写失败（满/权限）降级为日志，不中断对话（审核 P2：唯一裸奔的持久化路径）
+            # 磁盘写失败（满/权限）降级为日志，不中断对话（唯一裸奔的持久化路径）
             self.logger.warning("L1 事件追踪落盘失败（%s）: %s", event_type, e)
 
     def _phase_denied_message(self, name: str) -> str:
@@ -826,7 +826,7 @@ class TeachingAgent(AgentCore):
                 "检索结果会带来源文档/章节。若 rag_search 无结果，再改用 read 读源码或文档。"
             )
         profile_block = self.profile.as_prompt_block()
-        # L4 教学技能卡（teaching-skills.json → 「已验证有效的教法」）也是教学法，
+        # 教学技能卡（teaching-skills.json → 「已验证有效的教法」）也是教学法，
         # casual 不注入。G5 原先只 gate 了 _load_skills（prompts/skills/*.md），
         # **没覆盖这里** —— 两条来源不同，漏一条就会照旧注入。
         skills_block = "" if self.mode == "casual" else self.skill_store.render_skills_block()
@@ -907,7 +907,7 @@ class TeachingAgent(AgentCore):
     def _default_confirm(self, name: str, args: dict[str, Any]) -> bool | str:
         """默认确认回调：CLI 场景用 input() 交互，Web 可注入自己的回调替代。
 
-        L2 审批作用域（v2.27）：返回 True（本次）/ "session"（本会话免确认）/
+        审批作用域：返回 True（本次）/ "session"（本会话免确认）/
         "always"（永久白名单，落 data/approved_families.yaml）/ False（拒绝）。
         """
         detail = args.get("command") or args.get("path") or json.dumps(args, ensure_ascii=False)
@@ -1050,7 +1050,7 @@ class TeachingAgent(AgentCore):
     def _restore_compaction(self, data: dict[str, Any] | None) -> None:
         """从会话数据恢复压缩状态（校验：summary 截断、boundary 非负；索引钳制在调用方 repair 后）。
 
-        v2.28 修复：压缩状态此前不随会话持久化——恢复/重建（切模型、重启）后
+        修复：压缩状态此前不随会话持久化——恢复/重建（切模型、重启）后
         已压缩的早期历史被重新全额计数（上下文进度条回满 100%，且下轮重复 LLM 压缩）。
         """
         comp = data.get("compaction") if isinstance(data, dict) else None
@@ -1124,7 +1124,7 @@ class TeachingAgent(AgentCore):
                 "它们可能已经过时。按用户当前请求实际调用可用工具，需要审批的操作会弹窗确认。"
             ),
         })
-        # Turn 恢复接续（v2.23）：历史尾部有中断标记 → 追加接续提示（模型知道"接着干"而非从头来）
+        # Turn 恢复接续：历史尾部有中断标记 → 追加接续提示（模型知道"接着干"而非从头来）
         if any(str(m.get("content", "")).startswith("[对话中断]")
                for m in messages[-3:]):
             self.messages.append({

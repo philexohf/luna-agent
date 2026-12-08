@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { loadTheme, applyTheme, loadBg, applyBg, saveBg, type ThemeName, type BgOverride } from '../lib/theme'
 
-/** 全局 UI 状态（v2.16）：当前导师 / 阶段 / 会话模式 / busy / 主题 / 背景定制。 */
+/** 全局 UI 状态：当前导师 / 阶段 / 会话模式 / busy / 主题 / 背景定制。 */
 interface UIState {
   style: string
   phase: 'plan' | 'execute'

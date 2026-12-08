@@ -3,7 +3,7 @@
 
 背景
 ----
-2026-08-19 的 P7 分层把 `core/` 整体退役为 `engine/`（领域无关）+ `teaching/`（教学应用层），
+2026-08-19 的分层重构把 `core/` 整体退役为 `engine/`（领域无关）+ `teaching/`（教学应用层），
 但 `docs/验收映射.md` 这类**活文档**（导航表 / 入口清单）仍写着 `core/tools.py` 等旧路径。
 后果不是"错一个字"——验收映射的用途就是「按表直达代码」，路径失效则整张表失去导航能力，
 而没人会主动去核对一张看起来完整的表。
@@ -44,6 +44,7 @@ import argparse
 import json
 import re
 import sys
+from fnmatch import fnmatch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,10 +56,9 @@ CODE_RE = re.compile(r"`([^`\n]+)`")
 LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?$")
 NODE_SUFFIX_RE = re.compile(r"::.*$")  # pytest 节点 id：只保留文件部分
 
-# 整篇在讲别的仓库（其中路径相对那个仓库，不是本仓库的）
+# 整篇在讲别的仓库（其中路径相对那个仓库，不是本仓库的）：键为 docs/ 下的文件名模式
 IGNORE_DOCS: dict[str, str] = {
-    "docs/crewAI分析.md": "整篇为 crewAI 仓库架构分析，路径相对 crewAI",
-    "docs/hermes-agent分析.md": "整篇为 hermes-agent 仓库架构分析，路径相对 hermes-agent",
+    "docs/*分析.md": "整篇为外部项目的架构分析，其中路径相对该项目，不是本仓库的",
 }
 
 # 后缀豁免：本仓库无 Rust 代码（纯 Python + TS），`.rs` 路径必然指向外部参考实现
@@ -66,29 +66,23 @@ IGNORE_SUFFIX: dict[str, str] = {
     ".rs": "本仓库为 Python/TS，无 Rust 代码——`.rs` 路径必然是外部参考实现的 crate",
 }
 
-# 前缀豁免：被参考的外部实现 / 第三方包 / 外部参考实现的源码树
+# 前缀豁免：本地资料目录 / 被参考的外部实现 / 第三方包
 IGNORE_PREFIXES: dict[str, str] = {
-    "docs/codex-main/": "外部参考仓库",
-    "docs/opencode-dev/": "外部参考仓库",
-    "docs/deepseek-harness-master/": "外部参考仓库",
-    "docs/langchain-master/": "外部参考仓库",
-    "docs/deepagents-main/": "外部参考仓库",
-    "docs/claw-code/": "外部参考仓库",
-    "docs/openworker/": "外部参考仓库（web_guard 对标的对象）",
-    "coworker/": "外部参考实现（设计文档中的对标对象）",
+    "docs/": "本地资料目录（.gitignore），其中引用的外部仓库路径不要求在本仓库可达",
+    "coworker/": "外部参考实现的根目录（本地留存，不随仓库分发）",
     ".coworker/": "外部参考实现的配置路径",
-    ".luna/": "外部参考实现的配置路径",
-    "permission/": "外部参考实现（Claude Code 系）",
-    "session/": "外部参考实现（Claude Code 系）",
-    "tool/": "外部参考实现（Claude Code 系）",
-    "web/": "外部参考实现（OpenWorker）",
+    ".luna/": "本项目的配置目录（运行时生成）",
+    "permission/": "外部实现中的权限层路径",
+    "session/": "外部实现中的会话层路径",
+    "tool/": "外部实现中的工具层路径",
+    "web/": "外部实现中的 Web 层路径",
     "packages/": "第三方 monorepo 路径",
     "src/": "外部参考实现的源码树（本仓库是包根布局，pyproject 明确「包根 = 项目根」，无 src/）",
 }
 
 # 精确豁免：本仓库路径，但按设计不存在于工作区中
 IGNORE_EXACT: dict[str, str] = {
-    "static/index.html": "v2.16 起前端重写为 frontend/，该单体页已退役；文档中仅作历史指称",
+    "static/index.html": "起前端重写为 frontend/，该单体页已退役；文档中仅作历史指称",
     "engine/sandbox.py": "设计文档标注「待开始」，尚未实现（执行器 seam 提案）",
     "engine/web_guard.py": "设计文档标注「待开始」，尚未实现（SSRF 防护层提案）",
     "data/approved_families.yaml": "运行时审批白名单，gitignore，只可能由用户审批写入",
@@ -104,8 +98,9 @@ IGNORE_EXACT: dict[str, str] = {
 
 def _exempt_reason(tok: str, doc_rel: str) -> str | None:
     """返回豁免原因；None 表示该 token 应当被校验。"""
-    if doc_rel in IGNORE_DOCS:
-        return IGNORE_DOCS[doc_rel]
+    for pat, why in IGNORE_DOCS.items():
+        if fnmatch(doc_rel, pat):
+            return why
     if tok in IGNORE_EXACT:
         return IGNORE_EXACT[tok]
     for suf, why in IGNORE_SUFFIX.items():
@@ -204,7 +199,7 @@ def main() -> int:
         for t in f["missing"]:  # type: ignore[union-attr]
             print(f"    ✗ {t}")
     print(
-        "\n修复指引：代码在 2026-08-19 P7 后由 core/ 迁至 engine/（领域无关）"
+        "\n修复指引：代码在 2026-08-19 分层重构后由 core/ 迁至 engine/（领域无关）"
         "与 teaching/（教学应用层），分层对照见 docs/验收映射.md。"
         "若确实不是本仓库路径，把它登记进本脚本的豁免常量并写明原因。"
     )

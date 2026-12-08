@@ -4,17 +4,17 @@
 
 > 独立运行的通用 LLM 教学助手：面向任意代码项目或学科，讲解概念、逐行读代码、诊断训练问题、出题测验、修改代码、沉淀经验。教学场景中替代 AI 编程助手和办公智能体，安全标准对齐商业产品。
 >
-> **当前版本 v2.31**（2026-09-14）。
+> 当前版本 0.2.3（2026-12-08）。
 
 ## 特性一览
 
 - **6 位导师人格**：一人一份 Manifest（`prompts/personas/{id}.md`），学科 / 口吻 / 工具白名单各自声明；前端自动发现、可导入自定义模板
 - **两种教学模式**：项目教学（读真实代码：架构 / 逐行 / 调试 / 修改）与学科教学（基于 RAG 知识库讲授与出题）
-- **会话模式：学习 / 聊天**（v2.31）：聊天模式**不写学习库**——画像 / 错题本 / 测验 / 学习路径都不变，教学与出题工具一并隐藏；输入栏一键切换
+- **会话模式：学习 / 聊天**：聊天模式不写学习库——画像 / 错题本 / 测验 / 学习路径都不变，教学与出题工具一并隐藏；输入栏一键切换
 - **规划 / 执行双阶段**：plan 只读摸清问题 → execute 才可运行与修改，切换有审批
 - **程序化出题判题**（治 LLM 自编题必错）：数学 sympy 精确生成与验证、语文受控题库、英语课标出题、编程代码运行判题
 - **教学工具箱**（Web `/toolbox`）：成绩分析、教案生成、考试出卷、试卷批改（客观题程序化判定 + 主观题 AI 语义判分；出卷与教案支持 docx 模板驱动）
-- **多层记忆**：L1 事件追踪 + L2 话题记忆（按导师 × 学员隔离）+ L3 学习者画像；**学情主体（画像 / 错题本 / 学习路径 / 轨迹）按学员跨导师共享**——换导师不断档；含间隔重复复习（1/3/7/30 天）
+- **多层记忆**：L1 事件追踪 + L2 话题记忆（按导师 × 学员隔离）+ L3 学习者画像；学情主体（画像 / 错题本 / 学习路径 / 轨迹）按学员跨导师共享——换导师不断档；含间隔重复复习（1/3/7/30 天）
 - **RAG 知识库**：结构分块 + BM25/bge 双路召回 + RRF 融合，本地 embedding 可跑
 - **多学员账号 + 管理后台**：管理员注册学员、重置密码；`/admin` 管项目切换 / 教学链路 / 附件 / 导师模板 / 安全审计；档案与错题本跨导师共享
 - **多模态问答**：上传 PDF / Word / 图片附件随问随答，视觉模型可识图（非视觉模型自动降级）
@@ -70,7 +70,7 @@ python cli.py --fresh                  # 不恢复上次自动保存的会话
 
 ### 数据与模型（首次使用前准备，缺一项只影响对应功能）
 
-- **语文受控题库**（`data/chinese_words.json`）：五年级字词（多音字 / 形近字 / 易错成语）的程序化出题判题数据源，**不随代码分发**（`data/` 已 gitignore）。缺失时语文出题工具不可用；自行准备 JSON（`{"items": [{"kind": "polyphone|lookalike|idiom", "question", "options", "answer", "explanation"}]}`）放入 `data/`。
+- **语文受控题库**（`data/chinese_words.json`）：五年级字词（多音字 / 形近字 / 易错成语）的程序化出题判题数据源，不随代码分发（`data/` 已 gitignore）。缺失时语文出题工具不可用；自行准备 JSON（`{"items": [{"kind": "polyphone|lookalike|idiom", "question", "options", "answer", "explanation"}]}`）放入 `data/`。
 - **RAG embedding 权重**：`config.yaml` 默认 `rag.model: weights/bge-small-zh-v1.5`（本地目录，不入库）。两种方式二选一：改回 `BAAI/bge-small-zh-v1.5` → 首次检索自动从 Hugging Face 下载；或从 ModelScope 拉取 bge-small-zh-v1.5 权重放到 `weights/bge-small-zh-v1.5/`。未就绪时知识库自动降级纯 BM25 检索，不阻断主流程。
 - **RAG 教材**：教材 md 放 `RAG/`（版权自理，自行导入；结构分块 + 章节溯源）。
 
@@ -85,7 +85,7 @@ python cli.py --fresh                  # 不恢复上次自动保存的会话
 
 ### 导师人格
 
-每位导师一个文件 `prompts/personas/{id}.md`，该目录是导师的**单一真相来源**（清单 / 中文名 / 记忆命名空间 / 工具白名单均由 frontmatter 自动发现）：
+每位导师一个文件 `prompts/personas/{id}.md`，该目录是导师的单一真相来源（清单 / 中文名 / 记忆命名空间 / 工具白名单均由 frontmatter 自动发现）：
 
 ```markdown
 ---
@@ -128,7 +128,7 @@ tools: [read, grep, list]  # 可选工具白名单；缺省=不限制（仍受�
 - **思考折叠条**：模型思考过程默认收起，点击「思考中 ›」展开查看正文（随会话历史回显）
 - **附件上传**：输入框可附图片 / PDF / Word / 文本；视觉模型直接识图，非视觉模型自动降级为 `[图片]` 占位
 - 左上：会话面板（保存 / 加载 / 导出 Markdown / 删除）
-- 输入栏右侧：**会话模式**（学习 / 聊天，单按钮轮流切换）与**阶段**（规划 / 执行）控件；设置 / 附件 / 语音 / 发送 亦在此栏
+- 输入栏右侧：会话模式（学习 / 聊天，单按钮轮流切换）与阶段（规划 / 执行）控件；设置 / 附件 / 语音 / 发送 亦在此栏
 - 顶栏：教学工具箱 `/toolbox`（见下）；管理后台 `/admin`（项目切换 / 教学链路 / 上传附件 / 导师模板 / 安全审计）
 - 语音输入：Web Speech API，Chrome/Edge/Safari 可用，零后端依赖
 
@@ -166,7 +166,7 @@ tools: [read, grep, list]  # 可选工具白名单；缺省=不限制（仍受�
 - **考试出卷**：docx 模板驱动（完整样例卷或空模板 + 教学资料 → 试卷 / 答案，100 分约束归一）或程序化组装（math / chinese / code，零 LLM 编造）
 - **试卷批改**：标准答案 + 班级答题卷文件夹 → 客观题程序化归一判定、主观题 AI 语义判分（分批 + 失败降级"待人工"）、成绩单 csv + 批改汇总 md；按学号姓名自动去重，专用上传端点豁免限流
 
-所有统计 / 判题以**程序化真值为准**，主观题走 LLM 语义判分并诚实标注。
+所有统计 / 判题以程序化真值为准，主观题走 LLM 语义判分并诚实标注。
 
 ## 配置（config.yaml）
 
@@ -204,7 +204,7 @@ security:     # 速率限制 / CSP
 
 ### 模型 Provider
 
-支持全部 OpenAI 兼容协议：**deepseek / kimi / qwen / glm / minimax / openai / volcengine**，另有 **ollama** 本地模型（默认关，设置面板「本地模型」分区启用）。模型名含 `vision` 自动具备识图能力（如 deepseek-v4-flash-vision-exp），可带图提问。默认模型与上下文窗口见 `config.yaml` 注释；新增 provider = `engine/llm.py` 的 `_PRESET_ROUTES` 加一行。
+支持全部 OpenAI 兼容协议：deepseek / kimi / qwen / glm / minimax / openai / volcengine，另有 ollama 本地模型（默认关，设置面板「本地模型」分区启用）。模型名含 `vision` 自动具备识图能力（如 deepseek-v4-flash-vision-exp），可带图提问。默认模型与上下文窗口见 `config.yaml` 注释；新增 provider = `engine/llm.py` 的 `_PRESET_ROUTES` 加一行。
 
 ## 安全设计（五层防线）
 
@@ -222,7 +222,7 @@ security:     # 速率限制 / CSP
 - **三层记忆**：L1 事件追踪 + L2 记忆库 + L3 学习者画像（画像含强弱项与偏好，开讲前注入）。
 - **教学技能卡**：`teaching_skill_save` 沉淀经验型教学策略（学生 × 知识点维度），会话开始时注入 system prompt，回复引用即保活。
 - **错题间隔重复**：`quiz_review` 按 1/3/7/30 天遗忘曲线自动召回错题重问。
-- **RAG 知识库**：教材 md 放 `RAG/`，`rag_search` 检索；结构感知分块（带章节溯源）→ BM25 + bge 双路召回 → RRF 融合；索引落盘 `rag_index/`，源变更自动重建。**教材自行导入，不随代码分发**（版权自理）。
+- **RAG 知识库**：教材 md 放 `RAG/`，`rag_search` 检索；结构感知分块（带章节溯源）→ BM25 + bge 双路召回 → RRF 融合；索引落盘 `rag_index/`，源变更自动重建。教材自行导入，不随代码分发（版权自理）。
 - **上下文压缩**：落盘历史永不裁剪，发送视图 = 锚定摘要 + 原文尾部；prune 免费清理旧工具结果；字符超限或实测 prompt_tokens 达预算双通道触发。
 
 ## 架构
@@ -247,7 +247,7 @@ luna_agent/
 │   ├── agent.py             # TeachingAgent = AgentCore + 人格/学情/阶段装配
 │   ├── tools.py             # 教学工具组合工厂（ask_user / quiz_* / learning_path / 分科工具）
 │   ├── math.py / chinese.py / english.py / code.py   # 分科：sympy 出题 / 受控题库 / 课标 / 运行判题
-│   ├── memory_v2.py / learner_store.py   # 三层记忆 / 学员画像与错题本
+│   ├── memory_layers.py / learner_store.py   # 三层记忆 / 学员画像与错题本
 │   ├── teaching_skill.py    # 教学技能卡（沉淀 / system 注入 / 运行时命中保活）
 │   ├── session.py / persona.py           # 会话持久化（file/sqlite）/ 导师注册表
 │   ├── render.py            # 绘图速写（matplotlib/cv2 → PNG，AST 白名单 + 内存防护）
@@ -266,7 +266,7 @@ luna_agent/
 └── tests/                   # 单元测试（pytest 全量，覆盖验收场景）
 ```
 
-设计要点：**引擎与教学严格分层**——`AgentCore` 不含任何领域专属逻辑，教学行为全部通过工具装配（`tools` 属性）、系统提示与接缝钩子（turn 开始/结束、链路结束、确认进出等 no-op 覆写点）注入；教学"链"（讲解链路、测验直到全对）由声明式 YAML 驱动，非硬编码状态机。
+设计要点：引擎与教学严格分层——`AgentCore` 不含任何领域专属逻辑，教学行为全部通过工具装配（`tools` 属性）、系统提示与接缝钩子（turn 开始/结束、链路结束、确认进出等 no-op 覆写点）注入；教学"链"（讲解链路、测验直到全对）由声明式 YAML 驱动，非硬编码状态机。
 
 ## 扩展开发
 
@@ -274,7 +274,7 @@ luna_agent/
 
 **新增 provider**：`engine/llm.py` 的 `_PRESET_ROUTES` 加一行。
 
-**新增教学链路**：内置模板在 `chains/`（5 个：project-intro / concept-lesson / drill-choice / code-debug / review-srs）；**老师自己的链路**放 `data/chains/`——管理后台「教学链路管理」粘贴 YAML → 校验并预览生效内容 → 确认导入。不会写 YAML 的老师用 `docs/老师备课卡.md` 填一页纸，再跑 `python scripts/lesson_card.py <卡片文件> --id <英文名>` 确定性生成（quiz 必绑信号 / tool 步必带 on_fail / 备课步绑检索，三条硬规则由构造保证，不依赖模型）。
+**新增教学链路**：内置模板在 `chains/`（5 个：project-intro / concept-lesson / drill-choice / code-debug / review-srs）；**老师自己的链路**放 `data/chains/`——管理后台「教学链路管理」粘贴 YAML → 校验并预览生效内容 → 确认导入。不会写 YAML 的老师按「备课卡」填一页纸（`## ` 分节、`★` 为必填，格式见 `scripts/lesson_card.py` 顶部说明），再跑 `python scripts/lesson_card.py <卡片文件> --id <英文名>` 确定性生成（quiz 必绑信号 / tool 步必带 on_fail / 备课步绑检索，三条硬规则由构造保证，不依赖模型）。
 
 ## 测试与验收
 
@@ -283,7 +283,7 @@ python -m pytest tests/ -q                  # 全量单元测试
 python scripts/persona_eval.py --check-only # Persona Manifest 静态体检
 python scripts/math_bench.py --fast         # 数学工具基准
 python scripts/english_bench.py             # 英语出题基准（词形规则 + 结构断言）
-python scripts/check_doc_paths.py           # 文档路径体检（docs/ 中仓库路径是否可达）
+python scripts/check_doc_paths.py           # 文档路径体检（本地 docs/ 存在时校验其引用是否可达）
 ```
 
 - 开源协议： Apache-2.0

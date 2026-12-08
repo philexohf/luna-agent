@@ -1,4 +1,4 @@
-"""应用层用户存储（Phase B P7，2026-08-19）——UserStore 正典位置。
+"""应用层用户存储——UserStore 正典位置。
 
 通用认证基础设施（密码哈希 / TokenSigner / RateLimiter / resolve_auth_mode）在
 engine/auth.py；UserStore 是应用角色模型（管理员/学员，多账户档案），属教学应用层。
@@ -71,7 +71,7 @@ class UserStore:
         return self._load().get("admin") == username
 
     def has_user(self, username: str) -> bool:
-        """用户是否存在（v2.14：删除账号后旧 token 即刻失效的判定依据）。"""
+        """用户是否存在（删除账号后旧 token 即刻失效的判定依据）。"""
         return (username or "").strip() in self._load().get("users", {})
 
     def list_users(self) -> list[dict]:
@@ -88,7 +88,7 @@ class UserStore:
         if not _USERNAME_RE.match(username):
             return False, "用户名需 2-32 位（字母/数字/下划线/中文）"
         if username.lower() == "default":
-            # "default" 是无登录档案的 uid——注册同名会与未登录数据串台（v2.14 修复）
+            # "default" 是无登录档案的 uid——注册同名会与未登录数据串台
             return False, "用户名 default 为系统保留"
         if len(password or "") < 6:
             return False, "密码至少 6 位"
@@ -107,7 +107,7 @@ class UserStore:
             return True, username
 
     def register_user(self, username: str, password: str, registrar: str | None = None) -> tuple[bool, str]:
-        """原子注册（v2.14）：权限检查与写入在同一把锁内，杜绝并发双管理员（TOCTOU）。
+        """原子注册：权限检查与写入在同一把锁内，杜绝并发双管理员（TOCTOU）。
 
         registrar 为 None：仅当系统尚无管理员时允许（首个用户 = 管理员）；
         registrar 非 None：要求其为当前管理员，新用户角色固定 learner。

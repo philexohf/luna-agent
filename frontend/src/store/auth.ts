@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { getToken, setToken } from '../api/client'
 
-/** 认证状态（v2.16）：token / 用户 / 登录遮罩。v2.26：avatarUrl（用户头像，可设置）。 */
+/** 认证状态：token / 用户 / 登录遮罩。avatarUrl（用户头像，可设置）。 */
 interface AuthState {
   token: string
   username: string

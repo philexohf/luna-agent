@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-/** 冒烟（v2.16）：流式分片同气泡累积 + KaTeX 公式渲染 + 一字一行回归。 */
+/** 冒烟：流式分片同气泡累积 + KaTeX 公式渲染 + 一字一行回归。 */
 
 test('流式消息渲染：单气泡累积 + KaTeX 公式', async ({ page }) => {
   await page.goto('/learn')

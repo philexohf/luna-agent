@@ -1,6 +1,6 @@
-"""L6 压缩召回评测 harness（v2.27 吸收 hermes evals/compaction，教学版简化）。
+"""压缩召回评测 harness（教学版简化）。
 
-测压缩的「召回成本」而非 token 数（对齐 hermes 方法论）：
+测压缩的「召回成本」而非 token 数：
   1) 生成真实长教学转录（含嵌入的金标事实，覆盖 head/middle/tail 三区）
   2) ContextCompressor 压缩（或对照：不压缩 = 召回天花板）
   3) 新 LLM 仅凭压缩后上下文逐题作答
@@ -242,7 +242,7 @@ def _scorecard(results: dict[str, Any], facts: list[dict[str, str]]) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="L6 压缩召回评测（hermes compaction 教学版）")
+    parser = argparse.ArgumentParser(description="压缩召回评测（教学版）")
     parser.add_argument("--turns", type=int, default=30, help="转录轮数（事实密度 1/3 轮）")
     parser.add_argument("--keep-recent", type=int, default=6, help="压缩保留最近 N 条消息")
     parser.add_argument("--aux-model", default=None, help="压缩用弱模型（默认主模型）")

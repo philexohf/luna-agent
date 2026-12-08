@@ -9,8 +9,8 @@ import { useUIStore } from '../store/ui'
 import { THEMES, themeLabel, fetchBgImages, BG_IMAGES_FALLBACK } from '../lib/theme'
 import { providerDisplayName } from '../lib/providers'
 
-/** 设置面板（v2.16 阶段 2）：模型/API Key/外观/导师模板/账号/关于——AntD 区。
- *  附件管理已移至管理后台（v2.18）。 */
+/** 设置面板（阶段 2）：模型/API Key/外观/导师模板/账号/关于——AntD 区。
+ *  附件管理已移至管理后台。 */
 export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -19,7 +19,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
   const setTheme = useUIStore((s) => s.setTheme)
   const bg = useUIStore((s) => s.bg)
   const setBg = useUIStore((s) => s.setBg)
-  // 用户头像（v2.26）：上传覆盖，仅当前账号生效
+  // 用户头像：上传覆盖，仅当前账号生效
   const avatarRef = useRef<HTMLInputElement>(null)
   const [avatarUpdating, setAvatarUpdating] = useState(false)
   const onAvatarPick = async (files: FileList | null) => {
@@ -40,7 +40,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
       if (avatarRef.current) avatarRef.current.value = ''
     }
   }
-  // 背景图案动态清单（v2.24：assets/bg/ 由端点拉取，新增图免改代码；失败回退内置）
+  // 背景图案动态清单（assets/bg/ 由端点拉取，新增图免改代码；失败回退内置）
   const [bgImages, setBgImages] = useState<string[]>(BG_IMAGES_FALLBACK)
   useEffect(() => {
     void fetchBgImages().then(setBgImages)
@@ -125,7 +125,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
 
   const providers = settings?.llm.providers ?? []
 
-  /** 模型 + API Key 一起应用（v2.16：设置集中，一次保存）。
+  /** 模型 + API Key 一起应用（设置集中，一次保存）。
    *  顺序纪律（2026-08-18 修复）：先切 provider 再存 Key——Key 绑定"保存时的当前 provider"，
    *  先存后切会把新 Key 绑到旧 provider，切到新 provider 时报"无 Key"。 */
   const saveAll = async () => {
@@ -151,7 +151,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
-  // 本地 Ollama 开关（v2.28）：跑本地模型很占显存/内存，默认关闭，由管理员显式开启
+  // 本地 Ollama 开关：跑本地模型很占显存/内存，默认关闭，由管理员显式开启
   const [ollamaBusy, setOllamaBusy] = useState(false)
   const toggleOllama = async (enabled: boolean) => {
     setOllamaBusy(true)
@@ -170,7 +170,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
 
   return (
     <Drawer title="设置" width={480} placement="left" open={open} onClose={onClose}>
-      {/* 模型与 API Key（v2.16：合并为同一区，一起设置） */}
+      {/* 模型与 API Key（合并为同一区，一起设置） */}
       <Typography.Title level={5}>模型与 API Key</Typography.Title>
       <Space direction="vertical" className="w-full" size="small">
         <Select
@@ -199,7 +199,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
       </Space>
 
       <Divider />
-      {/* 本地模型（v2.28）：与云端 API Key 无关的独立分区——ollama 本地推理无需 Key，避免误以为要配 Key */}
+      {/* 本地模型：与云端 API Key 无关的独立分区——ollama 本地推理无需 Key，避免误以为要配 Key */}
       <Typography.Title level={5}>本地模型</Typography.Title>
       <div className="flex items-center justify-between rounded-md bg-control/60 px-3 py-2">
         <div className="flex flex-col">
@@ -242,7 +242,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           onChange={(v) => setTheme(v)}
           options={THEMES.map((t) => ({ value: t, label: themeLabel(t) }))}
         />
-        {/* 背景定制（对齐旧版 bgColor/bgImg/bgOpacity）：CSS 变量覆盖层；
+        {/* 背景定制（bgColor/bgImg/bgOpacity）：CSS 变量覆盖层；
             切换主题时背景颜色还原为主题默认，图案/透明度不随主题重置 */}
         <div className="flex items-center gap-2">
           <Typography.Text type="secondary" className="w-16 flex-none text-xs">

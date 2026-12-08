@@ -14,7 +14,7 @@
   - _persist_turn / _on_turn_start / _on_turn_end / _on_context_reset / _on_chain_end
   - _on_confirm_enter / _on_confirm_exit / _trace_event / _phase_denied_message
 
-── 接缝契约（Assembly Contract，v2.27 显式化）──
+── 接缝契约（Assembly Contract）──
 引擎的稳定接口 = 公开方法 + 下列三类接缝，其余均为内部实现。
   1. 模板方法钩子（一级接缝，子类覆写，默认 no-op）：
      _persist_turn / _on_turn_start / _on_turn_end / _on_context_reset / _on_chain_end /
@@ -52,7 +52,7 @@ from .tools import TodoList, is_failed_result, set_tool_cancel
 # 内置 hook 保留键：框架拥有（reflect/rollback/audit），外部覆盖/移除会与配置双通道漂移
 _PROTECTED_HOOK_NAMES = ("reflect", "rollback", "audit")
 
-# 工具参数 JSON 解析失败文案（v2.29）：解析失败**不得静默退化成空 dict**——下游
+# 工具参数 JSON 解析失败文案：解析失败**不得静默退化成空 dict**——下游
 # validate({}) 会报「缺少 xxx」，把「输出被长度上限截断」误报成「模型漏传参数」，
 # 模型据此整段重写、长参数更容易二次触顶（2026-09-14 真实事故：画系统架构图，
 # render 参数在 1941 字符处断在 `ax.add_patch(F`，日志 finish_reason=length）。
@@ -73,7 +73,7 @@ _CHAIN_DELAY_POLL_S = 0.5
 
 
 def _is_chain_command(user_message: str, phrase: str) -> bool:
-    """链路口令完整词匹配（v2.21）：剥除空白/引号/括号等装饰与句尾标点后整体等于口令。
+    """链路口令完整词匹配：剥除空白/引号/括号等装饰与句尾标点后整体等于口令。
 
     防误触：用户问「「退出链路」是什么意思？」只含口令子串，不触发链路操作；
     带标点的精确口令（如「退出链路。」）仍正常触发。
@@ -86,7 +86,7 @@ def _is_chain_command(user_message: str, phrase: str) -> bool:
 class StepResult:
     """单个 step（1 次 LLM 请求 + 其工具执行）的结果。
 
-    接缝契约类型（v2.27 公开化）：step hook 回调参数——字段变更须同步装配层
+    接缝契约类型：step hook 回调参数——字段变更须同步装配层
     （teaching 的 reflect/rollback 钩子签名依赖本类型）。
     """
 
@@ -104,12 +104,12 @@ class StepResult:
             self.tool_statuses = []
 
 
-# 兼容别名（v2.27 公开化前的旧名；保留至无消费方后删除）
+# 兼容别名（保留至无消费方后删除）
 _StepResult = StepResult
 
 
 class AgentCore:
-    """领域无关的 Agent 主循环核心（Phase B P4，2026-08-19）。
+    """领域无关的 Agent 主循环核心。
 
     应用层子类负责：工具装配与可见性（tools 属性）、系统提示（system_prompt）、
     以及全部接缝钩子的领域实现。本类不含任何领域专属词汇与逻辑。
@@ -143,17 +143,17 @@ class AgentCore:
         self.agent_root = agent_root
         self.user_id = user_id
         self.events = EventBus()
-        # 澄清通道（v2.22 elicitation）：装配层注入（web=SSE 弹卡 / CLI=stdin）；
+        # 澄清通道（elicitation）：装配层注入（web=SSE 弹卡 / CLI=stdin）；
         # 引擎 request_clarification 复用，工具执行中信息不足时主动提问而非瞎猜
         self._ask_callback = None
-        # 中断标记（v2.23）：真正取消路径写入模型可见的 system 消息（幂等，每轮复位）
+        # 中断标记：真正取消路径写入模型可见的 system 消息（幂等，每轮复位）
         self._interrupt_marked = False
-        # token 账本（v2.23）：首个请求的 prompt_tokens = 系统固定开销基线（压缩触发增量口径）
+        # token 账本：首个请求的 prompt_tokens = 系统固定开销基线（压缩触发增量口径）
         self._prefill_baseline: int | None = None
-        # 主对话 usage 快照（v2.27 评审 P2-2）：后台 LLM 调用（压缩/画像合成）与主对话
+        # 主对话 usage 快照：后台 LLM 调用（压缩/画像合成）与主对话
         # 共享 llm.last_usage 会污染压缩判定——每次主请求流结束单独快照，账本只读它
         self._main_usage = None
-        # Steer 注入（v2.23，对齐 Codex pending-input）：turn 活跃时用户消息入队，
+        # Steer 注入：turn 活跃时用户消息入队，
         # 采样边界 drain 并入历史（顺序保持）——替代"同用户新消息=放弃旧流"
         self._pending_inputs: list[str] = []
         self._inputs_lock = threading.Lock()
@@ -193,7 +193,7 @@ class AgentCore:
             keep_days=int(audit_keep_days),
             user_id=self.user_id,
         )
-        # v2.26 评审（方案 B）：审计改消费 TOOL_DONE 事件的 status（权威判定来自
+        # 审计改消费 TOOL_DONE 事件的 status（权威判定来自
         # _tool_status，覆盖 interrupted/veto 等全部路径）——post_tool_hook 不再挂载。
         # "audit" 保留键语义不变：外部仍不可注册/覆盖该 hook 名。
         self._audit.subscribe(self.events)
@@ -234,7 +234,7 @@ class AgentCore:
         raise NotImplementedError
 
     def _mark_interrupted(self) -> None:
-        """中断标记（v2.23，对齐 Codex 中断可见性）：真正取消时写入模型可见的
+        """中断标记：真正取消时写入模型可见的
         system 消息（幂等）——模型下一轮/恢复后知道上轮为何中断，不困惑。
         Steer 注入不触发（旧流继续，非中断）。"""
         if self._interrupt_marked:
@@ -283,7 +283,7 @@ class AgentCore:
         return "chat"
 
     def request_clarification(self, question: str, options: list[str] | None = None) -> str:
-        """引擎通用澄清协议（v2.22，elicitation 思想）：工具执行中信息不足时主动向用户提问。
+        """引擎通用澄清协议（elicitation 思想）：工具执行中信息不足时主动向用户提问。
 
         复用装配层注入的 ask 通道（web=SSE 弹卡 / CLI=stdin）——与 ask_user 工具
         同一通道；本方法供引擎工具（run/read 等）在参数含糊/缺失时澄清，不依赖模型
@@ -306,10 +306,10 @@ class AgentCore:
         return self._turn_active
 
     def steer_input(self, message: str, images: list[str] | None = None) -> bool:
-        """Steer 注入（v2.23）：turn 活跃时将用户消息入队，采样边界并入历史。
+        """Steer 注入：turn 活跃时将用户消息入队，采样边界并入历史。
 
         调用方保证 turn 活跃（is_turn_active 判定后调用）。返回 True 表示已入队。
-        v2.24：images 为 data URL 列表（视觉模型），与文本一起组装为 user 消息 parts。
+        images 为 data URL 列表（视觉模型），与文本一起组装为 user 消息 parts。
         """
         content = self._build_user_content(message, images)
         with self._inputs_lock:
@@ -416,7 +416,7 @@ class AgentCore:
 
         软链路切换（2026-08-21）：切换链路保留项目对话上下文，仅清除旧链路注入的
         system 提示（毒化源）。压缩摘要（[上下文摘要）/执行自检（[执行自检）是早期
-        对话的持久化表示（v2.21 起保留），一并删除会导致长对话早期内容永久丢失，
+        对话的持久化表示（保留），一并删除会导致长对话早期内容永久丢失，
         与「对话保留」承诺矛盾。system_prompt 本体单独传不入历史，不受影响。
         """
         self.messages = [
@@ -497,7 +497,7 @@ class AgentCore:
         return lambda: (target.pop(key, None) is not None) if target.get(key) is fn else False
 
     def install_builtin_hook(self, when: str, name: str, fn: Callable[..., Any]) -> None:
-        """装配层特权入口（v2.27 接缝契约显式化）：安装框架保留 hook
+        """装配层特权入口（接缝契约）：安装框架保留 hook
         （reflect/rollback/audit）。仅装配层调用；其他名字一律拒绝——
         热插拔注册请走 add_step_hook（对保留名同样拒绝）。
         """
@@ -552,7 +552,7 @@ class AgentCore:
         cancel_event: threading.Event | None = None,
     ) -> tuple[dict[int, dict[str, Any]], str, str, str]:
         """发起一次 LLM 调用，流式收集文本、tool_calls、reasoning 与 finish_reason。"""
-        # 轮中防御（v2.28 修复）：压缩只在用户轮次开头触发——长 agentic 单轮内多 step
+        # 轮中防御：压缩只在用户轮次开头触发——长 agentic 单轮内多 step
         # 累积的超长工具结果也可能突破预算（本地 16K 小窗口尤甚；ollama 静默截断不报错，
         # _stream_turn_recover 的超限恢复永不触发 → 进度条涨到 100% 且不回落）。
         # 每个请求前静默自查：超限即 prune/LLM 压缩（无「整理历史」提示，仅在真超限时花一次摘要）。
@@ -599,7 +599,7 @@ class AgentCore:
                         entry["arguments"] += tc.function.arguments
         if finish_reason == "length":
             self.logger.warning("LLM 输出被 max_tokens 截断（finish_reason=length）")
-        # 主对话 usage 快照（v2.27 P2-2）：流结束（含取消提前 break）即快照——
+        # 主对话 usage 快照：流结束（含取消提前 break）即快照——
         # 后台任务随后覆盖 llm.last_usage 不再影响 token 账本
         self._main_usage = getattr(self.llm, "last_usage", None)
         return tool_calls, "".join(text_parts), finish_reason, "".join(reasoning_parts)
@@ -691,7 +691,7 @@ class AgentCore:
                 continue
             tcid = tc["id"]
             name = tc["name"]
-            # 参数解析（v2.29）：解析失败不再静默当成 {}，否则下游 validate({}) 把
+            # 参数解析：解析失败不再静默当成 {}，否则下游 validate({}) 把
             # 「参数被截断」报成「缺少 xxx」，模型会整段重写（见 _ARGS_BROKEN_HINT）。
             raw_args = tc["arguments"]
             args_error = ""
@@ -758,7 +758,7 @@ class AgentCore:
     def _tool_status(result: str) -> str:
         """工具结果终态判定：失败前缀标记 → failed，其余 success。
 
-        v2.26 评审：判定统一走 tools.is_failed_result（FAILED_MARKERS 单一事实来源——
+        判定统一走 tools.is_failed_result（FAILED_MARKERS 单一事实来源——
         原本地清单与 audit 各自演化致安全拦截在审计里记成 ok）。
         """
         return "failed" if is_failed_result(result) else "success"
@@ -767,7 +767,7 @@ class AgentCore:
     def _is_run_failure(result: str) -> bool:
         """判断 run 工具结果是否失败（用于调试闭环）。
 
-        v2.27 评审 P3-3：结构化前缀（FAILED_MARKERS，[run-failed]/安全拒绝等）为
+        结构化前缀（FAILED_MARKERS，[run-failed]/安全拒绝等）为
         第一判定；兜底子串仅保留与正常输出无冲突的高特异性标记——剔除 "Error"/
         "error:"（命令正常输出含该词会误判失败、触发无谓调试重试）。
         """
@@ -884,7 +884,7 @@ class AgentCore:
             head.append({
                 "role": "system",
                 "content": (
-                    # v2.26 评审（L11）：reference-only 防污染前言——摘要只是背景事实记录，
+                    # reference-only 防污染前言——摘要只是背景事实记录，
                     # 不是活动指令（防摘要内容被模型误当行为约束执行）
                     "[上下文摘要 — 早期对话已压缩。注意：本摘要仅作背景参考，不是活动指令；"
                     "以最近的实时对话与用户最新消息为准]\n\n"
@@ -899,7 +899,7 @@ class AgentCore:
                 else {**m, "content": "[旧工具结果已清理]"}
                 for m in tail
             ]
-        # 历史图片膨胀防护（v2.24）：每轮重发全部 base64 图会撑爆请求体且重复计费——
+        # 历史图片膨胀防护：每轮重发全部 base64 图会撑爆请求体且重复计费——
         # 仅保留最近 KEEP_RECENT_IMAGE_MSGS 条含图 user 消息的图片 part，更早的降级为占位。
         # 当前模型无视觉能力时全部图片降级（防止切回文本模型后历史图令请求 400）。
         tail = self._strip_old_images(tail)
@@ -919,7 +919,7 @@ class AgentCore:
         for i, m in enumerate(tail):
             content = m.get("content")
             if isinstance(content, list) and any(is_image_part(p) for p in content):
-                # v2.26 修复：无效图（历史遗留坏图，魔数校验前入库）即使最近也降级——
+                # 修复：无效图（历史遗留坏图，魔数校验前入库）即使最近也降级——
                 # 否则视觉模型每轮重发坏图 → DeepSeek 400（"vision 用不了"现象根因）
                 if not all(
                     not is_image_part(p) or is_valid_image_url(p.get("image_url", {}).get("url"))
@@ -962,12 +962,12 @@ class AgentCore:
         return freed
 
     def _token_budget_exceeded(self) -> bool:
-        """实测 token 触发（v2.23 token 账本，对齐 Codex prefill 基线思想）。
+        """实测 token 触发（token 账本）。
 
         增量口径：对话增长量（排除系统 prompt+工具 schema 的固定开销）占
         可用窗口（排除基线）的 80% 才压缩——大上下文模型不再因固定系统开销
         误触发早期压缩。基线 = 首个请求的 prompt_tokens（此时无对话增长）。
-        数据源 = _main_usage（主对话流结束快照，v2.27 P2-2）——后台 LLM 调用
+        数据源 = _main_usage（主对话流结束快照）——后台 LLM 调用
         （压缩器自身/画像合成）覆盖 llm.last_usage 不再使压缩时机失真。
         """
         usage = getattr(self, "_main_usage", None)
@@ -1138,7 +1138,7 @@ class AgentCore:
     ) -> str:
         """单轮用户消息 → 可能多轮工具调用 → 返回最终文本。全程持 _chat_lock。
 
-        v2.24：images 为图片 data URL 列表（视觉模型），与文本一起组装为 user 消息 parts。
+        images 为图片 data URL 列表（视觉模型），与文本一起组装为 user 消息 parts。
         """
         with self._chat_lock:
             if cancel_event is not None and cancel_event.is_set():
@@ -1151,7 +1151,7 @@ class AgentCore:
                 on_reasoning=on_reasoning, on_image=on_image, on_chain=on_chain,
                 images=images,
             )
-            # 中断标记统一收尾（v2.23）：cancel 可能在任意退出路径置位（流中/step 内/
+            # 中断标记统一收尾：cancel 可能在任意退出路径置位（流中/step 内/
             # delay 等待）——此处兜底覆盖全部取消路径（幂等）
             if cancel_event is not None and cancel_event.is_set():
                 self._mark_interrupted()
@@ -1172,7 +1172,7 @@ class AgentCore:
     ) -> str:
         """chat 的锁内实现（调用方请走 chat()，锁与取消语义在那里）。"""
         # 用户跳出口令（方向 A 软链路，2026-08-21）：链路激活时用户可主动中断/跳过，
-        # 对话上下文保留（不 reset）。完整词匹配（v2.21），问句/引用含口令字样不误触。
+        # 对话上下文保留（不 reset）。完整词匹配，问句/引用含口令字样不误触。
         if self._chain is not None and self._chain.active:
             if _is_chain_command(user_message, "退出链路"):
                 self.clear_chain()
@@ -1301,17 +1301,17 @@ class AgentCore:
     ) -> str:
         """工具调用循环（编排层）：多轮 step，最多 max_turns 轮。返回最终文本。"""
         on_tool_cb = on_tool or (lambda _: None)
-        # 流程编排（v2）：流程活跃时，主循环每轮按当前 step 加载组件（tools 过滤 + prompt
+        # 流程编排：流程活跃时，主循环每轮按当前 step 加载组件（tools 过滤 + prompt
         # hook），并按 step 声明的信号完成/迁移（complete_on / on_outcome / 超时）；
         # 终步才返回用户。finally 保证任何退出路径都清零流程——组件无残留、无跨轮泄漏。
         # 无流程时本循环与引入前逐字等价（自由模式零影响）。
         chain_active = self._chain is not None and self._chain.active
-        self._interrupt_marked = False  # 每轮复位（v2.23 中断标记）
-        self._turn_active = True  # Steer 注入判定（v2.23）：turn 开始置位
-        # max-tokens sticky（v2.26）：本轮任一 step 输出触顶（finish_reason=length）后，
+        self._interrupt_marked = False  # 每轮复位（中断标记）
+        self._turn_active = True  # Steer 注入判定：turn 开始置位
+        # max-tokens sticky：本轮任一 step 输出触顶（finish_reason=length）后，
         # 「这轮没写完」这个事实钉死——半截回答不再被当正常完成返回（对齐 DSH sticky 语义）
         max_tokens_truncated = False
-        # verify-on-stop（v2.26 吸收 hermes L7）：本 turn 修改了代码文件但未运行验证 → 收尾前
+        # verify-on-stop：本 turn 修改了代码文件但未运行验证 → 收尾前
         # 注入一次验证 nudge（每 turn 限 1 次防循环）；纯笔记类文件（.md/.txt/.json/.yaml/.yml）豁免
         verify_nudged = False
         edited_code_paths: list[str] = []
@@ -1319,7 +1319,7 @@ class AgentCore:
         my_chain = self._chain  # 本线程承载的运行时（并发下可能已被同用户新请求替换）
         try:
             for turn_idx in range(turn_start, self.max_turns):
-                # Steer 注入（v2.23）：采样边界 drain——排队消息并入历史后正常采样
+                # Steer 注入：采样边界 drain——排队消息并入历史后正常采样
                 self._drain_pending_inputs()
                 if cancel_event is not None and cancel_event.is_set():
                     self.logger.info("对话已取消（cancel_event 置位），提前终止本轮")
@@ -1340,11 +1340,11 @@ class AgentCore:
                         continue
                 step = self._step(on_text, on_reasoning, on_tool_cb, on_todo, on_tool_start, turn_idx,
                                   cancel_event=cancel_event, on_image=on_image)
-                # max-tokens sticky（v2.26）：触顶即置位（DSH 语义——本 step 及之后的 step
+                # max-tokens sticky：触顶即置位（DSH 语义——本 step 及之后的 step
                 # 即使"正常完成"也不得把半截回答降级为完成）
                 if step.finish_reason == "length":
                     max_tokens_truncated = True
-                # verify-on-stop 统计（v2.26 L7）
+                # verify-on-stop 统计
                 for tc in step.tool_calls.values():
                     name = tc.get("name")
                     if name in ("edit", "write"):
@@ -1417,7 +1417,7 @@ class AgentCore:
                         )
                 elif not step.tool_calls:
                     if max_tokens_truncated and (not step.text or step.finish_reason == "length"):
-                        # 半截回答不当完成返回（v2.26）：本步又截断或无文本 → 注入纠正继续补完；
+                        # 半截回答不当完成返回：本步又截断或无文本 → 注入纠正继续补完；
                         # 本步完整写完（stop 且有文本）→ 正常返回（补完成功）
                         self._inject_correction(
                             "你上一步的回答因长度限制被截断，尚未写完。"
@@ -1425,7 +1425,7 @@ class AgentCore:
                         )
                         self.logger.warning("回答被 max_tokens 截断，注入纠正要求继续补完")
                         continue
-                    # verify-on-stop（v2.26 L7）：改过代码但未运行验证 → 收尾前注入一次 nudge
+                    # verify-on-stop：改过代码但未运行验证 → 收尾前注入一次 nudge
                     # （笔记类文件豁免；每 turn 限 1 次）
                     if (
                         not verify_nudged and ran_commands == 0
@@ -1475,7 +1475,7 @@ class AgentCore:
             on_text(msg)
             return msg
         finally:
-            self._turn_active = False  # Steer 注入判定（v2.23）：turn 结束复位
+            self._turn_active = False  # Steer 注入判定：turn 结束复位
             # 只清理本线程承载的链：同用户新消息解锁旧流后，旧 worker 的 finally 与
             # 新 worker 并发执行——此时 self._chain 可能已是新请求激活的 runtime，
             # 若按 active 条件清理会清掉新链，导致新 worker 在 delay 等待处访问

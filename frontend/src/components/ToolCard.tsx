@@ -2,7 +2,7 @@ import { Tooltip } from 'antd'
 import { CheckCircleOutlined, CloseCircleOutlined, LoadingOutlined, PauseCircleOutlined } from '@ant-design/icons'
 import type { ToolEntry } from '../store/chat'
 
-/** 工具调用卡片（v2.16）：pending 呼吸态 → 终态图标，点击展开参数。 */
+/** 工具调用卡片：pending 呼吸态 → 终态图标，点击展开参数。 */
 export function ToolCard({ entry }: { entry: ToolEntry }) {
   const icon =
     entry.status === 'pending' ? (

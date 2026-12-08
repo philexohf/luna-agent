@@ -1,7 +1,7 @@
 """会话持久化 —— 保存/恢复/导出教学对话。
 
 双后端实现（SessionBackend ABC，见 engine/storage.py）：
-  - SessionManager（文件后端，默认）：sessions/<style>/<user>/<uuid>.json（v2.14 起按用户隔离）
+  - SessionManager（文件后端，默认）：sessions/<style>/<user>/<uuid>.json（按用户隔离）
   - SqliteSessionBackend（SQLite 后端，多实例部署时经 create_session_manager 切换）
 
 用途：
@@ -32,7 +32,7 @@ from luna_agent.engine.storage import SessionBackend
 
 _USER_SAFE_RE = re.compile(r"[^\w\u4e00-\u9fff-]+")
 _LEGACY_MIGRATE_LOCK = threading.Lock()
-# 压缩状态载荷（boundary+summary）落盘上限（v2.28）：摘要远小于窗口，防御性截断防脏数据
+# 压缩状态载荷（boundary+summary）落盘上限：摘要远小于窗口，防御性截断防脏数据
 _COMPACTION_SUMMARY_MAX = 200_000
 
 
@@ -96,7 +96,7 @@ def migrate_legacy_sessions(agent_root: str) -> int:
 
 
 class SessionManager(SessionBackend):
-    """教学对话会话的保存/加载/导出管理器（文件后端，v2.14 起按用户隔离）。"""
+    """教学对话会话的保存/加载/导出管理器（文件后端，起按用户隔离）。"""
 
     def __init__(self, agent_root: str, max_per_style: int = 20, user_id: str = "default"):
         self._base = os.path.join(agent_root, "sessions")
@@ -106,7 +106,7 @@ class SessionManager(SessionBackend):
         os.makedirs(self._base, exist_ok=True)
 
     def _style_dir(self, style: str) -> str:
-        """当前用户的 style 目录：sessions/<style>/<safe_user>/（v2.14 用户隔离）。"""
+        """当前用户的 style 目录：sessions/<style>/<safe_user>/（用户隔离）。"""
         return os.path.join(self._base, style, self._user)
 
     # -----------------------------------------------------------------
@@ -327,7 +327,7 @@ class SessionManager(SessionBackend):
     def _serialize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """序列化消息列表，截断过长内容。
 
-        v2.24：content 可为 str（纯文本）或 list（图文 parts 数组）。列表原样序列化
+        content 可为 str（纯文本）或 list（图文 parts 数组）。列表原样序列化
         （JSON 兼容），仅对 str 做长度截断；避免 str() 破坏多模态结构。
         """
         out: list[dict[str, Any]] = []
@@ -339,7 +339,7 @@ class SessionManager(SessionBackend):
                 entry["tool_calls"] = m["tool_calls"]
             if m.get("tool_call_id"):
                 entry["tool_call_id"] = m["tool_call_id"]
-            # v2.26：思考内容持久化——历史会话回显时可展开查看
+            # 思考内容持久化——历史会话回显时可展开查看
             if m.get("reasoning_content"):
                 entry["reasoning_content"] = str(m["reasoning_content"])[:20000]
             out.append(entry)

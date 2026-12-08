@@ -1,4 +1,4 @@
-/** 数学保护管道（v2.16 移植自老前端 static/index.html，逻辑与 tests/test_math_delims.py 规格一致）。
+/** 数学保护管道（移植自老前端 static/index.html，逻辑与 tests/test_math_delims.py 规格一致）。
  *
  * 管线：normalizeBrackets（孤立 [ ] 行 → $$）→ extractMath（抽出公式，内部换行压空格；
  * 围栏代码块整体保护；裸圆括号按 LaTeX 命令白名单容错）→ marked（调用方）→ restore。
@@ -15,7 +15,7 @@ export function normalizeMathBrackets(md: string): string {
     .replace(/^[ \t]*\][ \t]*$/gm, () => '$$')
 }
 
-/** 反引号包裹的公式解包（v2.16）：模型常把 `\(...\)`/`$$...$$` 塞进行内代码反引号，
+/** 反引号包裹的公式解包：模型常把 `\(...\)`/`$$...$$` 塞进行内代码反引号，
  *  marked 会渲染成 <code>，而 KaTeX walker 刻意跳过代码（防误渲染）→ 公式不显示。
  *  仅当反引号内容本身就是数学分隔符（\( \) / \[ \] / $$ $$）才解包，普通代码不动。 */
 export function unwrapBacktickMath(md: string): string {
@@ -54,7 +54,7 @@ export function extractMath(md: string): { text: string; tokens: MathToken[] } {
   const tokens: MathToken[] = []
   // 围栏内容原样保留（marked 正常渲染 <pre><code>，KaTeX 跳过 pre/code），
   // 围栏外才做数学抽取。旧实现把围栏当 raw token 还原到 HTML——marked 永远看不到 ```，
-  // 代码块全部退化成字面反引号文本（v2.16 修复）。
+  // 代码块全部退化成字面反引号文本。
   const extractOutside = (seg: string): string => {
     seg = seg.replace(DELIM_RE, (m, inlineBody, bracketBody, dollarBody) => {
       const raw = inlineBody ?? bracketBody ?? dollarBody ?? ''

@@ -27,7 +27,7 @@ function CountdownText({ onExpire, label }: { onExpire: () => void; label: strin
   )
 }
 
-/** 审批弹窗（run 命令确认，v2.16）。 */
+/** 审批弹窗（run 命令确认）。 */
 export function ConfirmModal({
   detail,
   onResolve,
@@ -56,7 +56,7 @@ export function ConfirmModal({
   )
 }
 
-/** 交互提问弹窗（ask_user，v2.16）。 */
+/** 交互提问弹窗（ask_user）。 */
 export function AskModal({
   question,
   options,

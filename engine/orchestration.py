@@ -1,4 +1,4 @@
-"""声明式流程编排 — 主循环热插拔的「加载/卸载调度表」（v2.16 底座，v2 信号驱动修订）。
+"""声明式流程编排 — 主循环热插拔的「加载/卸载调度表」（信号驱动修订）。
 
 编排表 = step 序列；每个 step 声明激活期间要加载/卸载的组件：
   - tools:       本 step 允许暴露的【已有】工具名白名单（None = 继承默认阶段暴露）
@@ -16,13 +16,13 @@
           保证引擎必然终止。
   - next / on_fail / exit: 完成后的流转（on_fail 为通用兜底目标）。
 
-引擎边界（ADR-21 v2）：纯机械转换器（信号→迁移），零业务观点。
+引擎边界：纯机械转换器（信号→迁移），零业务观点。
 
-生命周期（对齐三槽「任务结束清零」）：流程激活绑定单次 chat()，主循环任何退出
+生命周期（任务结束清零）：流程激活绑定单次 chat()，主循环任何退出
 路径都经 finally 清零（含计时器取消），无残留；无流程时引擎零存在（自由模式不变）。
 
-与三槽（docs/3_slot.md，ADR 裁定不做全量系统）的本质区别：
-  三槽 = 模型运行时【动态生成/注册新工具】+ 风险槽位 + 任务生命周期清零；
+与动态工具注册方案（裁定不做全量系统）的本质区别：
+  动态注册 = 模型运行时【动态生成/注册新工具】+ 风险槽位 + 任务生命周期清零；
   编排表 = 数据驱动的【已有工具】可见性白名单 + 信号驱动迁移，不涉及动态建工具，
            风险面小得多，是 plan/execute 阶段白名单的"更细粒度 + 数据驱动"版本。
 """
@@ -209,7 +209,7 @@ class ChainRuntime:
         self._delay_flag: str | None = None
         self._delay_timer: _ThreadTimer | None = None
         self._delay_until: float | None = None  # epoch 秒（前端倒计时基准），None = 不在停顿中
-        self._delay_event: threading.Event | None = None  # 停顿到期事件（零轮询等待用，评审优化）
+        self._delay_event: threading.Event | None = None  # 停顿到期事件（零轮询等待用）
         self._visits: dict[str, int] = {}  # step → 进入次数（loop 上限的真循环计数）
         self._step_log: list[dict[str, Any]] = []
         self._step_started_at: float | None = None

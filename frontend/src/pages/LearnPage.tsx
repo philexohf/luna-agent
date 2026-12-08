@@ -132,7 +132,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
   const { data: info } = useQuery({ queryKey: ['info'], queryFn: endpoints.info })
   const { data: personasData } = useQuery({ queryKey: ['personas'], queryFn: endpoints.personas })
   const { data: history } = useQuery({ queryKey: ['history'], queryFn: endpoints.history })
-  // 用户头像（v2.26）：可设置；未设置回退默认图
+  // 用户头像：可设置；未设置回退默认图
   const { data: avatarData } = useQuery({ queryKey: ['avatar'], queryFn: endpoints.avatar })
   useEffect(() => {
     if (avatarData && avatarData.url !== null) {
@@ -147,7 +147,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
     if (chainStatusData) setChain(chainStatusData.chain ?? null)
   }, [chainStatusData, setChain])
   // 状态机当前状态：与状态面板共享缓存，3s 轮询驱动头部图标配色
-  // （v2.17：后台标签页暂停轮询——不浪费限流配额）
+  // （后台标签页暂停轮询——不浪费限流配额）
   const { data: stateData } = useQuery({
     queryKey: ['state'],
     queryFn: endpoints.state,
@@ -163,14 +163,14 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
       setMode(info.mode === 'casual' ? 'casual' : 'teaching')
       setRagOn(info.rag_enabled)
       setRagWarm(info.rag_warm)
-      // v2.16 修复：已持有 token（登录态）时不弹遮罩——否则登录后 reload 又弹，形成循环；
+      // 修复：已持有 token（登录态）时不弹遮罩——否则登录后 reload 又弹，形成循环；
       // 未登录时 info 请求本身已 401 触发 onUnauthorized 弹遮罩，此条件仅兜底
       if (info.auth_enabled && !token) setShowLogin(true)
     }
   }, [info, token, setStyle, setPhase, setMode, setShowLogin])
 
   // RAG 预热轮询（开启但未加载完 → 每 3s 探测，与旧版一致；
-  // v2.17：后台标签页暂停，降频 2s→3s 与状态机轮询对齐以节省限流配额）
+  // 后台标签页暂停，降频 2s→3s 与状态机轮询对齐以节省限流配额）
   useEffect(() => {
     if (!ragOn || ragWarm) return
     const timer = setInterval(() => {
@@ -232,7 +232,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
       .setStyle(s)
       .then(() => {
         // 后端 set_style 会重置对话历史（agent 层铁律：性格切换即重置）——
-        // 前端同步清空并提示，否则界面显示旧对话而实际已清空（v2.16 迁移对齐）
+        // 前端同步清空并提示，否则界面显示旧对话而实际已清空（迁移对齐）
         resetChat()
         qc.invalidateQueries({ queryKey: ['history'] })
         addNote('已切换导师，对话已重置，重新打个招呼吧~', 'info')
@@ -295,7 +295,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
     }
   }
 
-  // 教学链路激活/卸载（v2.16 状态可感知；v2.20 软链路：切换保留对话上下文，不清屏）
+  // 教学链路激活/卸载（状态可感知；软链路：切换保留对话上下文，不清屏）
   const onChainSelect = (name: string | undefined) => {
     if (!name) {
       void endpoints
@@ -320,7 +320,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
 
   return (
     <div className="flex h-full flex-col">
-      {/* 头部（v2.16 对齐旧版布局）：标题 → 导师 → 警告 | 项目/模型徽章 → 新对话/会话/状态 → RAG → 工具 → 管理后台 */}
+      {/* 头部：标题 → 导师 → 警告 | 项目/模型徽章 → 新对话/会话/状态 → RAG → 工具 → 管理后台 */}
       <header className="flex flex-wrap items-center gap-2 border-b border-border bg-panel px-4 py-2">
         <h1 className="luna-title">GleamLM 露娜智能体</h1>
         <Select
@@ -375,7 +375,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
             <AppstoreOutlined />
           </button>
         </Tooltip>
-        {/* 调用记录：三角形展开/收起下拉（v2.16 对齐旧版 toolDropToggle） */}
+        {/* 调用记录：三角形展开/收起下拉 */}
         <div className="relative">
           <Tooltip title={toolsOpen ? '收起调用记录' : '展开调用记录'}>
             <button
@@ -414,7 +414,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
             <ChainStatusBadge />
             {messages.map((m, i) => (
               <Fragment key={i}>
-                {/* 思考内容独立折叠条（v2.26）：在气泡外、回答之前，「思考中 ›」收起，点击展开 */}
+                {/* 思考内容独立折叠条：在气泡外、回答之前，「思考中 ›」收起，点击展开 */}
                 {m.role === 'assistant' && m.reasoning && m.reasoning.trim() ? (
                   <details className="group w-fit max-w-[85%] rounded-lg border border-border/70 bg-bubble/50">
                     <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 px-3 py-1.5 text-xs text-dim hover:text-text [&::-webkit-details-marker]:hidden">
@@ -475,7 +475,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
         </div>
       </main>
 
-      {/* 已选附件小条（v2.16：随消息注入，输入栏上方） */}
+      {/* 已选附件小条（随消息注入，输入栏上方） */}
       {chips.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 border-t border-border bg-panel px-4 py-1.5">
           <span className="text-xs text-dim">附件（随下条消息注入）：</span>
@@ -519,7 +519,7 @@ const userAvatar = useAuthStore((s) => s.avatarUrl) ?? undefined
         </div>
       )}
 
-      {/* 输入栏（v2.16 对齐旧版布局）：设置 → 输入框 → 模式 → 阶段 → 附件 → 语音 → 发送 → 计量条 */}
+      {/* 输入栏：设置 → 输入框 → 模式 → 阶段 → 附件 → 语音 → 发送 → 计量条 */}
       <footer
         className={`flex items-center gap-2 border-t border-border bg-panel px-4 py-3 ${
           phase === 'plan' ? 'phase-plan' : 'phase-execute'

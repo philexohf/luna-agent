@@ -2,8 +2,6 @@
 
 当前实现：FileBackend（磁盘文件读写）。
 将来可替换为 PostgresBackend / RedisBackend 等，调用方只依赖 ABC 接口。
-
-参见 ADR-0013（商业化架构对标调研）。
 """
 
 from __future__ import annotations

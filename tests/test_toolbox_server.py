@@ -1,4 +1,4 @@
-"""教学工具箱 server 端点测试 — analyze-grades / lesson-plan / exam（v2.18）。"""
+"""教学工具箱 server 端点测试 — analyze-grades / lesson-plan / exam。"""
 
 import asyncio
 import io
@@ -156,7 +156,7 @@ def test_grade_endpoint_bad_answer(monkeypatch):
 
 
 def test_upload_sheet_endpoint(monkeypatch, tmp_path):
-    """v2.19：批改专用上传不占附件语义、走特权门控与校验链。"""
+    """批改专用上传不占附件语义、走特权门控与校验链。"""
     from starlette.datastructures import UploadFile
 
     fake = _fake_agent()
@@ -175,7 +175,7 @@ def test_upload_sheet_endpoint(monkeypatch, tmp_path):
 
 
 def test_upload_batch_delete(monkeypatch, tmp_path):
-    """v2.24：批量删除端点（一次请求删多个，避免几十个删除请求打满限流）。"""
+    """批量删除端点（一次请求删多个，避免几十个删除请求打满限流）。"""
     from luna_agent.engine.uploads import save_upload
 
     fake = _fake_agent()
@@ -204,7 +204,7 @@ def test_upload_batch_delete_empty(monkeypatch):
 
 
 def test_exam_template_generate_normalizes_100(monkeypatch, tmp_path):
-    """v2.27 P0 回归锁：模板出卷端点生成成功路径必须执行 100 分归一化。
+    """回归锁：模板出卷端点生成成功路径必须执行 100 分归一化。
 
     曾因改名 normalize_scores 时缩进错位（调用落入 if not ok: 块内 return 之后、
     不可达），100 分约束静默失效——单测函数本身测不到端点链，本用例在端点层锁定。
@@ -240,7 +240,7 @@ def test_exam_template_generate_normalizes_100(monkeypatch, tmp_path):
 
 
 def test_resources_bg_list(monkeypatch, tmp_path):
-    """v2.24：背景图案动态清单端点——列出 resources/bg/ 下 .png（新增图免改前端代码）。"""
+    """背景图案动态清单端点——列出 resources/bg/ 下 .png（新增图免改前端代码）。"""
     bg_dir = tmp_path / "resources" / "bg"
     bg_dir.mkdir(parents=True)
     (bg_dir / "moon.png").write_bytes(b"x")
@@ -259,7 +259,7 @@ def test_resources_bg_list_missing_dir(monkeypatch, tmp_path):
 
 
 def test_toolbox_endpoints_privilege_gate(monkeypatch):
-    """审核 P2-1：非特权用户（非 default/非管理员）被门控拒绝，不消耗 LLM/不触碰文件。"""
+    """非特权用户（非 default/非管理员）被门控拒绝，不消耗 LLM/不触碰文件。"""
     fake = _fake_agent()
     monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
     monkeypatch.setattr(server_mod, "_request_user", __import__("contextvars").ContextVar("u", default="learner01"))
@@ -277,7 +277,7 @@ def test_toolbox_endpoints_privilege_gate(monkeypatch):
 
 
 def test_analyze_grades_privilege_gate(monkeypatch):
-    """审核 P2-1 补全：analyze-grades（async multipart）同样被门控拒绝，不触文件管道/审计。"""
+    """analyze-grades（async multipart）同样被门控拒绝，不触文件管道/审计。"""
     fake = _fake_agent()
     monkeypatch.setattr(server_mod, "get_agent", lambda: fake)
     monkeypatch.setattr(server_mod, "_request_user", __import__("contextvars").ContextVar("u", default="learner01"))

@@ -1,6 +1,6 @@
 """casual 会话模式（记忆门控）—— 门控 G1~G7 与其反证（2026-09-14）。
 
-不变量（docs/记忆门控-casual模式方案.md §2）：
+不变量：
 
     mode == "casual" 的会话，**不得改变** memory/learner/<uid>/ 下任何文件的语义内容。
 
@@ -45,7 +45,7 @@ from luna_agent.teaching.agent import (  # noqa: E402
     strip_teaching_only,
     teaching_only_markers_balanced,
 )
-from luna_agent.teaching.memory_v2 import (  # noqa: E402
+from luna_agent.teaching.memory_layers import (  # noqa: E402
     SYNTHESIS_SURFACES,
     TraceEvent,
     TraceWriter,
@@ -73,7 +73,7 @@ CHAT_SUMMARY = "解了一元二次方程 x^2-5x+6=0"
 
 
 class _FakeLLM:
-    """只回文本、不调工具的最小 LLM 替身（照 tests/test_p1_absorption.py 的写法）。"""
+    """只回文本、不调工具的最小 LLM 替身（照 tests/test_skill_and_memory.py 的写法）。"""
 
     last_usage = None
 
@@ -251,7 +251,7 @@ class TestToolGate:
         )
 
     def test_write_set_equals_ast_derived_writers(self):
-        """反向推导（方案 §3.3）：从 handler 源码反推「会写学习库的工具」，双向相等。
+        """反向推导：从 handler 源码反推「会写学习库的工具」，双向相等。
 
         这是「手写名单」（本仓库反复出现的那类欠债）的机械化补丁：名单漏登记会翻红，
         名单多登记（把不写库的工具也剔除）同样翻红。
@@ -437,7 +437,7 @@ class TestProfileGate:
         assert CHAT_SUMMARY in fake.prompts[0], "教学事件必须保留 —— 不能把过滤写成全灭"
 
     def test_config_switches_are_live(self, tmp_path, monkeypatch):
-        """§6 死配置接线：这三个开关此前声明了但零读取（关掉毫无效果）。"""
+        """死配置接线：这三个开关此前声明了但零读取（关掉毫无效果）。"""
         agent = _mk_agent(tmp_path, monkeypatch, config_yaml=(
             "profile:\n  enabled: false\n  threshold: 7\ntraces:\n  enabled: false\n  keep_days: 3\n"
         ))
@@ -816,7 +816,7 @@ class TestCasualPromptContract:
         assert "memory_save" in line, "教学模式该广告 memory_save（否则说明过滤被用错了地方）"
 
     def test_casual_does_not_inject_l4_skill_cards(self, tmp_path, monkeypatch):
-        """G5 原先只 gate 了 prompts/skills/*.md，**漏了 L4 技能卡**（另一条来源）。"""
+        """G5 原先只 gate 了 prompts/skills/*.md，**漏了技能卡**（另一条来源）。"""
         results = {}
         for mode in ("casual", "teaching"):
             sub = tmp_path / mode
@@ -824,7 +824,7 @@ class TestCasualPromptContract:
             a = _mk_agent(sub, monkeypatch, mode=mode, phase="execute")
             a.skill_store.record_skill("一元二次方程", "先用判别式判断根的情况", evidence="当场做对")
             results[mode] = a._build_system_prompt()
-        assert "教学技能卡" not in results["casual"], "casual 仍注入了 L4 教学技能卡"
+        assert "教学技能卡" not in results["casual"], "casual 仍注入了教学技能卡"
         assert "教学技能卡" in results["teaching"], "教学模式该注入技能卡（反证）"
 
 

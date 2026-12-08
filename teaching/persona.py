@@ -70,7 +70,7 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 class PersonaManifest:
     """单份导师人格：元数据 + 指令正文。
 
-    v2.14 扩展：subject（主修学科，前端展示/学科首席映射）、
+    扩展：subject（主修学科，前端展示/学科首席映射）、
     skills（manifest 级技能绑定——自定义导师导入不走 config.yaml 时用；缺省回退 config）。
     """
 
@@ -166,7 +166,7 @@ def list_personas(prompts_dir: str, imported_dir: str | None = None) -> tuple[di
     """
     registry: dict[str, PersonaManifest] = {}
     errors: list[str] = []
-    # 官方目录 + 导入目录（v2.14：自定义导师仅当前实例生效，不污染官方目录）
+    # 官方目录 + 导入目录（自定义导师仅当前实例生效，不污染官方目录）
     if imported_dir is None:
         imported_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "imported_personas")
     dirs = [

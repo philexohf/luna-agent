@@ -202,7 +202,7 @@ class BGEEncoder:
             return
         with self._lock:
             # 双检锁：warmup 后台线程与检索线程可能并发触发加载——加载必须整体
-            # 在锁内完成，否则并发线程各加载一份模型（数 GB 内存，2026-08-20 审核 P2）。
+            # 在锁内完成，否则并发线程各加载一份模型（数 GB 内存）。
             if self._model is not None:
                 return
             import os as _os
@@ -432,7 +432,7 @@ class KnowledgeBase:
         try:
             self.vector.add(texts)
         except Exception:  # noqa: BLE001 - 向量索引失败不阻断 BM25 可用
-            # 失败即替换为空向量索引：残留部分向量会让每次检索重复尝试加载模型（审核 P2）
+            # 失败即替换为空向量索引：残留部分向量会让每次检索重复尝试加载模型
             self.vector = _EmptyVector()
             self._persist_bm25_only()
             return len(self.chunks)

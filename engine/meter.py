@@ -66,7 +66,7 @@ class Meter:
     def summary(self, days: int = 7, user_id: str | None = None) -> dict[str, Any]:
         """按日聚合：请求数 / prompt / completion / total token，最新在前。
 
-        user_id：None = 全量（管理员视图）；非 None 只聚合该用户（v2.14 账户隔离）。
+        user_id：None = 全量（管理员视图）；非 None 只聚合该用户（账户隔离）。
         """
         since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
         try:
@@ -107,7 +107,7 @@ class Meter:
 
         与 summary(days=1) 的滚动 24 小时窗口不同：本方法午夜自动归零
         （曾因滚动窗口导致「今日」数据永不归零）。
-        user_id：None = 全量（管理员视图）；非 None 只聚合该用户（v2.14 账户隔离）。
+        user_id：None = 全量（管理员视图）；非 None 只聚合该用户（账户隔离）。
         """
         since = time.strftime("%Y-%m-%dT00:00:00")
         day = time.strftime("%Y-%m-%d")

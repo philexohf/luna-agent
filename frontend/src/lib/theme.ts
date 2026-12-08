@@ -1,6 +1,6 @@
 import type { ThemeConfig } from 'antd'
 
-/** 露娜主题：名称 → CSS 变量族 + AntD token（v2.16）。
+/** 露娜主题：名称 → CSS 变量族 + AntD token。
  *  CSS 变量是唯一事实源（index.css 定义）；AntD token 从同组变量派生，
  *  保证「换主题只动一处」——Tailwind 自由区与 AntD 组件视觉一致。 */
 export const THEMES = ['moon', 'dawn', 'plain', 'artemis', 'ishtar', 'ostara', 'yaoji'] as const
@@ -50,7 +50,7 @@ export function antdTokens(): ThemeConfig {
   }
 }
 
-/** 主题明暗判定（v2.27 修复花信黑字）：按当前 --bg 的感知亮度自动判定，
+/** 主题明暗判定：按当前 --bg 的感知亮度自动判定，
  *  取代硬编码浅色清单（新增主题漏同步 = 同类 bug 的源头）。
  *  背景色自定义覆盖（applyBg 注入 inline --bg）同样生效——自定义浅色底自动走浅色算法。 */
 export function isLightTheme(): boolean {
@@ -84,7 +84,7 @@ export function loadTheme(): ThemeName {
   return 'moon'
 }
 
-/* ── 背景定制（对齐旧版 bgColor/bgImg/bgOpacity，v2.16）──
+/* ── 背景定制（bgColor/bgImg/bgOpacity）──
    实现为 CSS 变量覆盖：inline style 注入 documentElement，
    优先级高于任何主题定义。背景颜色在切换主题时被还原为主题默认
    （见 store/ui.ts setTheme），图案/透明度为内容定制不随主题重置。 */
@@ -96,7 +96,7 @@ export interface BgOverride {
 
 const BG_KEY = 'luna_bg'
 
-// v2.24：背景图迁至 resources/bg/，列表由 GET /api/resources/bg 动态拉取（新增图免改代码）；
+// 背景图迁至 resources/bg/，列表由 GET /api/resources/bg 动态拉取（新增图免改代码）；
 // 拉取失败回退内置清单（不阻塞外观渲染）
 export const BG_IMAGES_FALLBACK = ['moon', 'back', 'logo', 'luna_title', 'luna_end', 'artemis', 'ishtar', 'ostara', 'yaoji']
 

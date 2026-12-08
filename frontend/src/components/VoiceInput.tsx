@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Tooltip } from 'antd'
 import { AudioOutlined } from '@ant-design/icons'
 
-/** 语音输入（v2.16 阶段 2）：Web Speech API，Chrome/Edge 内置引擎；不支持自动置灰。 */
+/** 语音输入（阶段 2）：Web Speech API，Chrome/Edge 内置引擎；不支持自动置灰。 */
 export function VoiceInput({ onText }: { onText: (text: string) => void }) {
   const [supported] = useState<boolean>(
     () => typeof window !== 'undefined' && !!(window as any).webkitSpeechRecognition,

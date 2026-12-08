@@ -95,7 +95,7 @@ class TestSessionManagerAutosave:
 
 
 class TestSessionUserIsolation:
-    """v2.14：会话按用户隔离——学员之间互不可见、互不可读、autosave 不串台。"""
+    """会话按用户隔离——学员之间互不可见、互不可读、autosave 不串台。"""
 
     def test_saved_session_isolated_per_user(self, tmp_path):
         a = SessionManager(str(tmp_path), user_id="alice")
@@ -119,7 +119,7 @@ class TestSessionUserIsolation:
 
 
 class TestLegacySessionMigration:
-    """v2.14：旧布局 sessions/<style>/*.json → sessions/<style>/default/。"""
+    """旧布局 sessions/<style>/*.json → sessions/<style>/default/。"""
 
     def test_migrates_legacy_layout(self, tmp_path):
         (tmp_path / "sessions" / "luna").mkdir(parents=True)
@@ -352,9 +352,9 @@ class TestAgentAutosave:
 
         agent = self._mk_agent(tmp_path, monkeypatch)
         agent.max_history_chars = 10_000_000  # 字符通道永不触发
-        # v2.23 token 账本：预置基线 0 = 全量口径（与旧行为等价），900k 增长 ≥ 0.8×1M
+        # token 账本：预置基线 0 = 全量口径（与旧行为等价），900k 增长 ≥ 0.8×1M
         agent._prefill_baseline = 0
-        agent._main_usage = SimpleNamespace(prompt_tokens=900_000)  # ≥ 1M × 0.8（v2.27 主对话快照）
+        agent._main_usage = SimpleNamespace(prompt_tokens=900_000)  # ≥ 1M × 0.8（主对话快照）
 
         calls = []
 
@@ -570,7 +570,7 @@ class TestStyleResetSymmetry:
 
 
 class TestCompactionPersistence:
-    """压缩状态随会话持久化（v2.28 修复）：恢复/重建后不重新全额计数早期历史。
+    """压缩状态随会话持久化：恢复/重建后不重新全额计数早期历史。
 
     缺陷背景：autosave/手动会话只存 canonical messages，压缩摘要与边界丢失 →
     切模型/重启后 _compaction_boundary=0，已压缩的早期内容被重新计入

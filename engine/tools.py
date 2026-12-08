@@ -26,17 +26,17 @@ MAX_READ_LINES = 2000
 MAX_GREP_MATCHES = 40
 MAX_GREP_FILES = 20000  # grep 单次扫描文件数预算（防扫进巨型 vendor 镜像树导致卡死，超限即停）
 
-# 工具可取消（v2.16）：每轮请求的 cancel_event 经 agent._execute_tool 注入线程局部，
+# 工具可取消：每轮请求的 cancel_event 经 agent._execute_tool 注入线程局部，
 # 长耗时工具（grep 的 os.walk 等）周期性检查 tool_cancelled() 实现真正可中断。
 _tool_local = threading.local()
 
 
 class AvailabilityCache:
-    """check_fn 结果缓存（v2.27 吸收 hermes L4）：TTL 30s + last-good 60s 宽限。
+    """check_fn 结果缓存：TTL 30s + last-good 60s 宽限。
 
     - TTL 内直接返回缓存结果（探测有成本：RAG 加载/进程检查，不应每轮 LLM 请求都探）
     - TTL 外探测失败时：若 60s 内有 last-good，仍按可用——一次瞬态失败不剥掉整个工具集
-      （对齐 hermes tools/registry.py 的 TTL/last-good 语义；工具级「横跳」比「偶尔不可见」糟）
+      （TTL/last-good 语义；工具级「横跳」比「偶尔不可见」糟）
     """
 
     def __init__(self, ttl: float = 30.0, grace: float = 60.0):
@@ -91,7 +91,7 @@ class TodoList:
     def update(self, todos: list[dict]) -> list[dict]:
         """规范化并替换当前清单。status 仅接受 pending / doing / done / skipped。
 
-        v2.26：条目补 title（=content）与 id（序号）——前端 TodoPanel 渲染用；
+        条目补 title（=content）与 id（序号）——前端 TodoPanel 渲染用；
         content 保留（工具结果回传/事件总线等现有消费方不受影响）。
         """
         normalized: list[dict] = []
@@ -118,7 +118,7 @@ class Tool:
     handler: Callable[[dict[str, Any]], str]
     # 只读工具：不修改磁盘/系统状态。规划阶段只暴露只读工具。
     readonly: bool = False
-    # 可用性门控（v2.27 吸收 hermes L4 check_fn）：返回 False 时工具从 LLM schema 隐藏
+    # 可用性门控：返回 False 时工具从 LLM schema 隐藏
     # （零 schema 占用）；None = 恒可用。判定结果经 AvailabilityCache TTL 缓存 + last-good 宽限。
     check_fn: Callable[[], bool] | None = None
 
@@ -138,7 +138,7 @@ class Tool:
         }
 
     def is_available(self) -> bool:
-        """可用性判定（TTL 30s 缓存 + last-good 60s 宽限，对齐 hermes registry）。
+        """可用性判定（TTL 30s 缓存 + last-good 60s 宽限）。
 
         瞬态探测失败（如 RAG 加载抖动）在宽限期内不剥掉工具集——
         模型侧表现为偶尔不可见，好过工具集反复横跳。
@@ -207,7 +207,7 @@ def _approval_family(cmd: str) -> str:
     return tokens[0]
 
 
-# 永久白名单文件（v2.27 吸收 hermes L2）：permissions.approved_families 列表。
+# 永久白名单文件：permissions.approved_families 列表。
 # 独立于 config.yaml（agent 自身工具被 protected_substrings("data") 拦截，不能改它）——
 # 落 data/ 受保护且 gitignore，用户审批的 always 白名单是运行时数据不是配置。
 _WHITELIST_FILENAME = "approved_families.yaml"
@@ -246,7 +246,7 @@ def _persist_approved_family(path: str | None, family: str, cache: set[str]) -> 
         pass
 
 
-# 工具结果失败前缀（v2.26 评审：单一事实来源）——agent._tool_status 与 audit 判定共用。
+# 工具结果失败前缀（单一事实来源）——agent._tool_status 与 audit 判定共用。
 # 前缀与实际拦截/失败返回文本对齐（2026-08-24 修正两处历史问题）：
 #   ① "受保护区域" 原为死标记——实际文本是「该路径位于受保护区域」，导致受保护拦截
 #      从未被判 failed（终态判定失真）；② "参数错误" 前缀过宽——收紧为 "参数错误: "
@@ -284,16 +284,16 @@ def make_engine_tools(
     """装配引擎通用工具（read/grep/list/run/edit/write/memory/todo_write/rag_search）。
 
     领域专用工具由应用层工厂（teaching/tools.py）装配，与本列表合并。
-    clarify（v2.22）：引擎澄清协议回调（agent.request_clarification）——工具参数
+    clarify：引擎澄清协议回调（agent.request_clarification）——工具参数
     缺失/含糊时主动提问，不依赖模型瞎猜；None = 无通道，按参数错误处理。
-    approve_whitelist_path（v2.27 吸收 hermes L2）：审批「always」作用域的永久白名单
+    approve_whitelist_path：审批「always」作用域的永久白名单
     文件（YAML: permissions.approved_families）；None = 不持久化（always 降级会话）。
     """
     root = os.path.abspath(project_root)
     policy = policy or SafetyPolicy()
     # 审批令牌缓存：命令族 → 到期时刻（monotonic）。批准一次，ttl 内同类命令免确认。
     _approval_cache: dict[str, float] = {}
-    # L2 审批作用域（v2.27）：session=进程内存免确认；always=永久白名单文件
+    # 审批作用域：session=进程内存免确认；always=永久白名单文件
     _session_approved: set[str] = set()
     _approved_families: set[str] = _load_approved_families(approve_whitelist_path)
 
@@ -313,8 +313,8 @@ def make_engine_tools(
     def _guard_path(path: str, verb: str) -> str | None:
         """受保护清单判定：返回拒绝原因文本；未命中返回 None。
 
-        单一事实来源（v2.26 评审发现 5）：edit/write 共用——原两处逐字重复。
-        匹配语义（v2.27 注释对齐）：路径段**精确匹配**（guard_rel.split(os.sep)），
+        单一事实来源：edit/write 共用——原两处逐字重复。
+        匹配语义（注释对齐）：路径段**精确匹配**（guard_rel.split(os.sep)），
         非子串——`data_analysis` 不会被 `data` 拦截；勿误以为子串匹配而放松清单。
         """
         guard_rel = _guard_rel(path)
@@ -327,7 +327,7 @@ def make_engine_tools(
     def read_file(args: dict[str, Any]) -> str:
         raw = str(args.get("path", "") or "").strip()
         if not raw:
-            # 澄清协议（v2.22）：路径缺失时主动提问，不瞎猜
+            # 澄清协议：路径缺失时主动提问，不瞎猜
             if clarify:
                 answer = clarify("要读取哪个文件？请给出项目内文件路径。").strip()
                 if answer:
@@ -374,14 +374,14 @@ def make_engine_tools(
             regex = re.compile(pattern)
         except re.error as e:
             return f"正则错误: {e}"
-        # 跳过隐藏目录、.git、大型缓存目录、运行时数据与 vendor 镜像树（v2.16 防 grep 卡死）
+        # 跳过隐藏目录、.git、大型缓存目录、运行时数据与 vendor 镜像树（防 grep 卡死）
         skip = {
             ".git", ".pytest_cache", "__pycache__", ".venv", "node_modules", "checkpoints", "data",
-            # vendor 镜像/第三方源码（docs 下 deepseek-harness/opencode/openworker 等 GB 级）
+            # vendor 镜像/第三方源码（docs 下数十个 GB 级镜像树）
             "deepseek-harness-master", "opencode-dev", "openworker", "claw-code", "vendor",
-            # 2026-08-25 补全：docs/ 下其余调研镜像树（codex/crewAI/deepagents/hermes/langchain 共约 4.8 万文件）
+            # docs/ 下其余第三方源码镜像树（共约 4.8 万文件）
             # ——曾致全项目 grep 扫描文件数超 MAX_GREP_FILES 预算提前停止，engine/teaching/tests 等
-            # 后序目录（字母序 docs < engine < teaching）永远搜不到（露娜 grep 命中不了事故根因）
+            # 后序目录（字母序 docs < engine < teaching）永远搜不到（grep 命中不了事故根因）
             "codex-main", "crewAI-main", "deepagents-main", "hermes-agent-main", "langchain-master",
             # 上面这些**保留**：`openworker` / `claw-code` / `vendor` 不带镜像后缀，约定判据覆盖不到。
             # 但 issues/main/dev 后缀的镜像树不再逐棵登记——见下方 vendor_mirror_suffixes（2026-09-15）
@@ -389,8 +389,8 @@ def make_engine_tools(
             "memory", "sessions", "snapshots", "logs", "rag_index", "dist", "imported_personas",
         }
         # docs/ 下的调研镜像树按**命名约定**跳过（2026-09-15 根治）：
-        # 同一事故已复发三次（v2.16 deepseek-harness / 2026-08-25 codex 等 / 2026-09-15 openclaw-main
-        # 4.28 万文件），根因都不是名单写错，而是「下载一棵新镜像树 = 要记得手改这个名单」。
+        # 同一事故已复发三次（增量下载的镜像树达 4.28 万文件规模）
+        # 根因都不是名单写错，而是「下载一棵新镜像树 = 要记得手改这个名单」。
         # 下载的第三方源码包默认目录名带 -main/-master/-dev 后缀，故此处按后缀判，且**只在 docs/ 这层生效**
         # （docs/ 是资料区；别处的同名目录不受影响，也不误伤 docs 下的中文资料目录如 K12题库/课标OCR）。
         vendor_mirror_suffixes = ("-main", "-master", "-dev")
@@ -459,7 +459,7 @@ def make_engine_tools(
     def run(args: dict[str, Any]) -> str:
         cmd = str(args.get("command", "") or "").strip()
         if not cmd:
-            # 澄清协议（v2.22）：命令缺失时主动提问，不瞎猜
+            # 澄清协议：命令缺失时主动提问，不瞎猜
             if clarify:
                 answer = clarify("要执行什么命令？请给出完整命令。").strip()
                 if answer:
@@ -469,7 +469,7 @@ def make_engine_tools(
                     return "参数错误: 缺少 command"
             else:
                 return "参数错误: 缺少 command"
-        # 钳制超时（v2.14）：模型可请求任意大 timeout 挂住 worker 线程——上限 300s
+        # 钳制超时：模型可请求任意大 timeout 挂住 worker 线程——上限 300s
         timeout = max(1, min(int(args.get("timeout", 10)), 300))
         scope = validate_command_paths(cmd, (root,))
         if not scope.allowed:
@@ -481,7 +481,7 @@ def make_engine_tools(
         if verdict == "ask":
             family = _approval_family(cmd)
             now = time.monotonic()
-            # L2 审批作用域判定顺序（v2.27 吸收 hermes approval.py）：
+            # 审批作用域判定顺序：
             #   1. always 永久白名单（跨进程持久化）
             #   2. session 进程内免确认
             #   3. 旧 TTL 令牌（approve_token_ttl 兼容路径）
@@ -500,7 +500,7 @@ def make_engine_tools(
                 scope = decision if isinstance(decision, str) else ""
                 if scope == "always":
                     # 永久白名单：落盘（无路径时降级会话）。白名单文件在 data/ 受保护区，
-                    # agent 自身工具改不了它——写入只可能来自用户审批（对齐 hermes）
+                    # agent 自身工具改不了它——写入只可能来自用户审批
                     _persist_approved_family(approve_whitelist_path, family, _approved_families)
                 elif scope == "session":
                     _session_approved.add(family)
@@ -540,7 +540,7 @@ def make_engine_tools(
                 content = f.read()
             backed_up = bool(snapshot_manager and snapshot_manager.backup_before_edit(path))
             with open(path, "a", encoding="utf-8") as f:
-                # v2.26 评审 P2-4：原三元表达式两分支恒等（死代码误导）——清理，保持原样追加
+                # 原三元表达式两分支恒等（死代码误导）——清理，保持原样追加
                 f.write(new)
             return f"已追加内容到 {args['path']}（快照备份: {backed_up}）"
         if not old:
@@ -570,7 +570,7 @@ def make_engine_tools(
             return guard_err
         ext = os.path.splitext(path)[1].lower()
         if ext not in editable_exts:
-            # 空扩展名同样拒绝（v2.27 审核 ②）：.env/Dockerfile 等无扩展名文件
+            # 空扩展名同样拒绝：.env/Dockerfile 等无扩展名文件
             # 不在 editable 清单，也常不在受保护清单——一律禁止创建
             return f"禁止创建此类型文件（{ext or '(无扩展名)'}）。可创建类型: {', '.join(editable_exts)}"
         if os.path.exists(path):

@@ -32,7 +32,7 @@ def test_every_template_parses():
 
 
 def test_templates_use_signal_fields():
-    """模板库必须示范 v2 信号字段：至少一个模板用 complete_on/on_outcome/timeout_s。"""
+    """模板库必须示范信号字段：至少一个模板用 complete_on/on_outcome/timeout_s。"""
     signal_used = False
     for p in _templates():
         chain = load_chain_yaml(p)

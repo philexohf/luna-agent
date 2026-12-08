@@ -91,7 +91,7 @@ def test_today_empty_returns_zero(tmp_path):
 
 
 def test_today_error_path_same_shape(tmp_path):
-    """评审修复：数据库不可用时响应形状与成功路径一致（键集齐全，不 KeyError）。"""
+    """数据库不可用时响应形状与成功路径一致（键集齐全，不 KeyError）。"""
     bad_path = tmp_path / "meter.db"
     bad_path.mkdir()  # 路径是目录 → 打开失败 → 异常分支
     today = Meter(str(bad_path)).today()

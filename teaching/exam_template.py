@@ -1,4 +1,4 @@
-"""模板驱动出卷（教学事务工具箱，v2.26）。
+"""模板驱动出卷（教学事务工具箱）。
 
 工作流：docx 试卷模板（完整样例卷 或 只有题型标题的空模板）+ 教学资料
 （教程/题库等）→ LLM 依据资料按模板结构出题 → 以模板为基底写出 docx 试卷
@@ -284,7 +284,7 @@ def _validate_sections(data: dict[str, Any], spec: TemplateSpec) -> tuple[bool, 
 
 
 def normalize_scores(data: dict[str, Any], spec: "TemplateSpec | None" = None) -> None:
-    """100 分约束（v2.27 公开化：server 层跨层调用——Web 层直连教学层公开接口）。
+    """100 分约束（server 层跨层调用——Web 层直连教学层公开接口）。
 
     - 模板各节注有分值（「共N分」）→ 以模板分值为基准：合计正好 100 时原样保留；
       合计 ≠100 时按比例缩放至 100（round + 尾差修正到最后一节）。
@@ -305,7 +305,7 @@ def normalize_scores(data: dict[str, Any], spec: "TemplateSpec | None" = None) -
         sections[-1]["score_total"] = max(1, int(sections[-1]["score_total"]) + diff)
 
 
-# 兼容别名（v2.27 公开化前的旧名；保留至无消费方后删除）
+# 兼容别名（保留至无消费方后删除）
 _normalize_scores = normalize_scores
 
 

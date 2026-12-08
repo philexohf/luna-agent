@@ -1,4 +1,4 @@
-"""引擎边界守卫测试（Phase B P0，2026-08-19）——分层契约的可执行检查。
+"""引擎边界守卫测试——分层契约的可执行检查。
 
 1. 词表禁令：engine/ 内任何 .py 不得出现教学领域词。
 2. import 方向：engine/ 不得 import teaching（教学应用层），
@@ -22,7 +22,7 @@ def _engine_py_files():
 
 
 def test_engine_dir_exists():
-    assert _ENGINE_DIR.is_dir(), "engine/ 包应存在（Phase B 分层）"
+    assert _ENGINE_DIR.is_dir(), "engine/ 包应存在"
 
 
 def test_engine_zero_teaching_vocabulary():
@@ -30,7 +30,7 @@ def test_engine_zero_teaching_vocabulary():
 
     中文词按子串匹配；拉丁词（quiz/learner/persona）按词边界匹配——
     复合目录名（如 imported_personas 跳过清单）不算独立领域标识。
-    v2.20 补漏：新增 学情/学科/测验（此前注释残留"学情"未被覆盖）。
+    新增 学情/学科/测验（此前注释残留"学情"未被覆盖）。
     """
     cn_words = ("教学", "学生", "导师", "学员", "学习者", "学习", "学情", "学科", "测验")
     latin_words = ("quiz", "learner", "persona")
@@ -66,7 +66,7 @@ def test_engine_import_direction():
 
 
 def test_teaching_not_reexport_engine_privates():
-    """v2.27 接缝契约：教学层不得 re-export 引擎私有符号（_ 前缀）——
+    """接缝契约：教学层不得 re-export 引擎私有符号（_ 前缀）——
     消费方（测试/工具）直连 engine，teaching 不做引擎的"事实入口"中转。"""
     src = (_ROOT / "teaching" / "tools.py").read_text(encoding="utf-8")
     pattern = re.compile(r"^\s*(?:from|import)\s+luna_agent\.engine\b[^\n]*\b_[A-Za-z]\w*", re.M)
@@ -75,14 +75,14 @@ def test_teaching_not_reexport_engine_privates():
 
 
 def test_stepresult_public_alias_same_object():
-    """v2.27：公开名 StepResult 与兼容别名 _StepResult 是同一类型。"""
+    """公开名 StepResult 与兼容别名 _StepResult 是同一类型。"""
     from luna_agent.engine.agent import StepResult, _StepResult
 
     assert StepResult is _StepResult
 
 
 class TestAssemblyContract:
-    """v2.27 接缝契约显式化：install_builtin_hook 装配层特权入口。"""
+    """接缝契约：install_builtin_hook 装配层特权入口。"""
 
     def _agent(self, tmp_path, monkeypatch):
         import luna_agent.teaching.agent as agent_mod

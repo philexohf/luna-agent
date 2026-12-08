@@ -40,20 +40,20 @@ class TestRunPythonCode:
         assert ok and out == "HI"
 
     def test_flood_print_capped_before_timeout(self):
-        """评审 P2-2：海量打印死循环——输出超限即终止（测试本身不 OOM）。"""
+        """海量打印死循环——输出超限即终止（测试本身不 OOM）。"""
         ok, out = run_python_code('while True:\n    print("x" * 1000)', timeout=10)
         assert "已终止" in out  # 超限 kill，而非等超时
         assert len(out) < 20000  # 输出封顶，未无限缓冲
 
     def test_stderr_warning_merged_on_success(self):
-        """评审 P3-2：成功但 stderr 有警告 → 并入输出，防"无输出但成功"误导。"""
+        """成功但 stderr 有警告 → 并入输出，防"无输出但成功"误导。"""
         import warnings
         ok, out = run_python_code("import warnings\nwarnings.warn('deprecated')\nprint('done')")
         assert ok and "done" in out
         assert "stderr" in out and "deprecated" in out
 
     def test_interpreter_unavailable(self, monkeypatch):
-        """评审 P2-1：使用 sys.executable——宿主解释器失效时明确报错。"""
+        """使用 sys.executable——宿主解释器失效时明确报错。"""
         monkeypatch.setattr("luna_agent.teaching.code.sys.executable", "不存在的解释器.exe")
         ok, out = run_python_code("print(1)")
         assert not ok and "解释器不可用" in out
@@ -81,7 +81,7 @@ class TestCodeRunHandler:
 
 
 class TestCodeSafetyAllowlist:
-    """审核 P1：ast 白名单封堵文件/网络/子进程/dunder 逃逸链（教学练习仍全量可用）。"""
+    """ast 白名单封堵文件/网络/子进程/dunder 逃逸链（教学练习仍全量可用）。"""
 
     def test_normal_teaching_code_passes(self):
         cases = [

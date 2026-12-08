@@ -23,7 +23,7 @@ def test_record_inserts_row(tmp_path):
 
 
 def test_post_tool_hook_outcome_detection(tmp_path):
-    """v2.26 评审方案 B：审计消费 TOOL_DONE 的 status（权威判定），失败/interrupted/ok 三态。"""
+    """审计消费 TOOL_DONE 的 status（权威判定），失败/interrupted/ok 三态。"""
     bus = EventBus()
     audit = AuditLogger(str(tmp_path / "meter.db"))
     audit.subscribe(bus)
@@ -35,10 +35,10 @@ def test_post_tool_hook_outcome_detection(tmp_path):
 
 
 def test_audit_failed_covers_all_markers(tmp_path):
-    """v2.26 评审（P1）：安全拦截类失败必须记 failed——doom-loop/路径越出/受保护/参数校验等。"""
+    """安全拦截类失败必须记 failed——doom-loop/路径越出/受保护/参数校验等。"""
     from luna_agent.engine.tools import FAILED_MARKERS, is_failed_result
 
-    # 单一事实来源清单完整（评审要求 11 条）
+    # 单一事实来源清单完整（11 条）
     assert len(FAILED_MARKERS) == 11
     for marker in ("[doom-loop]", "路径越出", "该路径位于受保护区域", "参数校验失败", "用户拒绝了命令审批"):
         assert marker in FAILED_MARKERS, f"缺失标记: {marker}"

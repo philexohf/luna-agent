@@ -6,7 +6,7 @@ import type { SessionSummary } from '../api/endpoints'
 import { useChatStore } from '../store/chat'
 import { useUIStore } from '../store/ui'
 
-/** 会话面板（v2.16 阶段 2）：保存/加载/删除/导出。 */
+/** 会话面板（阶段 2）：保存/加载/删除/导出。 */
 export function SessionsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const qc = useQueryClient()
   const { data } = useQuery({ queryKey: ['sessions'], queryFn: endpoints.sessions, enabled: open })

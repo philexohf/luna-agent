@@ -1,4 +1,4 @@
-"""批量批改 — 班级答题卷判题（教学事务工具箱，v2.18/v2.19）。
+"""批量批改 — 班级答题卷判题（教学事务工具箱，/）。
 
 输入：标准答案文件 + 班级答题卷（每生一份 .md/.txt/.docx）。
 解析（统一卷面扫描器，适配真实试卷结构）：
@@ -18,7 +18,7 @@ import io
 import re
 from typing import Any
 
-# 大题标题（v2.21 双分支）：
+# 大题标题（双分支）：
 # ① 行首非数字且行内含「N分」（一、简答题（共3小题，总计15分）/ 简答题（15分）/ 综合题。（35分））；
 # ② 裸题型词标题（无分值也认）：中文数字+、+题型词（三、简答题 / 二、程序题）——真实卷子存在不带分标题，
 #    此前被当散落垃圾丢弃 → section 标签丢失（仅影响 AI 判分 prompt 的大题名显示）。
@@ -33,7 +33,7 @@ _ANSWER_LINE_RE = re.compile(r"^(\d+)\s*(?:[、)）:]|[.．](?=\s|$|[（(]))\s*(
 # 答案区标记：标记后的文本为答案（区内不再识别题号行）
 _ANSWER_MARKERS = ("标准答案", "参考代码", "完整标准答案代码")
 _SCORE_PAT = re.compile(r"(\d+(?:\.\d+)?)\s*分")
-# 无分值大题标题（v2.21）：中文编号+分隔符且以题型词结尾（三、论述题 / （三）综合题）。
+# 无分值大题标题：中文编号+分隔符且以题型词结尾（三、论述题 / （三）综合题）。
 # 不含「数字分」；答案区分点（一、核心原因 / 二、改进方案）不以题型词结尾，天然排除
 _SECTION_TITLE_RE = re.compile(r"^[（(]?[一二三四五六七八九十]+[）)]?\s*[、.]\s*\S.*?(?:题|问|答题|作文)$")
 
@@ -177,7 +177,7 @@ def _scan_units(text: str) -> list[dict[str, Any]]:
             section_score = _extract_score(line) or 0
             continue
         # 无分值大题标题（三、论述题 / （三）论述题）：题干区识别为新 section
-        # （v2.21：分值未写在标题行的卷面不再丢 section）。答案区分点（一、核心原因）
+        # （分值未写在标题行的卷面不再丢 section）。答案区分点（一、核心原因）
         # 在答案区保护内（pend_in_ans/sec_in_ans）或题号行剩余（pend 内），天然不进入此分支
         if not pend_in_ans and not sec_in_ans and _SECTION_TITLE_RE.match(line):
             flush_pend()
@@ -251,7 +251,7 @@ def _scan_units(text: str) -> list[dict[str, Any]]:
                     pend["ans"].append(rest[1].strip())
                 pend_in_ans = True
                 continue
-            # 答案区已有内容后的中文编号题型词行 = 新大题标题（v2.21：无分值标题切断答案区；
+            # 答案区已有内容后的中文编号题型词行 = 新大题标题（无分值标题切断答案区；
             # 答案区分点（二、改进方案）不以题型词结尾，天然不匹配）
             if pend_in_ans and pend["ans"] and _SECTION_TITLE_RE.match(line):
                 flush_pend()
@@ -287,7 +287,7 @@ def _scan_units(text: str) -> list[dict[str, Any]]:
         if not u.get("type"):
             # 推导用答案全文（首行可能只是短句，全文长度才能识别长文本主观题）
             t = _infer_type("\n".join(u["ans"]))
-            # 大题名兜底：简答/问答等大题下短答案（无逗号/长度不足）也归 essay（v2.21）
+            # 大题名兜底：简答/问答等大题下短答案（无逗号/长度不足）也归 essay
             if t == "blank" and u.get("section") and any(k in u["section"] for k in _ESSAY_SECTIONS):
                 t = "essay"
             u["type"] = t

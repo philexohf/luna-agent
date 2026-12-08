@@ -1,4 +1,4 @@
-/** fetch 封装（v2.16）：token 注入 + 401 联动登录遮罩 + 错误抛出。 */
+/** fetch 封装：token 注入 + 401 联动登录遮罩 + 错误抛出。 */
 
 const TOKEN_KEY = 'luna_token'
 

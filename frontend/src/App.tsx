@@ -29,7 +29,7 @@ function ThemedApp() {
       locale={zhCN}
       theme={{
         ...antdTokens(),
-        // 明暗算法按 --bg 感知亮度自动判定（v2.27）：花信等浅色主题不再依赖硬编码清单
+        // 明暗算法按 --bg 感知亮度自动判定：花信等浅色主题不再依赖硬编码清单
         algorithm: isLightTheme() ? antdTheme.defaultAlgorithm : antdTheme.darkAlgorithm,
       }}
     >

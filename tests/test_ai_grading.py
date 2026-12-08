@@ -1,4 +1,4 @@
-"""主观题 AI 判分测试 — 分批/解析/重试/降级/占位（v2.19）。"""
+"""主观题 AI 判分测试 — 分批/解析/重试/降级/占位。"""
 
 import sys
 from pathlib import Path
@@ -49,7 +49,7 @@ class TestGradeEssayBatch:
         assert result["张三"][1] == {"score": 5, "reason": "超出满分", "graded": True}
         assert result["张三"][2]["score"] == 50
         assert result["李四"][1]["score"] == 1
-        # 李四题2 缺失 → 补漏待人工
+        # 李四题2 缺失 → 待人工补录
         assert result["李四"][2]["graded"] is False
 
     def test_retry_then_success(self):

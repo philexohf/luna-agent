@@ -1,4 +1,4 @@
-r"""公式保护管道规格测试 — v2.15（与 frontend/src/lib/math.ts 中正则保持同步）。
+r"""公式保护管道规格测试 — （与 frontend/src/lib/math.ts 中正则保持同步）。
 
 管线：normalizeBrackets（孤立 [ ] 行 → $$）→ extractMath（抽出公式，内部换行压空格；
 围栏代码块整体保护；裸圆括号按 LaTeX 命令白名单容错）→ marked（此处仅模拟占位）→ restore。
@@ -48,7 +48,7 @@ class _Pipeline:
 
     def extract(self, md: str) -> str:
         self.tokens = []
-        # v2.16：围栏内容原样保留（marked 才能渲染 <pre><code>），仅围栏外做数学抽取
+        # 围栏内容原样保留（marked 才能渲染 <pre><code>），仅围栏外做数学抽取
         parts = []
         last = 0
         for m in _FENCE_RE.finditer(md):
@@ -136,7 +136,7 @@ class TestMathProtection:
         assert p.tokens == [] and out == path  # \U 不在命令白名单
 
     def test_code_fence_protected(self):
-        # v2.16：围栏不再 token 化——围栏内容原样留在源文本里（marked 才能渲染成 <pre><code>），
+        # 围栏不再 token 化——围栏内容原样留在源文本里（marked 才能渲染成 <pre><code>），
         # 只抽取围栏外的数学；围栏内的 \frac 不被当公式（KaTeX 跳过 pre/code）。
         md = '上文 ```python\nprint("\\frac{1}{2}")\n``` 下文 \\(x\\)'
         p = _Pipeline()

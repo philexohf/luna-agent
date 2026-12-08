@@ -1,6 +1,6 @@
-"""本地 Ollama 支持测试（v2.28）：开关过滤 / 启用出现 / 关闭全量回退 / API 直切拦截 / 管理员门禁。
+"""本地 Ollama 支持测试：开关过滤 / 启用出现 / 关闭全量回退 / API 直切拦截 / 管理员门禁。
 
-评审补强（2026-09-01）：
+补充覆盖（2026-09-01）：
 - POST /api/model 不得绕过开关直切 ollama（悬空态闭环）
 - POST /api/ollama 仅管理员可开关（对齐 set_model/set_api_key 门禁）
 - 关闭时所有选中 ollama 的用户 agent 一并回退（不只操作者自身）
@@ -103,7 +103,7 @@ def test_disable_ollama_falls_back_all_users(monkeypatch):
     assert "alice" in built and server_mod._agents["alice"] is built["alice"]
     assert built["alice"]._built_user_id == "alice"
     assert server_mod._agents["bob"] is bob_agent
-    # RAG 状态继承（v2.16 语义）
+    # RAG 状态继承（语义）
     built["alice"].enable_rag.assert_called_once_with(True)
 
 

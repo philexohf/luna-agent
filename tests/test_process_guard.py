@@ -1,4 +1,4 @@
-"""子进程内存防护测试 — Windows Job Object 超限终止（审核 P2）。
+"""子进程内存防护测试 — Windows Job Object 超限终止。
 
 非 Windows 平台为 no-op，跳过实际限制断言。
 """

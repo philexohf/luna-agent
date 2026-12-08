@@ -2,7 +2,7 @@ import { Drawer, Table, Tag, Typography } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
 
-/** 状态色板（v2.16）：沿用项目既有配色——规划黄 / 执行绿 / 待确认橙 / 空闲灰。
+/** 状态色板：沿用项目既有配色——规划黄 / 执行绿 / 待确认橙 / 空闲灰。
  *  /api/state 返回小写枚举（planning/executing/idle/pending_confirm），查表前归一。 */
 const STATE_COLORS: Record<string, string> = {
   idle: '#8b93a7',
@@ -26,7 +26,7 @@ function StateTag({ state }: { state: string }) {
   )
 }
 
-/** 状态机流转面板（v2.16 阶段 2）：当前状态 + 流转历史，每状态独立配色。 */
+/** 状态机流转面板（阶段 2）：当前状态 + 流转历史，每状态独立配色。 */
 export function StatePanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { data } = useQuery({
     queryKey: ['state'],

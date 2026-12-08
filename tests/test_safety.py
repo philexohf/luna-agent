@@ -107,7 +107,7 @@ class TestDangerousPatterns:
             assert policy.classify_command(cmd) == "deny", cmd
 
     def test_operators_deny(self, policy):
-        """v2.26 L1：超宽单 token（>/>>/|/&&/||/&）已移除——普通管道/重定向不再全 deny
+        """超宽单 token（>/>>/|/&&/||/&）已移除——普通管道/重定向不再全 deny
         （拆 token 后各命令仍被独立判定）；组合形态拦截混淆执行。"""
         # 普通管道/重定向/串联：不再因操作符本身被 deny（各部分仍独立判定）
         assert policy.classify_command("git log | findstr init") != "deny"
@@ -203,7 +203,7 @@ class TestAskFallback:
 
 
 class TestCompoundCommands:
-    """v2.27 P2-1：复合命令（&&/||/&/;/|）拆段聚合——破坏性后段不再被前缀短路。"""
+    """复合命令（&&/||/&/;/|）拆段聚合——破坏性后段不再被前缀短路。"""
 
     def test_readonly_prefix_then_write_asks(self, policy):
         for cmd in (
@@ -309,7 +309,7 @@ class TestConfigInjection:
         assert sorted(DEFAULT_CONFIG["permissions"]["readonly_prefixes"]) == sorted(safety_mod.READONLY_PREFIXES)
 
     def test_protected_substrings_cover_engine_and_teaching(self):
-        """安全回归守护（2026-08-19 P7 后）：core/ 已删，"core" 死配置已替换——
+        """安全回归守护：core/ 已删，"core" 死配置已替换——
         保护清单必须覆盖分层后的核心代码目录 engine/ 与 teaching/，且不得残留 "core"。
         同时 DEFAULT_CONFIG 与 config.yaml 两份清单逐项一致（防再漂移）。"""
         from pathlib import Path

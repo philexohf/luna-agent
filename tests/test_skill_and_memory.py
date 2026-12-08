@@ -1,4 +1,4 @@
-"""P1 吸收测试（v2.26）：L4 技能层 / kind 分离 / verify-on-stop / aux 路由 / drift guard。"""
+"""技能层 / kind 分离 / verify-on-stop / aux 路由 / drift guard。"""
 
 import os
 import sys
@@ -84,7 +84,7 @@ class TestMemoryKind:
 
 
 class TestSkillHitRuntime:
-    """对1 运行时接线（v2.26 补）：turn 回复引用注入技能卡 → hit_skill 保活。"""
+    """turn 回复引用注入技能卡 → hit_skill 保活。"""
 
     def _mk(self, tmp_path, monkeypatch):
         import luna_agent.teaching.agent as agent_mod
@@ -141,7 +141,7 @@ class TestSkillHitRuntime:
 
 
 class TestSkillSaveTool:
-    """对1 沉淀入口（v2.26 补）：teaching_skill_save 工具写入技能卡。"""
+    """teaching_skill_save 工具写入技能卡。"""
 
     def _tools(self, tmp_path):
         from luna_agent.teaching.teaching_skill import TeachingSkillStore
@@ -174,7 +174,7 @@ class TestSkillSaveTool:
 
 
 class TestVerifyOnStop:
-    """v2.26 L7：改过代码未验证 → 收尾前注入一次 nudge；笔记豁免；有 run 不触发。"""
+    """ → 收尾前注入一次 nudge；笔记豁免；有 run 不触发。"""
 
     def _mk(self, tmp_path, monkeypatch):
         import luna_agent.teaching.agent as agent_mod

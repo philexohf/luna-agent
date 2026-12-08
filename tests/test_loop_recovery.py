@@ -1,4 +1,4 @@
-"""主循环 P0 恢复/纠正测试 — 上下文超限重试闭环 + veto 前置纠正（对齐 dsh 主循环设计）。"""
+"""主循环恢复/纠正测试 — 上下文超限重试闭环 + veto 前置纠正。"""
 
 import sys
 from pathlib import Path
@@ -120,7 +120,7 @@ class TestOverflowRecovery:
 
 
 class TestToolTerminalStatus:
-    """v2.13 轻量工具终态化：TOOL_DONE 带 status + 停止路径补中断结果（OpenWorker 模式）。"""
+    """轻量工具终态化：TOOL_DONE 带 status + 停止路径补中断结果（OpenWorker 模式）。"""
 
     def test_success_status_emitted(self, tmp_path, monkeypatch):
         from luna_agent.engine.events import EventType

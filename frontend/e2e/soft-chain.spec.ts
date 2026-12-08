@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-/** 软链路 + Steer 冒烟（v2.23）：激活/切换保留上下文/退出链路/注入不排队。
+/** 软链路 + Steer 冒烟：激活/切换保留上下文/退出链路/注入不排队。
  *  依赖后端真实 LLM（本地环境有余额）；与 chat.spec 同约定。
  *  输入框统一用 aria-label="消息输入"（busy 时 placeholder 会变化，发送按钮变「停止」）。 */
 

@@ -5,7 +5,7 @@ export interface UiChatMessage {
   role: 'user' | 'assistant'
   content: string
   images?: string[] // 用户发送的图片预览 URL（对象 URL / data URL），仅回显用
-  reasoning?: string // 模型思考过程（v2.26）：流式累积，折叠展示
+  reasoning?: string // 模型思考过程：流式累积，折叠展示
 }
 
 export interface ToolEntry {
@@ -21,7 +21,7 @@ export interface SystemNote {
   kind: 'info' | 'error' | 'queue'
 }
 
-/** 聊天状态（v2.16）：消息历史 / 工具记录 / todo / 系统提示 / busy / 链路状态。 */
+/** 聊天状态：消息历史 / 工具记录 / todo / 系统提示 / busy / 链路状态。 */
 interface ChatState {
   messages: UiChatMessage[]
   tools: ToolEntry[]
@@ -48,11 +48,11 @@ interface ChatState {
   reset: () => void
 }
 
-// addNote 去重（v2.17）：并发请求同一错误（如 429 限流）会各自 addNote 刷屏，
+// addNote 去重：并发请求同一错误（如 429 限流）会各自 addNote 刷屏，
 // 5s 窗口内相同文本+类型只显示一次。
 const NOTE_DEDUP_MS = 5000
 let _lastNote: { text: string; kind: SystemNote['kind']; at: number } | null = null
-// 自动消失（v2.21）：info/error 为临时提示，8s 后按 id 移除；queue 为持续状态提示
+// 自动消失：info/error 为临时提示，8s 后按 id 移除；queue 为持续状态提示
 // （排队中的唯一指示），不自动消失，由队列清空时 removeNotes('queue') 收敛。
 const NOTE_AUTO_DISMISS_MS = 8000
 let _noteSeq = 0

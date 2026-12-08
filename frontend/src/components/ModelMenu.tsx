@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
 import { providerDisplayName } from '../lib/providers'
 
-/** 模型快速切换（v2.16 阶段 2）：provider 目录 + 多模型 provider 子模型。 */
+/** 模型快速切换（阶段 2）：provider 目录 + 多模型 provider 子模型。 */
 export function ModelMenu() {
   const qc = useQueryClient()
   const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: endpoints.settings })
@@ -57,7 +57,7 @@ export function ModelMenu() {
             }))}
           />
           {/* 模型二级下拉：多模型 provider（deepseek/volcengine/ollama 动态枚举）可选子模型；
-              单模型也显示（v2.28 ollama 本地模型：让用户看到当前生效的模型名，而非只剩 provider） */}
+              单模型也显示（ollama 本地模型：让用户看到当前生效的模型名，而非只剩 provider） */}
           {current && current.models.length >= 1 && (
             <Select
               size="small"

@@ -162,7 +162,7 @@ class TestRateLimiter:
 
 
 class TestUserStoreDelete:
-    """v2.14：删除学员账号（档案分离语义由 server 层 purge 控制）。"""
+    """删除学员账号（档案分离语义由 server 层 purge 控制）。"""
 
     def _store(self, tmp_path):
         return UserStore(str(tmp_path / "auth_users.json"))

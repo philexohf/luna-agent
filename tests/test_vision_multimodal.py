@@ -1,4 +1,4 @@
-"""视觉多模态接入测试（v2.24）：图片上传 + 消息 parts 组装 + 历史图片裁剪 + 持久化。"""
+"""视觉多模态接入测试：图片上传 + 消息 parts 组装 + 历史图片裁剪 + 持久化。"""
 
 import sys
 from pathlib import Path
@@ -162,7 +162,7 @@ class TestLegacyImageStrip:
         assert stripped[0]["content"][1] == {"type": "text", "text": "[图片]"}
 
     def test_invalid_image_data_url_degraded_even_recent(self, tmp_path, monkeypatch):
-        """v2.26：无效图（魔数校验失败，历史遗留坏图）即使最近也降级——防每轮重发 400。"""
+        """无效图（魔数校验失败，历史遗留坏图）即使最近也降级——防每轮重发 400。"""
         import base64
 
         from luna_agent.engine.llm import LLMConfig, LLMClient

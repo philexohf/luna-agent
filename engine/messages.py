@@ -1,4 +1,4 @@
-"""消息内容辅助（v2.24 多模态）：统一处理纯文本与图文 parts 数组。
+"""消息内容辅助（多模态）：统一处理纯文本与图文 parts 数组。
 
 DeepSeek V4-Flash-Vision-Exp 等视觉模型在 user 消息中接受
 [{"type":"text",...}, {"type":"image_url","image_url":{"url":...}}] 形式的 content。

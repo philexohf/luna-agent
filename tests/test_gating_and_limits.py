@@ -1,4 +1,4 @@
-"""P2 吸收测试（v2.27）：露3 反思 nudge / L6 压缩召回 harness / L4 门控 / L2 审批作用域。"""
+"""反思 nudge / 压缩召回 harness / 工具门控 / 审批作用域。"""
 
 import sys
 import time
@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 class TestReflectNudge:
-    """露3 N 轮反思钩子：每 sediment_every_n 轮注入沉淀提示；已沉淀/未到期/关闭均不触发。"""
+    """N 轮反思钩子：每 sediment_every_n 轮注入沉淀提示；已沉淀/未到期/关闭均不触发。"""
 
     def _mk(self, tmp_path, monkeypatch, interval=None):
         import luna_agent.teaching.agent as agent_mod
@@ -105,7 +105,7 @@ class TestReflectNudge:
         agent._on_turn_end()
         text = str(self._nudges(agent)[0]["content"])
         assert "memory_save" in text and "teaching_skill_save" in text
-        assert "瞬态错误" in text, "nudge 应联动露1 反模式清单，防止沉淀污染"
+        assert "瞬态错误" in text, "nudge 应联动反模式清单，防止沉淀污染"
 
     def test_render_turn_skips_nudge(self, tmp_path, monkeypatch):
         """绘图/创作类 turn（用过 render）免反思 nudge——迭代不打断。"""
@@ -128,7 +128,7 @@ class TestReflectNudge:
 
 
 class TestToolAvailabilityGate:
-    """L4 check_fn 门控：依赖缺失的工具从 schema 隐藏；TTL/last-good 缓存语义。"""
+    """check_fn 门控：依赖缺失的工具从 schema 隐藏；TTL/last-good 缓存语义。"""
 
     @pytest.fixture(autouse=True)
     def _clear_avail_cache(self):
@@ -181,7 +181,7 @@ class TestToolAvailabilityGate:
 
         tools = {t.name: t for t in make_tools(str(tmp_path))}
         assert tools["teaching_skill_save"].is_available() is False
-        # 门控判定经进程级 TTL 缓存（对齐 hermes 进程缓存语义）——切换装配状态前清缓存
+        # 门控判定经进程级 TTL 缓存——切换装配状态前清缓存
         _tool_avail_cache.clear()
         with_skill = {t.name: t for t in make_tools(
             str(tmp_path), skill_store=object())}
@@ -233,7 +233,7 @@ class TestAvailabilityCache:
 
 
 class TestApprovalScope:
-    """L2 审批作用域三档（once/session/always）：判定顺序 + 白名单持久化。"""
+    """审批作用域三档（once/session/always）：判定顺序 + 白名单持久化。"""
 
     CMD = "python -c \"print(1)\""  # 非白名单（ask 类）、shell=False 可执行、无副作用
 
@@ -318,7 +318,7 @@ class TestApprovalScope:
         assert "不可审批放行" in out and calls == [], "危险命令直接拦截，不弹审批"
 
     def test_whitelist_file_in_protected_area(self, tmp_path):
-        """白名单文件落在 data/ 受保护区：agent edit/write 工具改不了（对齐 hermes 审批写入）。"""
+        """白名单文件落在 data/ 受保护区：agent edit/write 工具改不了。"""
         from luna_agent.engine.tools import make_engine_tools
 
         proj = tmp_path / "proj"
@@ -336,7 +336,7 @@ class TestApprovalScope:
 
 
 class TestRenderCodeLimit:
-    """v2.27 render 上限：工具描述告知限制 / max_code_chars 参数化 / 超限文案引导。"""
+    """render 上限：工具描述告知限制 / max_code_chars 参数化 / 超限文案引导。"""
 
     def test_tool_desc_mentions_limit(self, tmp_path):
         from luna_agent.teaching.tools import make_tools
@@ -382,7 +382,7 @@ class TestRenderCodeLimit:
 
 
 class TestRenderDrawingGuidance:
-    """v2.28 绘图指引：四条硬规矩必须留在工具描述里（成图质量无法自动判定，
+    """绘图指引：四条硬规矩必须留在工具描述里（成图质量无法自动判定，
     真正判据是人眼看 .workbuddy/gallery/ 的对比图；此处只锁「描述不许悄悄丢指引」）。"""
 
     def test_desc_warns_about_arrow_api(self, tmp_path):
@@ -408,7 +408,7 @@ class TestRenderDrawingGuidance:
         from luna_agent.teaching.tools import make_tools
 
         d = {t.name: t for t in make_tools(str(tmp_path))}["render"].description
-        assert "layer_stack" in d, "分层图应指向 layer_stack 原语（v2.30）"
+        assert "layer_stack" in d, "分层图应指向 layer_stack 原语"
 
     def test_desc_points_at_layer_stack_for_layered_diagrams(self, tmp_path):
         """分层/架构图必须指向原语：手算排版必然压字（2026-09-14 实测 5/5 层全撞）。"""
@@ -420,7 +420,7 @@ class TestRenderDrawingGuidance:
 
 
 class TestLoopBackPrimitive:
-    """v2.27 回环原语：一条连续实线沿图外缘绕行，出口/入口在框侧边中点，不压框。"""
+    """回环原语：一条连续实线沿图外缘绕行，出口/入口在框侧边中点，不压框。"""
 
     def _ax(self):
         import matplotlib
@@ -477,7 +477,7 @@ class TestLoopBackPrimitive:
             img_preamble="", code="", out_path="x.png",
             loop_helper=_LOOP_HELPER_SRC, layer_helper=_LAYER_HELPER_SRC)
         assert "def loop_back" in wrapped, "模板应注入 loop_back 原语源码"
-        assert "def layer_stack" in wrapped, "模板应注入 layer_stack 原语源码（v2.30）"
+        assert "def layer_stack" in wrapped, "模板应注入 layer_stack 原语源码"
 
     def test_tool_desc_mentions_helper(self, tmp_path):
         from luna_agent.teaching.tools import make_tools
@@ -487,7 +487,7 @@ class TestLoopBackPrimitive:
 
 
 class TestWriteExtGuard:
-    """v2.27 审核 ②：write 工具禁止创建无扩展名文件（.env/Dockerfile 类）。"""
+    """审核 ②：write 工具禁止创建无扩展名文件（.env/Dockerfile 类）。"""
 
     def test_extensionless_write_rejected(self, tmp_path):
         from luna_agent.engine.tools import make_engine_tools
@@ -506,7 +506,7 @@ class TestWriteExtGuard:
 
 
 class TestCompressionRecallHarness:
-    """L6 压缩召回评测 harness（hermes evals/compaction 教学版简化）：金标事实抽取/判分。"""
+    """压缩召回评测 harness（教学版简化）：金标事实抽取/判分。"""
 
     def test_extract_golden_facts(self):
         from scripts.compression_recall_eval import extract_golden_facts, make_fixture

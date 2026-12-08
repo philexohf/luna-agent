@@ -1,6 +1,6 @@
 import { Modal, type ModalProps } from 'antd'
 
-/** 确认弹窗原语（AntD 区，v2.16）：审批/删除/二次确认统一走这里，
+/** 确认弹窗原语（AntD 区）：审批/删除/二次确认统一走这里，
  *  promise 化接口，调用方一行代码拿用户决策。 */
 export function confirmDialog(opts: {
   title: string

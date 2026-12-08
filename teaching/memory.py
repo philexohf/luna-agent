@@ -83,9 +83,9 @@ class MemoryStore(MemoryBackend):
     def save(self, topic: str, content: str, append: bool = True, kind: str = "fact") -> str:
         """保存记忆条目。append=True 时在已有文件末尾追加（用于迭代沉淀）。
 
-        kind（v2.26 露2 记忆/技能分离）：fact=关于用户的事实；procedure=可复用的做法/排查流程。
+        kind（记忆/技能分离）：fact=关于用户的事实；procedure=可复用的做法/排查流程。
         procedure 条目在检索时加权（教学策略上下文优先）。
-        drift guard（v2.26 L8）：append 前检测外部修改（磁盘 mtime 与缓存不一致）→ 拒写 +
+        drift guard：append 前检测外部修改（磁盘 mtime 与缓存不一致）→ 拒写 +
         `.bak.<ts>` 快照，防外部编辑内容被静默覆盖丢失。
         """
         path = self._topic_path(topic)
@@ -162,7 +162,7 @@ class MemoryStore(MemoryBackend):
             for kw in re.findall(r"[\w\u4e00-\u9fff]{2,}", query.lower()):
                 if kw in content.lower():
                     score += 1
-            # v2.26 露2：procedure（可复用做法）条目加权——教学策略上下文优先
+            # procedure（可复用做法）条目加权——教学策略上下文优先
             if "[kind: procedure]" in content:
                 score += 2
             if score > 0:

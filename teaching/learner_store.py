@@ -85,7 +85,7 @@ class LearnerStore:
     def save_json(self, name: str, data: dict[str, Any]) -> None:
         p = self._json_path(name)
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        # 原子写（tmp + os.replace）：中途失败不留下损坏 JSON（审核 P3）
+        # 原子写（tmp + os.replace）：中途失败不留下损坏 JSON
         tmp = f"{p}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
@@ -94,7 +94,7 @@ class LearnerStore:
     def append_chain_run(self, record: dict[str, Any]) -> str:
         """追加一次教学链路执行记录（chain-runs.json，保留最近 50 次）。
 
-        v2.16 链路忠实可观测：每步信号/outcome/耗时/超时落盘——学情画像被链路驱动，
+        链路忠实可观测：每步信号/outcome/耗时/超时落盘——学情画像被链路驱动，
         也为后续「画像驱动教学」提供数据源。
         """
         name = "chain-runs.json"
@@ -174,7 +174,7 @@ def migrate_legacy_memory(agent_root: str) -> dict[str, int]:
 
 
 def purge_user_profile(agent_root: str, user_id: str) -> dict[str, int]:
-    """删除某学员的全部学情档案（v2.14「账号+档案」删除选项）。
+    """删除某学员的全部学情档案（「账号+档案」删除选项）。
 
     覆盖三层：memory/learner/{user}/（用户层）+ memory/<style>/learner/{user}/（导师层）
     + sessions/<style>/{user}/（会话存档，2026-08-16 会话按用户隔离后一并清除）。

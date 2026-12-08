@@ -1,4 +1,4 @@
-"""自定义导师导入/导出测试 — v2.14 阶段 3（JSON 模板 + md + subject/skills + 注册表双目录）。"""
+"""自定义导师导入/导出测试 — 阶段 3（JSON 模板 + md + subject/skills + 注册表双目录）。"""
 
 import sys
 from pathlib import Path
@@ -70,7 +70,7 @@ class TestRegistryDualDir:
 
 class TestImportedPersonaRuntime:
     def test_persona_manifest_prefers_registry(self):
-        """P1-1 修复：导入导师必须命中注册表（旧版只读 prompts/personas/，人格/工具/技能全失效）。"""
+        """导入导师必须命中注册表（旧版只读 prompts/personas/，人格/工具/技能全失效）。"""
         import types
         from luna_agent.teaching.agent import TeachingAgent
 
@@ -101,7 +101,7 @@ class TestImportedPersonaRuntime:
 
 class TestImportEndpointAuth:
     def test_import_requires_admin(self, monkeypatch):
-        """P1-2 修复：学员导入导师模板 → 403（写全局目录 + 热刷新所有实例必须限权）。"""
+        """学员导入导师模板 → 403（写全局目录 + 热刷新所有实例必须限权）。"""
         from unittest.mock import Mock
 
         import luna_agent.server as server_mod
@@ -113,7 +113,7 @@ class TestImportEndpointAuth:
         assert resp.status_code == 403
 
     def test_export_rejects_illegal_pid(self, monkeypatch):
-        """P3-3：export 的 pid 必须匹配 id 格式（防御路径穿越）。"""
+        """export 的 pid 必须匹配 id 格式（防御路径穿越）。"""
         from unittest.mock import Mock
 
         import luna_agent.server as server_mod

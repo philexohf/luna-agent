@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { endpoints, type ChainTemplateRow } from '../api/endpoints'
 import type { ChainStatus } from '../api/types'
 
-/** 教学链路选择器（v2.20 软链路入口）：卡片式列表 + 当前使用中高亮 + 激活/退出。
+/** 教学链路选择器（软链路入口）：卡片式列表 + 当前使用中高亮 + 激活/退出。
  *  语义：链路是软环节——对话上下文保留，随时可「退出链路」回自由模式。 */
 export function ChainPicker({
   chain,

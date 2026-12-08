@@ -1,6 +1,6 @@
-"""引擎能力吸收测试（v2.23）：中断标记 / token 账本 / Turn 恢复接续 / Steer 注入。
+"""引擎主循环测试：中断标记 / token 账本 / Turn 恢复接续 / Steer 注入。
 
-对齐 Codex 主循环机制：中断对模型可见、prefill 基线压缩触发、恢复接续、
+主循环机制：中断对模型可见、prefill 基线压缩触发、恢复接续、
 pending-input 采样边界注入。
 """
 
@@ -76,7 +76,7 @@ class TestInterruptMarker:
 
 
 class TestTokenLedger:
-    """机制 3：token 账本（prefill 基线 + 增量口径；数据源 _main_usage，v2.27 P2-2）。"""
+    """机制 3：token 账本（prefill 基线 + 增量口径；数据源 _main_usage）。"""
 
     def _agent(self, tmp_path, monkeypatch, context_tokens=1000):
         agent = _mk_agent(tmp_path, monkeypatch)
@@ -103,7 +103,7 @@ class TestTokenLedger:
         assert agent._token_budget_exceeded() is False
 
     def test_background_usage_overwrite_ignored(self, tmp_path, monkeypatch):
-        """P2-2：后台调用（压缩/画像）覆盖 llm.last_usage 不污染压缩判定。"""
+        """后台调用（压缩/画像）覆盖 llm.last_usage 不污染压缩判定。"""
         agent = self._agent(tmp_path, monkeypatch)
         agent._prefill_baseline = 500
         agent._main_usage = SimpleNamespace(prompt_tokens=800)  # 主对话：不触发
@@ -254,7 +254,7 @@ class TestSteerEndpoint:
 
 
 class TestRunFailureMarker:
-    """P3-3：_is_run_failure 结构化优先，剔除高误报子串（Error/error:）。"""
+    """_is_run_failure 结构化优先，剔除高误报子串（Error/error:）。"""
 
     def test_structured_prefixes_true(self, tmp_path, monkeypatch):
         agent = _mk_agent(tmp_path, monkeypatch)
@@ -268,7 +268,7 @@ class TestRunFailureMarker:
             assert agent._is_run_failure(r) is True, r
 
     def test_error_substring_in_normal_output_false(self, tmp_path, monkeypatch):
-        """正常输出含 Error/error: 不再误判失败（v2.27 P3-3）。"""
+        """正常输出含 Error/error: 不再误判失败。"""
         agent = _mk_agent(tmp_path, monkeypatch)
         for r in ("测试通过：Error 0 个", "no error: all good", "ErrorCount=0"):
             assert agent._is_run_failure(r) is False, r

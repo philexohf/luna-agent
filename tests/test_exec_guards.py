@@ -1,4 +1,4 @@
-"""v2.14 执行层工具白名单 + quiz 复习状态键归一化 回归测试。"""
+"""执行层工具白名单 + quiz 复习状态键归一化 回归测试。"""
 
 import sys
 from pathlib import Path

@@ -72,7 +72,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "approve_commands": True,
         "approve_timeout": 120,
         "approve_token_ttl": 60,  # 批准一次后同类命令免确认时长（秒），0=每次逐条确认
-        "run_memory_mb": 1536,  # run 子进程内存上限（MB），0=关闭；Windows Job Object 拦截瞬时大分配（v2.29）
+        "run_memory_mb": 1536,  # run 子进程内存上限（MB），0=关闭；Windows Job Object 拦截瞬时大分配
         "editable_exts": [".py", ".yaml", ".yml", ".md", ".txt", ".json"],
         "protected_substrings": ["checkpoints", ".git", "__pycache__", "data", "node_modules", "engine", "teaching", "prompts", "api_key.json", "rag_index", "config.yaml", "memory", "snapshots", "RAG", "server.py", "cli.py", "scripts", "docs", "logs", "luna_agent.egg-info", ".pytest_cache", ".vscode", "math-bench.json", "README.md"],
         "deny_fragments": [
@@ -110,7 +110,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "chunk_overlap": 100,
     },
     "render": {
-        "max_code_chars": 8000,  # render 绘图代码上限（字符）；0=默认 4000（v2.27）
+        "max_code_chars": 8000,  # render 绘图代码上限（字符）；0=默认 4000
     },
     "logging": {
         "enabled": True,
@@ -127,13 +127,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "compression": {
             "enabled": True,  # 对话过长时 LLM 生成摘要替代简单截断
             "keep_recent": 6,  # 保留最近 N 条消息不压缩
-            "aux_model": None,  # 压缩等后台任务用弱模型；null=主模型（v2.26 对2）
+            "aux_model": None,  # 压缩等后台任务用弱模型；null=主模型
         },
     },
     "reflect": {
         "enabled": True,  # execute 阶段工具调用后自检，动态调整教学策略
         "frequency": "milestone",  # always | milestone（仅状态变更工具后触发）| anomaly（milestone+工具失败信号：read 错误/安全拦截/审批被拒等；run 失败由 debug 闭环处理不重复触发）| never
-        "sediment_every_n": 5,  # 连续 N 轮教学后注入「沉淀反思」提示（露3 主动反思）；0=关闭
+        "sediment_every_n": 5,  # 连续 N 轮教学后注入「沉淀反思」提示；0=关闭
     },
     "quiz": {
         "enabled": True,  # 结构化测验系统（quiz_start / quiz_answer / quiz_review）
@@ -148,7 +148,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
     "upload": {
-        # 文件上传（v2.13）：PDF/MD/PY/TXT 等提取文本注入对话，read_upload 读全文
+        # 文件上传：PDF/MD/PY/TXT 等提取文本注入对话，read_upload 读全文
         "enabled": True,
         "dir": "data/uploads",  # 相对智能体包根；gitignore；受 protected_substrings("data") 与 grep skip 覆盖
         "max_size_mb": 10,
@@ -172,7 +172,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "token_ttl": 86400,  # 登录 token 有效秒数（默认 24h）
     },
     "security": {
-        "rate_limit_per_minute": 120,  # 每 IP 每分钟 API 请求上限，0=不限（v2.16 上调：React 前端轮询密度更高）
+        "rate_limit_per_minute": 120,  # 每 IP 每分钟 API 请求上限，0=不限（上调：React 前端轮询密度更高）
         "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
     },
     "meter": {

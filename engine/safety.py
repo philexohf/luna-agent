@@ -3,7 +3,7 @@
 run 工具只允许白名单内的只读命令，避免智能体误写项目文件或执行危险操作。
 设计取舍：宁可拒绝一次合理请求，也不放行一条危险命令。
 
-v2.6 重构（命令分类验证，吸收 claw-code bash_validation 思路）：
+命令分类验证：
 - 字符串黑名单 → token 级危险模式（shlex 分词后连续子序列匹配）：
   误伤消除——`format` 不再拦 `git format-patch`；`echo "a>b"` 不再被 `>` 误伤。
 - git 命令族：只读子命令表 allow / 写子命令 ask（execute 阶段可审批）。
@@ -52,19 +52,19 @@ DENY_FRAGMENTS = (
     "format",
     "shutdown",
     "taskkill",
-    # v2.26 L1（P1-3）：超宽单 token（> / >> / | / && / || / &）已移除——任何管道/重定向被
+    # L1超宽单 token（> / >> / | / && / || / &）已移除——任何管道/重定向被
     # 全 deny 属误伤（拆 token 后各命令仍被独立判定，危险命令照拦）。
     # 混淆执行（curl X | bash 跨 token 形态）由 _classify_pipe_exec 独立判定（见下）；
     # eval $( 由 _classify_eval_subst 判定（shlex 会把 "$(curl" 粘连成单 token，连续匹配失效）；
     # 本表只保留可连续子序列匹配的项：
     "iex (",
-    # Windows 原生破坏性（对齐 hermes approval.py 危险模式库）
+    # Windows 原生破坏性命令
     "reg delete", "cipher /w", "diskpart", "bcdedit /set",
     "vssadmin delete", "wbadmin delete",
 )
 
 # 管道喂解释器混淆执行（跨 token 匹配——"curl http://x | bash" 中 curl 与 | 不相邻）：
-# 下载/解码工具经管道把不可信内容喂给解释器（hermes 危险模式库的 curl|bash 家族）
+# 下载/解码工具经管道把不可信内容喂给解释器（curl|bash 家族）
 _PIPE_EXEC_DANGER_HEAD = (
     ("curl",), ("wget",), ("base64", "-d"), ("xxd", "-r"),
     ("iwr",), ("invoke-webrequest",), ("certutil", "-urlcache"),
@@ -82,7 +82,7 @@ def _classify_pipe_exec(tokens: list[str]) -> bool:
     return False
 
 
-# 复合命令分隔符（v2.27 评审 P2-1）：各段独立判定——破坏性后段不再被前缀匹配短路
+# 复合命令分隔符：各段独立判定——破坏性后段不再被前缀匹配短路
 _COMMAND_SEPARATORS = ("&&", "||", "&", ";", "|")
 
 
@@ -232,13 +232,13 @@ class SafetyPolicy:
         for frag in self.deny_fragments:
             if _is_token_subsequence(lowered, _frag_to_pattern(frag)):
                 return "deny"
-        # 1b. 管道喂解释器混淆执行（跨 token 形态，v2.26 L1）
+        # 1b. 管道喂解释器混淆执行（跨 token 形态）
         if _classify_pipe_exec(lowered):
             return "deny"
-        # 1c. eval + $() 命令替换（shlex 粘连 token，v2.26 L1）
+        # 1c. eval + $() 命令替换（shlex 粘连 token）
         if _classify_eval_subst(lowered):
             return "deny"
-        # 2. 复合命令拆段聚合（v2.27 P2-1）
+        # 2. 复合命令拆段聚合
         segments = self._split_segments(lowered)
         if len(segments) > 1:
             if any(self._classify_single(seg) == "ask" for seg in segments):
@@ -325,7 +325,7 @@ def run_command(
     approved: bool = False,
     memory_limit_mb: int | None = None,
 ) -> RunResult:
-    """执行命令（无 shell）——可选挂子进程内存上限（v2.29，对齐 code.py/render.py P2 模式）。
+    """执行命令（无 shell）——可选挂子进程内存上限。
 
     timeout 只防死循环，不防 `numpy.zeros((10**9, 10**9))` 类瞬时大分配 OOM 宿主；
     memory_limit_mb 非空时把进程挂入 Windows Job（超限即被 OS 终止）。非 Windows 平台
@@ -344,7 +344,7 @@ def run_command(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            # v2.26 评审 P3：Windows 控制台输出多为 GBK——硬编码 utf-8 会输出 � 乱码；
+            # Windows 控制台输出多为 GBK——硬编码 utf-8 会输出 � 乱码；
             # 按系统首选编码兜底（utf-8 环境不变）
             encoding=locale.getpreferredencoding(False) or "utf-8",
             errors="replace",

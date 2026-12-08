@@ -1,4 +1,4 @@
-"""v2.14 多账户隔离回归测试 — 审计/计量按用户隔离、注册原子化、审批响应者校验、run 超时钳制。
+"""多账户隔离回归测试 — 审计/计量按用户隔离、注册原子化、审批响应者校验、run 超时钳制。
 
 修复背景（2026-08-16 审核）：
   - 审计日志写入恒为 "default" 且查询不过滤 → 学员间互相可见工具参数
@@ -29,7 +29,7 @@ from luna_agent.engine.meter import Meter, UsageRecord  # noqa: E402
 def test_audit_record_defaults_to_instance_user(tmp_path):
     audit = AuditLogger(str(tmp_path / "meter.db"), user_id="alice")
     audit.record("tool_done", "read")
-    # v2.26 评审方案 B：工具记录改消费 TOOL_DONE 事件（post_tool_hook 已移除）
+    # 工具记录改消费 TOOL_DONE 事件（post_tool_hook 已移除）
     from luna_agent.engine.events import Event, EventBus, EventType
 
     bus = EventBus()
@@ -162,7 +162,7 @@ def test_answer_allows_owner(monkeypatch):
 
 
 def test_run_timeout_clamped_to_upper_bound(tmp_path, monkeypatch):
-    # Phase B P3（2026-08-19）：run 实现已迁 engine/tools.py——monkeypatch 须打实现层
+    # run 实现已迁 engine/tools.py——monkeypatch 须打实现层
     import luna_agent.engine.tools as engine_tools_mod
 
     # 注入恒 allow 的策略：默认 SafetyPolicy 会把 echo 判为 ask，审批分支提前返回

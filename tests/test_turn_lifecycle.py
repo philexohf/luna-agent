@@ -1,4 +1,4 @@
-"""P1 主循环测试 — chat 锁串行化 + 排队取消 + Model-visible ⟺ logged 不变量。"""
+"""主循环测试 — chat 锁串行化 + 排队取消 + Model-visible ⟺ logged 不变量。"""
 
 import sys
 import threading
@@ -66,7 +66,7 @@ def _mk_agent(tmp_path, monkeypatch, **kwargs):
 
 class TestChatLockSerialization:
     def test_concurrent_chats_serialized_in_order(self, tmp_path, monkeypatch):
-        """P1：chat 锁串行化——第二个请求阻塞，消息顺序 = 到达顺序。"""
+        """chat 锁串行化——第二个请求阻塞，消息顺序 = 到达顺序。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         llm = BlockingLLM()
         agent.llm = llm
@@ -89,7 +89,7 @@ class TestChatLockSerialization:
         assert [m["content"] for m in llm.sent[1] if m.get("role") == "user"] == ["A", "B"]
 
     def test_cancelled_before_lock_skips(self, tmp_path, monkeypatch):
-        """P1：排队期间被取消的消息拿锁后直接跳过，不污染历史。"""
+        """排队期间被取消的消息拿锁后直接跳过，不污染历史。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         ev = threading.Event()
         ev.set()  # 已在排队时被取消
@@ -182,7 +182,7 @@ class TestFinishReasonTermination:
         assert any(m.get("role") == "tool" for m in agent.messages)  # 工具执行结果已落历史
 
     def test_length_finish_returns_text_without_tools(self, tmp_path, monkeypatch):
-        """v2.26 max-tokens sticky：length 半截不当完成——注入纠正续写，完整后返回。"""
+        """max-tokens sticky：length 半截不当完成——注入纠正续写，完整后返回。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         llm = self.ScriptedLLM([
             [_finish_text_chunk("答案第一半", "length")],
@@ -214,7 +214,7 @@ class TestFinishReasonTermination:
         return _chunk(delta, finish_reason=finish_reason)
 
     def test_tool_calls_finish_with_incomplete_tools_terminates(self, tmp_path, monkeypatch):
-        """P2 补治：finish=tool_calls + 残缺工具 → 统一过滤后按文本终止，不空转下一轮。"""
+        """finish=tool_calls + 残缺工具 → 统一过滤后按文本终止，不空转下一轮。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         agent._all_tools = []
         agent.tool_map = {}
@@ -226,7 +226,7 @@ class TestFinishReasonTermination:
         assert not any(m.get("role") == "assistant" and m.get("tool_calls") for m in agent.messages)
 
     def test_length_finish_with_incomplete_tools_terminates(self, tmp_path, monkeypatch):
-        """v2.26 max-tokens sticky：length + 残缺工具调用 → 不当完成终止，纠正续写（防半截降级）。"""
+        """max-tokens sticky：length + 残缺工具调用 → 不当完成终止，纠正续写（防半截降级）。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         agent._all_tools = []
         agent.tool_map = {}
@@ -304,7 +304,7 @@ class TestFinalizeTurnExhausted:
 
 
 class TestModelVisibleLogged:
-    """P1-2：发送视图是 (canonical, 状态) 的纯函数；恢复后模型可见内容完整。"""
+    """发送视图是 (canonical, 状态) 的纯函数；恢复后模型可见内容完整。"""
 
     @staticmethod
     def _build_tool_conversation(agent):

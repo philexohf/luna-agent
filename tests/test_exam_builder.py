@@ -1,4 +1,4 @@
-"""考试出卷测试 — 程序化真值组装（教学事务工具箱 v2.18）。"""
+"""考试出卷测试 — 程序化真值组装（教学事务工具箱）。"""
 
 import re
 import sys
@@ -46,7 +46,7 @@ class TestBuildExam:
         assert answer == ""
 
     def test_invalid_kind_clear_error(self):
-        """审核 P3-9：非法 kind 明确报错而非静默「出题失败」。"""
+        """非法 kind 明确报错而非静默「出题失败」。"""
         exam, _ = build_exam("math", 2, "grammar")
         assert "参数错误" in exam
         assert "math 题型" in exam

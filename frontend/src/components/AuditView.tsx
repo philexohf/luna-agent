@@ -5,8 +5,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
 import type { AuditItem } from '../api/endpoints'
 
-/** 审计视图（v2.16 阶段 2，/admin）：工具/veto/审批/错误轨迹。
- *  v2.24 修复字段映射（created_at/summary）+ outcome 标记 + detail 详情查看。 */
+/** 审计视图（阶段 2，/admin）：工具/veto/审批/错误轨迹。
+ *  修复字段映射（created_at/summary）+ outcome 标记 + detail 详情查看。 */
 
 const outcomeColor = (o?: string) => {
   if (o === 'veto') return 'orange'
@@ -72,7 +72,7 @@ export function AuditView() {
   )
 }
 
-/** 项目切换（v2.16 阶段 2）：路径 + 原生文件夹选择器。 */
+/** 项目切换（阶段 2）：路径 + 原生文件夹选择器。 */
 export function ProjectSwitcher() {
   const qc = useQueryClient()
   const { data: info } = useQuery({ queryKey: ['info'], queryFn: endpoints.info })

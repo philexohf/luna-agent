@@ -31,14 +31,14 @@ class AuditLogger:
         self.db_path = db_path
         self.enabled = enabled
         self.keep_days = keep_days
-        # 归属用户（v2.14）：per-agent 实例即 per-user，写入默认带本用户，查询按用户隔离
+        # 归属用户：per-agent 实例即 per-user，写入默认带本用户，查询按用户隔离
         self.user_id = user_id
         self._last_clean_day = ""
 
     # ---------- 接入点 ----------
 
     def subscribe(self, bus) -> None:
-        """订阅 EventBus 事件（v2.26 评审方案 B：工具记录改消费 TOOL_DONE 的 status）。
+        """订阅 EventBus 事件（工具记录改消费 TOOL_DONE 的 status）。
 
         单一事实来源：失败判定不再由审计自行推断（原 post_tool_hook 只列 4 个前缀，
         doom-loop/路径越出/受保护区域/参数校验失败 等安全拦截被记成 ok）——
@@ -95,7 +95,7 @@ class AuditLogger:
         """查询审计记录，最新在前；event_type 可选过滤。
 
         user_id：None = 不过滤（管理员全量视图）；非 None 只返回该用户的记录
-        （v2.14 多账户隔离——审计 detail 含工具参数/命令全文，普通账户不得互相可见）。
+        （多账户隔离——审计 detail 含工具参数/命令全文，普通账户不得互相可见）。
         """
         since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
         sql = "SELECT ts, user_id, event_type, target, outcome, detail FROM audit_log WHERE ts >= ?"
@@ -117,7 +117,7 @@ class AuditLogger:
             {
                 "ts": r[0], "user_id": r[1], "event_type": r[2],
                 "target": r[3], "outcome": r[4], "detail": _load_json(r[5]),
-                # 前端展示别名（v2.24）：created_at = ts、summary = target——此前前端按
+                # 前端展示别名：created_at = ts、summary = target——此前前端按
                 # created_at/summary 读导致时间与摘要列空白（只有类型可见）
                 "created_at": r[0],
                 "summary": r[3] or r[2],

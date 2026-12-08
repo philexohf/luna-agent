@@ -4,7 +4,7 @@ import { DeleteOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints, type UploadRow } from '../api/endpoints'
 
-/** 附件管理（v2.18 从设置面板移至管理后台；v2.24 批量删除）：
+/** 附件管理（从设置面板移至管理后台；批量删除）：
  *  附件清单 + 单个删除 + 勾选批量删除（附件多了逐个删不完）。 */
 export function UploadManager() {
   const qc = useQueryClient()

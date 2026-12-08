@@ -1,4 +1,4 @@
-"""对3 prompt caching 量化先行（v2.27 吸收 hermes 对3，先量化收益再动）。
+"""prompt caching 量化先行（先量化收益再动）。
 
 测算对象：TeachingAgent._build_system_prompt 的各装配块（复用真实装配路径）：
   静态块（跨 turn 稳定 → 可作缓存前缀）: persona / skills / style / rag / phase / 骨架
@@ -65,7 +65,7 @@ def _measure(agent: TeachingAgent) -> dict[str, int]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="对3 prompt caching 装配 token 账本")
+    parser = argparse.ArgumentParser(description="prompt caching 装配 token 账本")
     parser.add_argument("--turns", type=int, default=10, help="模拟会话轮数")
     args = parser.parse_args()
 
@@ -116,7 +116,7 @@ def main() -> int:
                        if turns[i][l] != turns[i - 1][l])
     refactor_savings = wasted_chars  # 重构后动态段只在会话开始注入一次，会话中不再变化
 
-    print("=== 对3 prompt caching 装配 token 账本 ===")
+    print("=== prompt caching 装配 token 账本 ===")
     print(f"静态块（persona/skills/style/rag/phase/骨架）: {static_chars} 字符 ≈ {_token_estimate(static_chars)} token")
     for label in BLOCK_LABELS:
         final = turns[-1][label]

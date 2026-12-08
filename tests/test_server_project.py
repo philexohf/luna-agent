@@ -63,7 +63,7 @@ def test_set_project_rejects_missing_dir(tmp_path, monkeypatch):
 
 
 class TestSetProjectPermission:
-    """v2.26 评审修复（P1-1）：/api/project 补管理员门控——学员不可切项目根读敏感文件。"""
+    """/api/project 补管理员门控——学员不可切项目根读敏感文件。"""
 
     def _req(self, path):
         req = type("R", (), {})()
@@ -166,7 +166,7 @@ def _pool_test_setup(monkeypatch):
 
 
 def test_get_agent_concurrent_single_instance(monkeypatch):
-    """P1 修复：同用户并发懒建只产生一个实例（无锁版会分裂出多个、后写覆盖）。"""
+    """同用户并发懒建只产生一个实例（无锁版会分裂出多个、后写覆盖）。"""
     import threading
 
     built = _pool_test_setup(monkeypatch)
@@ -209,7 +209,7 @@ def test_get_agent_pool_full_returns_503(monkeypatch):
     server_mod._agents.clear()
 
 
-# ── 删除学员端点（v2.14 多学员管理闭环）──────────────────────────────
+# ── 删除学员端点（多学员管理闭环）──────────────────────────────
 
 def test_delete_user_requires_admin(monkeypatch):
     """仅管理员可删除学员；学员调用 → 403。"""
@@ -220,7 +220,7 @@ def test_delete_user_requires_admin(monkeypatch):
 
 
 def test_delete_user_purge_uses_package_root(monkeypatch, tmp_path):
-    """P1 修复：purge 的根必须是包根（agent_root），不是学员切换过的 project_root。"""
+    """purge 的根必须是包根（agent_root），不是学员切换过的 project_root。"""
     from pathlib import Path
 
     captured = {}
@@ -245,7 +245,7 @@ def test_delete_user_purge_uses_package_root(monkeypatch, tmp_path):
 
 
 def test_delete_user_purge_failure_reported(monkeypatch):
-    """P3-2：账号已删但档案清除异常 → 如实告知（warning），不静默。"""
+    """账号已删但档案清除异常 → 如实告知（warning），不静默。"""
     import luna_agent.teaching.learner_store as ls
 
     def fake_purge_boom(root, user_id):
@@ -261,7 +261,7 @@ def test_delete_user_purge_failure_reported(monkeypatch):
 
 
 def test_middleware_rejects_deleted_user_token(monkeypatch):
-    """v2.14：账号删除即吊销——token 验签通过但用户已不存在 → 401（不得重建访问）。"""
+    """账号删除即吊销——token 验签通过但用户已不存在 → 401（不得重建访问）。"""
     import asyncio
 
     from fastapi.responses import JSONResponse

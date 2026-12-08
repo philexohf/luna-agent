@@ -1,4 +1,4 @@
-"""引擎通用澄清协议测试（v2.22，elicitation 思想）——工具信息不足时主动提问而非瞎猜。"""
+"""引擎通用澄清协议测试（elicitation 思想）——工具信息不足时主动提问而非瞎猜。"""
 
 import sys
 from pathlib import Path

@@ -1,4 +1,4 @@
-"""模板驱动出卷测试（v2.26）：模板解析 / LLM JSON 容错 / 100 分归一 / docx 写出读回。"""
+"""模板驱动出卷测试：模板解析 / LLM JSON 容错 / 100 分归一 / docx 写出读回。"""
 
 import json
 import sys

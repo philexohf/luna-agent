@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-/** 链路管理面板冒烟（v2.16 e2e）：模板库 + 复制内置模板 → 校验预览 → 同名冲突拦截。
+/** 链路管理面板冒烟（e2e）：模板库 + 复制内置模板 → 校验预览 → 同名冲突拦截。
  *  只读链路：复制的是内置模板名，confirm 必被 conflict_builtin 禁用——不产生任何落盘。 */
 
 test('链路管理：模板库列出内置模板，复制 YAML 后可预览且内置同名被拦截', async ({ page }) => {

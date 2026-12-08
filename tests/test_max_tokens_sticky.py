@@ -1,4 +1,4 @@
-"""max-tokens sticky 测试（v2.26）：finish_reason=length 不再被当正常完成返回。
+"""max-tokens sticky 测试：finish_reason=length 不再被当正常完成返回。
 
 对齐 DSH：触顶后「这轮没写完」钉死——注入纠正让模型补完；连续截断至轮数耗尽兜底。
 """
@@ -145,7 +145,7 @@ class TestMaxTokensSticky:
 
 
 class TestTruncatedToolArgs:
-    """被截断的工具参数不得被报成「缺少参数」（v2.29）。
+    """被截断的工具参数不得被报成「缺少参数」。
 
     真实事故：2026-09-14 08:09 用户让露娜「绘制一下本项目的系统架构图」，第一次 render
     的参数在 1941 字符处被 max_tokens 截断（日志 08:09:00 finish_reason=length），

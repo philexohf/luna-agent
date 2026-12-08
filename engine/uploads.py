@@ -5,8 +5,8 @@
 
 支持类型：文本类（.md/.py/.txt/.json/.yaml/.csv/.log 等，UTF-8→GBK→latin-1 编码探测）
 + PDF（pypdf 提取文本层；扫描件无文本层/缺依赖 → 明确提示）
-+ Word .docx（python-docx 按 body 顺序提取段落与表格文本，v2.18——试卷批改主流输入）
-+ 图片（.png/.jpg/.jpeg/.webp/.gif，v2.24 视觉模型输入：原图保留，组装时 base64 内联）。
++ Word .docx（python-docx 按 body 顺序提取段落与表格文本，——试卷批改主流输入）
++ 图片（.png/.jpg/.jpeg/.webp/.gif，视觉模型输入：原图保留，组装时 base64 内联）。
 .doc（老式二进制）不支持：提示另存为 .docx / .md。
 """
 
@@ -24,7 +24,7 @@ TEXT_EXTS = {
 }
 DOCX_EXT = ".docx"
 PDF_EXT = ".pdf"
-# 视觉模型输入（v2.24）：JPEG/PNG/GIF/WebP，与 DeepSeek 视觉 API 支持格式对齐
+# 视觉模型输入：JPEG/PNG/GIF/WebP，与 DeepSeek 视觉 API 支持格式对齐
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 ALLOWED_EXTS = TEXT_EXTS | {PDF_EXT, DOCX_EXT} | IMAGE_EXTS
 
@@ -36,7 +36,7 @@ _IMAGE_MIME = {
 # 内联图片上限（DeepSeek 内联单图 ≤32MiB；保守给 20MiB 留余量）
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
-# 图片魔数校验（v2.24 实测教训：无效图入库后会在会话历史中反复重发，
+# 图片魔数校验（实测教训：无效图入库后会在会话历史中反复重发，
 # 每次请求都被 DeepSeek 400 "unsupported image" 炸掉——上传时即拦截）
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _JPG_MAGIC = b"\xff\xd8\xff"
@@ -184,7 +184,7 @@ def save_upload(uploads_dir: str, name: str, data: bytes, config: dict) -> tuple
 
 def upload_text_path(uploads_dir: str, file_id: str) -> Path | None:
     # 入口统一校验：file_id 必须是 12 位 hex——否则 Path 拼接会路径穿越
-    # （"../..\\Windows\\xxx" 能读出 uploads 目录外的任意 .txt，2026-08-15 评审修复）。
+    # （"../..\\Windows\\xxx" 能读出 uploads 目录外的任意 .txt，2026-08-15 修复）。
     if not _ID_RE.match(file_id):
         return None
     p = Path(uploads_dir) / f"{file_id}.txt"
@@ -219,7 +219,7 @@ def upload_meta(uploads_dir: str, file_id: str) -> dict | None:
 
 
 def image_data_url(uploads_dir: str, file_id: str) -> str | None:
-    """读取原图返回 base64 data URL（v2.24 视觉模型内联用）；非图片/超限/缺失返回 None。
+    """读取原图返回 base64 data URL（视觉模型内联用）；非图片/超限/缺失返回 None。
 
     Used by server 在组装 user 消息时把图片附件转为 OpenAI 兼容 image_url part。
     """

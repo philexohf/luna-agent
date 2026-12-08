@@ -219,7 +219,7 @@ class TestThinkingMode:
 
 
 class TestUsageMetering:
-    """流量计量（v2.7）：usage chunk 提取 + usage_callback 上报 + include_usage 参数。"""
+    """流量计量：usage chunk 提取 + usage_callback 上报 + include_usage 参数。"""
 
     def test_usage_callback_receives_record(self, monkeypatch):
         monkeypatch.setenv("DEEPSEEK_API_KEY", "k")

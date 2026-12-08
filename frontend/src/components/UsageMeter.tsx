@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Tooltip } from 'antd'
 import { endpoints } from '../api/endpoints'
 
-/** 上下文/token 计量条（v2.16）：80% 竖线 = 压缩触发点。 */
+/** 上下文/token 计量条：80% 竖线 = 压缩触发点。 */
 export function UsageMeter() {
   const [pct, setPct] = useState<number | null>(null)
   const [tokens, setTokens] = useState(0)

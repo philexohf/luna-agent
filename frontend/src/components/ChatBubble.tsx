@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-/** 聊天气泡（Tailwind 自由区原语，v2.16）——业务代码不直接裸写样式，
+/** 聊天气泡（Tailwind 自由区原语）——业务代码不直接裸写样式，
  *  气泡内 markdown/公式/图像由阶段 1 的 MessageContent 组件渲染。 */
 export function ChatBubble({
   role,
@@ -17,7 +17,7 @@ export function ChatBubble({
   mentorName?: string
   phase?: 'plan' | 'execute'
   style?: string
-  userAvatar?: string // 用户头像（v2.26：可设置；未设置回退默认）
+  userAvatar?: string // 用户头像（可设置；未设置回退默认）
 }) {
   if (role === 'user') {
     return (

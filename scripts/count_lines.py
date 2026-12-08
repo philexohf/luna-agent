@@ -1,6 +1,6 @@
 """统计项目源代码文件数与行数（快速版：仅文本扩展名 + 跳过大文件 + 进度打印）。
 
-一次性测量工具（分层评审行数统计用；开源前体检可复用）。
+一次性测量工具（分层代码行数统计用）。
 用法：python scripts/count_lines.py
 """
 
@@ -12,7 +12,7 @@ EXCLUDE = {
     'snapshots', 'sessions', 'memory', 'logs', 'data', 'rag_index',
     '.vscode', 'test-results', 'e2e-artifacts', 'luna_agent.egg-info',
     'imported_personas', 'RAG',
-    # docs/ 下的调研镜像（第三方源码，非本项目代码）
+    # docs/ 下的第三方源码镜像（非本项目代码）
     'claw-code', 'codex-main', 'crewAI-main', 'deepagents-main',
     'deepseek-harness-master', 'hermes-agent-main', 'langchain-master',
     'opencode-dev', 'openworker', 'K12题库',

@@ -1,4 +1,4 @@
-"""三层记忆测试 — teaching/memory_v2.py（L1 TraceWriter + L3 LearnerProfile）。"""
+"""三层记忆测试 — teaching/memory_layers.py（L1 TraceWriter + L3 LearnerProfile）。"""
 
 import os
 import sys
@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from luna_agent.teaching.memory_v2 import LearnerProfile, TraceEvent, TraceWriter  # noqa: E402
+from luna_agent.teaching.memory_layers import LearnerProfile, TraceEvent, TraceWriter  # noqa: E402
 
 
 @pytest.fixture()

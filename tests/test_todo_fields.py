@@ -1,4 +1,4 @@
-"""TodoList 字段测试（v2.26）：条目含 id/title/content/status——前端 TodoPanel 渲染依据。"""
+"""TodoList 字段测试：条目含 id/title/content/status——前端 TodoPanel 渲染依据。"""
 
 import sys
 from pathlib import Path

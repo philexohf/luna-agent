@@ -7,7 +7,7 @@ export default defineConfig({
   timeout: 60_000,
   retries: 0,
   // 本地 e2e 共享同一后端实例（含 60 次/分钟/IP 限流）——并行 worker 会互相触发 429
-  // 导致查询晚到覆盖注入状态/下载事件丢失；串行运行（v2.16 审核修复）
+  // 导致查询晚到覆盖注入状态/下载事件丢失；串行运行
   workers: 1,
   fullyParallel: false,
   use: {

@@ -37,7 +37,7 @@ def test_activate_chain_by_dict(monkeypatch):
         "steps": [{"id": "s1", "step": "explain", "tools": ["read"], "prompt": "讲", "exit": True}],
     }))
     assert resp["ok"] is True
-    # 软链路（v2.20）：激活不再 reset（保留对话上下文），仅清旧链路提示 + 装载新链
+    # 软链路：激活不再 reset（保留对话上下文），仅清旧链路提示 + 装载新链
     fake.reset.assert_not_called()
     fake.clear_chain.assert_called()
     fake.purge_system_messages.assert_called_once()
@@ -301,7 +301,7 @@ def test_activate_chain_by_user_template(monkeypatch, tmp_path):
 
 
 def test_chain_template_raw_blocks_traversal(monkeypatch, tmp_path):
-    """路径穿越防护（2026-08-18 安全评审）：name 白名单在 _chain_yaml_path 入口统一拦截。"""
+    """路径穿越防护（2026-08-18 安全修复）：name 白名单在 _chain_yaml_path 入口统一拦截。"""
     (tmp_path / "config.yaml").write_text("secret: x", encoding="utf-8")
     monkeypatch.setattr(server_mod, "_runtime_root", lambda: tmp_path)
     resp = server_mod.chain_template_raw("../config")
@@ -332,7 +332,7 @@ def test_chain_template_delete_traversal_blocked(monkeypatch, tmp_path):
 
 
 def test_chain_template_raw_blocks_backslash_variants(monkeypatch, tmp_path):
-    """Windows 平台变体（2026-08-18 安全评审）：反斜杠同样不在 name 白名单内。"""
+    """Windows 平台变体（2026-08-18 安全修复）：反斜杠同样不在 name 白名单内。"""
     (tmp_path / "config.yaml").write_text("secret: x", encoding="utf-8")
     monkeypatch.setattr(server_mod, "_runtime_root", lambda: tmp_path)
     for bad in ("..\\config", "a\\..\\config", "..\\..\\config"):
@@ -342,7 +342,7 @@ def test_chain_template_raw_blocks_backslash_variants(monkeypatch, tmp_path):
 
 
 def test_chain_template_raw_http_encoded_traversal(monkeypatch, tmp_path):
-    """HTTP 集成（2026-08-18 安全评审）：Starlette 对路径参数 percent-decode 后入 handler，
+    """HTTP 集成（2026-08-18 安全修复）：Starlette 对路径参数 percent-decode 后入 handler，
     编码穿越变体必须在解码后仍被白名单拦截，不得读到任意 .yaml 内容。"""
     import json
 

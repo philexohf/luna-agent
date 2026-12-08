@@ -1,4 +1,4 @@
-"""P0 吸收测试（v2.26 评审 L11/露1）：反模式防御清单 + 压缩摘要防污染前言。"""
+"""反模式防御清单 + 压缩摘要防污染前言。"""
 
 import sys
 from pathlib import Path
@@ -10,7 +10,7 @@ from luna_agent.engine.tools import make_engine_tools
 
 class TestMemorySaveGuardList:
     def test_do_not_capture_in_description(self, tmp_path):
-        """露1：memory_save 描述含五类禁止沉淀规则（防瞬态信息污染记忆库）。"""
+        """memory_save 描述含五类禁止沉淀规则（防瞬态信息污染记忆库）。"""
         tools = make_engine_tools(str(tmp_path))
         by_name = {t.name: t for t in tools}
         desc = by_name["memory_save"].description

@@ -1,4 +1,4 @@
-"""run 子进程内存防护测试 — v2.29：run_command 可选挂 Windows Job 内存上限。
+"""run 子进程内存防护测试 — run_command 可选挂 Windows Job 内存上限。
 
 覆盖：
 - run_command 层：memory_limit_mb 挂 Job（MB→字节换算）；0/None 不挂；超时路径释放句柄；

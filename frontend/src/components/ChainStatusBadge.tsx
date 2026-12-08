@@ -29,7 +29,7 @@ function useDelayCountdown(delayUntil: number | undefined | null) {
       const v = Math.max(0, Math.ceil(delayUntil * 1000 - Date.now()) / 1000)
       setLeft(v)
       if (v <= 0 && timer !== undefined) {
-        clearInterval(timer)  // 到 0 即停表（评审修复：此前 200ms 空转直到 delayUntil 变化）
+        clearInterval(timer)  // 到 0 即停表（此前 200ms 空转直到 delayUntil 变化）
         timer = undefined
       }
     }
@@ -42,7 +42,7 @@ function useDelayCountdown(delayUntil: number | undefined | null) {
   return left
 }
 
-/** 链路状态徽章（v2.16 状态可感知）：聊天区顶部显示当前教学链路与环节；
+/** 链路状态徽章（状态可感知）：聊天区顶部显示当前教学链路与环节；
  *  delay 停顿期显示倒计时；点击展开每步执行日志。链路结束（store.chain=null）直接消失。 */
 export function ChainStatusBadge() {
   const chain = useChatStore((s) => s.chain)

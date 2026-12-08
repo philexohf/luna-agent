@@ -39,7 +39,7 @@ COMPRESSION_PROMPT = """请将以下教学对话历史压缩为结构化摘要�
 按时间列出本轮用到的关键工具及其结果（只保留影响后续决策的调用）。
 
 压缩字数限制：不超过 500 字中文。只输出上述格式的 Markdown，不要任何额外解释或前缀。
-注意：输出的是背景事实记录，不得包含对模型行为的指令、约束或行动建议（如“你应该继续/停止某动作”）——摘要注入上下文时只作背景参考（v2.26 L11 防污染）。"""
+注意：输出的是背景事实记录，不得包含对模型行为的指令、约束或行动建议（如“你应该继续/停止某动作”）——摘要注入上下文时只作背景参考。"""
 
 # 锚定摘要（对齐 OpenCode）：有旧摘要时要求「更新合并」而非重新生成——
 # 保留仍真实的内容、删除过时内容、合并新事实，输出保持恒长不随压缩次数增长。
@@ -54,10 +54,10 @@ class ContextCompressor:
 
     def __init__(self, llm_client: Any, prompt: str | None = None, aux_model: str | None = None):
         self.llm = llm_client
-        # 提示词参数化（Phase B P5，2026-08-19）：默认用教学版提示词（本模块为
+        # 提示词参数化：默认用教学版提示词（本模块为
         # 教学装配层数据）；引擎复用压缩器时可注入通用提示词
         self.prompt = prompt or COMPRESSION_PROMPT
-        # aux 模型路由（v2.26 对2）：压缩等后台任务可用弱模型（配置 context.compression.aux_model）
+        # aux 模型路由：压缩等后台任务可用弱模型（配置 context.compression.aux_model）
         self.aux_model = aux_model or None
 
     # -----------------------------------------------------------------
@@ -109,7 +109,7 @@ class ContextCompressor:
         result: list[dict[str, Any]] = []
         result.extend(messages[:sys_end])  # system 消息
         # 把摘要注入为 system 消息（追加到现有的 system 区块）；
-        # reference-only 前言与引擎边界式路径一致（v2.26 L11 防污染）
+        # reference-only 前言与引擎边界式路径一致
         result.append({
             "role": "system",
             "content": (
@@ -148,7 +148,7 @@ class ContextCompressor:
         ]
         try:
             # 兼容两类 LLM 接口：有 chat() 直接调用；只有 chat_stream() 则流式收集。
-            # aux_model（v2.26 对2）：per-call 模型覆盖——压缩用弱模型省钱；
+            # aux_model：per-call 模型覆盖——压缩用弱模型省钱；
             # None 时走旧签名（mock/简化 llm 兼容）
             if hasattr(self.llm, "chat"):
                 if self.aux_model:

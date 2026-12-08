@@ -215,7 +215,7 @@ class LLMClient:
         连接类失败（网络抖动/API 间歇性不可达）在建立连接阶段自动重试——此时尚无输出，
         重试安全；流中途失败不重试（避免把半截输出再发一遍）。
 
-        model（v2.26 aux 路由）：per-call 模型覆盖（后台任务如压缩/画像用弱模型省钱）；
+        model（aux 路由）：per-call 模型覆盖（后台任务如压缩/画像用弱模型省钱）；
         None 时用 route 模型。
         """
         kwargs = _build_chat_request(self.config, messages, tools)
@@ -282,7 +282,7 @@ class LLMClient:
 
         仅聚合文本内容；模型返回 tool_calls 时其结果不在此聚合（会得到空串）——
         调用方不应传 tools，需要工具调用请用 chat_stream()。
-        model：per-call 模型覆盖（v2.26 aux 路由）。
+        model：per-call 模型覆盖（aux 路由）。
         """
         parts: list[str] = []
         for chunk in self.chat_stream(messages, tools=tools, model=model):

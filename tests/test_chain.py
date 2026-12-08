@@ -285,7 +285,7 @@ class TestAgentChainHotPlug:
     def test_execute_tool_rejects_outside_step_whitelist(self, tmp_path, monkeypatch):
         agent = _mk_chain_agent(tmp_path, monkeypatch, phase="execute")
         agent.set_chain(_chain())
-        # 软链路（v2.20）：拒绝文案带「跳出环节/退出链路」出口引导（非硬拒）
+        # 软链路：拒绝文案带「跳出环节/退出链路」出口引导（非硬拒）
         out = agent._execute_tool("run", {"command": "x"})  # s1 阶段 run 不可用
         assert "跳出环节" in out and "退出链路" in out
         assert "s1" in out and "read" in out
@@ -347,7 +347,7 @@ class TestAgentChainHotPlug:
 
 
 # ═══════════════════════════════════════════════════════════════
-# v2：信号驱动（complete_on / on_outcome / 超时）+ 忠实观测
+# 信号驱动（complete_on / on_outcome / 超时）+ 忠实观测
 # ═══════════════════════════════════════════════════════════════
 
 class TestParseChainV2:
@@ -542,7 +542,7 @@ class TestChainRuntimeV2:
         assert rt.timeout_pending() is False
 
     def test_delay_sets_flag_only(self):
-        """delay_s（v2.16 A1）：完成信号满足后停顿——计时器只置 flag，状态不变。"""
+        """delay_s（A1）：完成信号满足后停顿——计时器只置 flag，状态不变。"""
         import time
         c = parse_chain({"id": "c", "name": "n", "entry": "s", "steps": [
             {"id": "s", "step": "explain", "timeout_s": 30, "delay_s": 0.05, "next": "s2"},
@@ -800,7 +800,7 @@ class TestAgentChainV2:
         assert "chain-step" not in agent._step_hooks_pre
 
     def test_on_chain_callback_receives_transitions(self, tmp_path, monkeypatch):
-        """on_chain 回调（v2.16 状态可感知）：步骤迁移实时推送状态，聊天结束推 None。"""
+        """on_chain 回调（状态可感知）：步骤迁移实时推送状态，聊天结束推 None。"""
         agent = self._mk_ask_agent(tmp_path, monkeypatch, ask_result="[outcome:correct]")
         agent.set_chain(_chain_v2())
         llm = ScriptedLLM([
@@ -927,7 +927,7 @@ class TestAgentChainV2:
         assert {"chain_start", "chain_step", "chain_end"} <= types
 
     def test_reset_clears_residual_chain(self, tmp_path, monkeypatch):
-        """重置对话即卸载残留链路（2026-08-18 安全评审修复：此前链路挂到下次 chat 才清零）。"""
+        """重置对话即卸载残留链路（2026-08-18 修复：此前链路挂到下次 chat 才清零）。"""
         agent = self._mk_ask_agent(tmp_path, monkeypatch)
         agent.set_chain(_chain_v2())
         assert agent.chain_status() is not None
@@ -947,7 +947,7 @@ class TestAgentChainV2:
 
 
 class TestSoftChain:
-    """方向 A 软链路（v2.20）：上下文永续 / 跳出口令 / 白名单软提示。"""
+    """方向 A 软链路：上下文永续 / 跳出口令 / 白名单软提示。"""
 
     def test_exit_command_clears_chain_keeps_history(self, tmp_path, monkeypatch):
         """「退出链路」口令：链路卸载、对话消息保留（无 reset），注入退出说明。"""
@@ -982,7 +982,7 @@ class TestSoftChain:
         agent._all_tools = [read]
         agent.phase = "execute"
         agent.set_chain(_chain_v2())
-        # 断言迁移真实发生：包装 transition 记录调用（v2.21 评审补全——原用例未断言迁移目标；
+        # 断言迁移真实发生：包装 transition 记录调用（原用例未断言迁移目标；
         # 链路自动推进也会调 transition(outcome=…)，故以注入文本为准：仅在口令迁移成功时产生）
         calls: list[str] = []
         orig = agent._chain.transition
@@ -1002,7 +1002,7 @@ class TestSoftChain:
         assert agent._chain is None
 
     def test_exit_command_with_punct_still_works(self, tmp_path, monkeypatch):
-        """完整词匹配（v2.21）：带标点/空格的精确口令「退出链路。」仍触发，不误伤。"""
+        """完整词匹配：带标点/空格的精确口令「退出链路。」仍触发，不误伤。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         read = Tool(name="read", description="读文件", parameters={"path": {"type": "string"}},
                     handler=lambda a: "内容", readonly=True)
@@ -1017,7 +1017,7 @@ class TestSoftChain:
         assert any("用户已退出链路" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
 
     def test_phrase_in_question_not_triggered(self, tmp_path, monkeypatch):
-        """完整词匹配（v2.21）负面用例：普通问题含口令字样（引用/提问）不触发链路操作。
+        """完整词匹配负面用例：普通问题含口令字样（引用/提问）不触发链路操作。
 
         先迁移到 rev（exit 终点步）再提问：链路 step 流程只调 1 次 LLM 即收尾；
         若口令被子串误触，会在链路操作分支注入「用户已退出链路」或「用户请求跳过…」说明。
@@ -1039,7 +1039,7 @@ class TestSoftChain:
         assert not any("用户请求跳过当前环节" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
 
     def test_chain_command_full_word_match(self):
-        """完整词匹配（v2.21）纯函数边界：精确口令（含标点/引号装饰）触发，问句/扩展句不触发。"""
+        """完整词匹配纯函数边界：精确口令（含标点/引号装饰）触发，问句/扩展句不触发。"""
         from luna_agent.engine.agent import _is_chain_command
 
         for t in ("退出链路", "退出链路。", " 「退出链路」", "退出链路！"):
@@ -1066,7 +1066,7 @@ class TestSoftChain:
         assert any("流程已到终点" in str(m.get("content", "")) for m in agent.messages if m["role"] == "system")
 
     def test_purge_system_messages(self, tmp_path, monkeypatch):
-        """purge_system_messages（v2.21）：删链路提示/纠正，保留对话与压缩摘要/执行自检。"""
+        """purge_system_messages：删链路提示/纠正，保留对话与压缩摘要/执行自检。"""
         agent = _mk_agent(tmp_path, monkeypatch, fresh=True)
         agent.messages = [
             {"role": "system", "content": "链路环节提示"},

@@ -1,4 +1,4 @@
-"""上传附件测试 — 校验/提取/存储/读取/注入（v2.13）。"""
+"""上传附件测试 — 校验/提取/存储/读取/注入。"""
 
 import sys
 from pathlib import Path
@@ -49,7 +49,7 @@ class TestSaveUpload:
         assert not ok and "不支持的文件类型" in err
 
     def test_docx_extract_paragraph_and_table(self, tmp_path):
-        """v2.18：Word 答题卷（段落 + 表格混合）按 body 顺序提取，试卷批改主流输入。"""
+        """Word 答题卷（段落 + 表格混合）按 body 顺序提取，试卷批改主流输入。"""
         import io
 
         from docx import Document
@@ -137,7 +137,7 @@ class TestReadUpload:
 
 
 class TestPathTraversalGuard:
-    """P1 评审修复：file_id 路径穿越拦截（读链路入口统一 _ID_RE 校验）。"""
+    """file_id 路径穿越拦截（读链路入口统一 _ID_RE 校验）。"""
 
     def test_read_rejects_parent_traversal(self, tmp_path):
         out = read_upload_handler(str(tmp_path), {"file_id": "../config"})

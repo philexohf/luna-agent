@@ -1,4 +1,4 @@
-"""考试出卷 — 程序化真值组装试卷（教学事务工具箱，v2.18）。
+"""考试出卷 — 程序化真值组装试卷（教学事务工具箱）。
 
 出卷纪律：题目与答案全部来自程序化生成器（math_problem 模板计算 /
 code_quiz 模板执行 / chinese 受控题库），LLM 不参与出题与答案判定，杜绝编造。
@@ -63,7 +63,7 @@ def _chinese_questions(kind: str, count: int) -> list[dict[str, str]]:
         label = _CHINESE_KIND_LABEL.get(it["kind"], it["kind"])
         options = it.get("options") or []
         option_lines = "\n".join(f"   {o}" for o in options)
-        # v2.26：lookalike 泄底题干挖空（答案字 → （））——题目不再把答案写在题干里
+        # lookalike 泄底题干挖空（答案字 → （））——题目不再把答案写在题干里
         question = mask_lookalike_question(it["question"], it.get("answer", "")) if it["kind"] == "lookalike" else it["question"]
         out.append({
             "stem": f"[{label}] {question}\n{option_lines}" if option_lines else f"[{label}] {question}",

@@ -1,4 +1,4 @@
-/** Provider 官方显示名（v2.16）：界面展示用，避免裸显示小写 slug。 */
+/** Provider 官方显示名：界面展示用，避免裸显示小写 slug。 */
 
 const PROVIDER_NAMES: Record<string, string> = {
   deepseek: 'DeepSeek',

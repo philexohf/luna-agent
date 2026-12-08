@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-/** 面板冒烟（v2.16 e2e）：设置/会话/状态/导师模板/附件——只读检查，不做破坏性操作。 */
+/** 面板冒烟（e2e）：设置/会话/状态/导师模板/附件——只读检查，不做破坏性操作。 */
 
 test('设置面板：模型/API/导师模板/关于分区齐全，导师可导出', async ({ page }) => {
   await page.goto('/learn')
@@ -10,7 +10,7 @@ test('设置面板：模型/API/导师模板/关于分区齐全，导师可导�
   await page.getByRole('button', { name: /设置/ }).click()
   await expect(page.getByText('API Key', { exact: false }).first()).toBeVisible()
   await expect(page.getByText('导师模板', { exact: false }).first()).toBeVisible()
-  // 附件管理已移至管理后台（v2.18）——设置面板不再含「上传附件」
+  // 附件管理已移至管理后台——设置面板不再含「上传附件」
   await expect(page.getByText('关于本项目', { exact: false }).first()).toBeVisible()
   await expect(page.getByText('github.com/philexohf', { exact: false }).first()).toBeVisible()
 

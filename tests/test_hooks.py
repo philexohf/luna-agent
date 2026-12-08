@@ -1,4 +1,4 @@
-"""P2 主循环 hook 测试 — 扩展点注册 / 默认策略等价 / 异常隔离。"""
+"""主循环 hook 测试 — 扩展点注册 / 默认策略等价 / 异常隔离。"""
 
 import sys
 from pathlib import Path
@@ -129,7 +129,7 @@ class TestHookExtensionPoints:
 
 
 class TestHotPlug:
-    """P2+ 热插拔：命名注册表 + 运行时增删（add/remove，同名替换）。"""
+    """热插拔：命名注册表 + 运行时增删（add/remove，同名替换）。"""
 
     def test_named_hook_replace_and_remove(self, tmp_path, monkeypatch):
         agent = _mk_read_agent(tmp_path, monkeypatch)
@@ -194,10 +194,10 @@ class TestHotPlug:
 
 
 class TestHotPlugHardening:
-    """评审加固：迭代期热插拔快照 / 内置保留键 / 匿名自动编号 / 多纠正合并。"""
+    """迭代期热插拔快照 / 内置保留键 / 匿名自动编号 / 多纠正合并。"""
 
     def test_self_removing_hook_no_crash(self, tmp_path, monkeypatch):
-        """P1 回归：迭代期间 hook 自删（无快照时 RuntimeError: dictionary changed size）。"""
+        """迭代期间 hook 自删（无快照时 RuntimeError: dictionary changed size）。"""
         agent = _mk_read_agent(tmp_path, monkeypatch)
         calls = []
 
@@ -224,7 +224,7 @@ class TestHotPlugHardening:
             agent.remove_step_hook("post", "reflect")
         with pytest.raises(ValueError, match="受保护"):
             agent.remove_tool_hook("post", "audit")
-        # 内置 hook 未被破坏（v2.26：audit 改走事件通道，不再挂 _tool_hooks_post——
+        # 内置 hook 未被破坏（audit 改走事件通道，不再挂 _tool_hooks_post——
         # "audit" 保留键语义由 _PROTECTED_HOOK_NAMES 保护，remove 仍被拒）
         assert "reflect" in agent._step_hooks_post and "rollback" in agent._step_hooks_post
         assert "audit" not in agent._tool_hooks_post
@@ -252,7 +252,7 @@ class TestHotPlugHardening:
 
 
 class TestDisposer:
-    """add_* 返回 disposer（对齐 dsh「register 返回 disposer」）：作用域自动回卷的组合单元。"""
+    """add_* 返回 disposer（register 返回 disposer）：作用域自动回卷的组合单元。"""
 
     def test_step_disposer_removes_and_is_idempotent(self, tmp_path, monkeypatch):
         agent = _mk_read_agent(tmp_path, monkeypatch)
@@ -291,7 +291,7 @@ class TestDisposer:
             agent.add_step_hook("pre", lambda _t: None, name="a"),
             agent.add_tool_hook("post", lambda n, a, r: None, name="b"),
         ]
-        assert len(agent._step_hooks_pre) == 1 and len(agent._tool_hooks_post) == 1  # 仅 b（v2.26：audit 改走事件通道）
+        assert len(agent._step_hooks_pre) == 1 and len(agent._tool_hooks_post) == 1  # 仅 b（audit 改走事件通道）
         for d in disposers:
             d()
         assert "a" not in agent._step_hooks_pre
@@ -471,7 +471,7 @@ class TestReflectAnomaly:
         assert "正常内容" in content and "文件不存在" in content, "同名工具 snippet 被覆盖"
 
     def test_summary_includes_extended_params(self, tmp_path, monkeypatch):
-        """P1-4 白名单扩参：教学工具高频参数（expression/topic/answer）进入自检摘要。"""
+        """白名单扩参：教学工具高频参数（expression/topic/answer）进入自检摘要。"""
         agent = self._mk(tmp_path, monkeypatch)
         checked = self._hook(
             agent,

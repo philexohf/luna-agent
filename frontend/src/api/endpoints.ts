@@ -244,7 +244,7 @@ export async function uploadFile(file: File): Promise<{ ok: boolean; error?: str
   return (await resp.json()) as { ok: boolean; file_id: string; name: string }
 }
 
-// ── 教学工具箱（v2.18） ────────────────────────────────────────────────
+// ── 教学工具箱 ────────────────────────────────────────────────
 
 export interface GradeAnalysisStats {
   n: number
@@ -440,7 +440,7 @@ export function chatStream(message: string, attachments: string[] = [], signal?:
   })
 }
 
-/** Steer 注入（v2.23）：turn 活跃时把消息注入当前轮（非流式 JSON），旧流继续输出。 */
+/** Steer 注入：turn 活跃时把消息注入当前轮（非流式 JSON），旧流继续输出。 */
 export async function steerChat(message: string, attachments: string[] = []): Promise<{
   ok: boolean
   steered: boolean

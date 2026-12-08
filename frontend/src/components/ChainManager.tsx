@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
 import type { ChainPreview, ChainTemplateRow } from '../api/endpoints'
 
-/** 教学链路管理（v2.16，/admin）：模板库（内置+用户）+ YAML 导入（校验 → 强制完整预览 → 确认落盘）。 */
+/** 教学链路管理（/admin）：模板库（内置+用户）+ YAML 导入（校验 → 强制完整预览 → 确认落盘）。 */
 export function ChainManager() {
   const qc = useQueryClient()
   const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: endpoints.settings })

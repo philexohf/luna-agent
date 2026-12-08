@@ -1,4 +1,4 @@
-"""批量批改测试 — 标准答案表/答题卷解析/四题型判定/统计/CSV/报告（v2.18）。"""
+"""批量批改测试 — 标准答案表/答题卷解析/四题型判定/统计/CSV/报告。"""
 
 import sys
 from pathlib import Path
@@ -87,7 +87,7 @@ class TestParseAnswerSheet:
         assert sheet[2] == "C"
 
     def test_docx_extracted_text_compatible(self):
-        """v2.18：Word 提取文本（段落+表格单元格顺序拼接）直接可解析，解析器零改动。"""
+        """Word 提取文本（段落+表格单元格顺序拼接）直接可解析，解析器零改动。"""
         text = "# 答题卷 - 张三\n1. A\n2. 对\n3. 3.14\n4. 光合作用释放氧气\n5. C\n"
         sheet = parse_answer_sheet(text)
         assert sheet == {1: "A", 2: "对", 3: "3.14", 4: "光合作用释放氧气", 5: "C"}
@@ -145,7 +145,7 @@ class TestGradeSheetsAndOutputs:
         assert "张三,1,1,1,1,1,1,7,100.0%" in lines[1]
 
     def test_csv_formula_injection_escaped(self):
-        """审核 P2-2：学生名以 =+-@ 开头时前缀单引号，Excel 不执行公式。"""
+        """学生名以 =+-@ 开头时前缀单引号，Excel 不执行公式。"""
         std = parse_standard(STD)
         res = grade_sheets(
             std,
@@ -175,7 +175,7 @@ class TestNormalize:
         assert normalize_answer("３.14") == "3.14"
 
 
-# 真实期末考试卷结构（v2.19 回归：标准答案「标准答案：」标记/题注分值/大题标题/
+# 真实期末考试卷结构（回归：标准答案「标准答案：」标记/题注分值/大题标题/
 # 答案区分点与题号同构/程序题整体单元/全局续号对齐）
 REAL_STD = (
     "人工智能开发框架应用期末考试标准答案（2024～2025-2 A卷）\n"
@@ -265,7 +265,7 @@ class TestRealExamFormat:
         assert items[2]["score"] == 4
 
     def test_bare_section_title_without_score(self):
-        """v2.21 P3-4：无分值大题标题（三、简答题）也识别——section 标签保留（AI 判分显示大题名）。"""
+        """无分值大题标题（三、简答题）也识别——section 标签保留（AI 判分显示大题名）。"""
         text = (
             "三、简答题\n"
             "1、（5分）简述计算图的概念\n"
@@ -284,7 +284,7 @@ class TestRealExamFormat:
         assert len(items2) == 1 and items2[0]["no"] == 1
 
     def test_inline_standard_answer_not_lost(self):
-        """v2.21：同行答案（「标准答案：A」）提取，判分单元不整题丢失。"""
+        """同行答案（「标准答案：A」）提取，判分单元不整题丢失。"""
         from luna_agent.teaching.grader import _scan_units
 
         text = (
@@ -305,7 +305,7 @@ class TestRealExamFormat:
         assert units[1]["ans"] == ["增加样本多样性"]
 
     def test_section_title_without_score(self):
-        """v2.21：无分值大题标题（三、论述题）识别为新 section，答案区保护不受影响。"""
+        """无分值大题标题（三、论述题）识别为新 section，答案区保护不受影响。"""
         from luna_agent.teaching.grader import _scan_units
 
         text = (

@@ -88,7 +88,7 @@ app = FastAPI(title="GleamLM 露娜智能体")
 _config_path: str | None = None
 _base_overrides: dict = {}
 _ollama_enabled = False  # 本地 Ollama 是否在 Web 界面可选（跑本地模型很占资源，默认关）
-# 本地 Ollama 已安装模型枚举缓存（v2.28）：ollama list 经 HTTP /api/tags 动态获取，
+# 本地 Ollama 已安装模型枚举缓存：ollama list 经 HTTP /api/tags 动态获取，
 # 模型列表变化不频繁，TTL 缓存避免每次 /api/settings 都探测本地服务
 _ollama_models_cache: list[tuple[str, str]] = []
 _ollama_models_cache_at = 0.0
@@ -102,13 +102,13 @@ _request_user: contextvars.ContextVar[str] = contextvars.ContextVar("luna_user_i
 _user_store: UserStore | None = None
 _project_root: str | None = None
 
-# ── 认证（v2.9）：密码登录 + HMAC token；三态 auto/true/false ──────────
+# ── 认证：密码登录 + HMAC token；三态 auto/true/false ──────────
 _auth_mode = "disabled"  # enabled / disabled
 _auth_password = ""  # 环境变量明文（启动时读入内存，不落盘）
 _stored_password_hash = ""  # auth_secret.json 的 PBKDF2 hash（运行时改密码落盘）
 _auth_signer: TokenSigner | None = None
 _auth_token_ttl = 86400
-# ── 安全加固（v2.9）：速率限制 + CSP ───────────────────────────────────
+# ── 安全加固：速率限制 + CSP ───────────────────────────────────
 _rate_limiter = RateLimiter(60)
 _csp = ""
 
@@ -137,7 +137,7 @@ _pending_asks: dict[str, dict] = {}
 # 各 worker 线程的 confirm/ask 回调只推入自己请求的流，互不覆盖。
 _stream_tls = threading.local()
 _approve_timeout = 120.0
-# 级联拒绝（v2.11）：每个 /api/chat 请求一个"拒绝组"——用户拒绝一次审批后，
+# 级联拒绝：每个 /api/chat 请求一个"拒绝组"——用户拒绝一次审批后，
 # 该请求内后续 confirm 直接拒绝、ask 直接跳过，不再连环弹窗。
 _request_groups: dict[str, dict] = {}
 # 每用户活跃聊天流（2026-08-18 卡住修复）：uid → (gid, cancel_event)。
@@ -146,7 +146,7 @@ _user_active: dict[str, tuple[str, threading.Event]] = {}
 
 class ChatRequest(BaseModel):
     message: str
-    attachments: list[str] = []  # 附件 file_id 列表（v2.13：注入提取文本，read_upload 读全文）
+    attachments: list[str] = []  # 附件 file_id 列表（注入提取文本，read_upload 读全文）
 
 
 class PhaseRequest(BaseModel):
@@ -178,13 +178,13 @@ class ProjectRequest(BaseModel):
 
 
 class ChainRequest(BaseModel):
-    """教学链路激活请求（v2.16 底座）：chain = 链路表 dict；name = 从 chains/{name}.yaml 加载。"""
+    """教学链路激活请求：chain = 链路表 dict；name = 从 chains/{name}.yaml 加载。"""
     chain: dict | None = None
     name: str | None = None
 
 
 class ChainImportRequest(BaseModel):
-    """链路表导入（v2.16）：name = 模板名（文件名 stem，要求与 id 一致）；yaml = 链路表原文。"""
+    """链路表导入：name = 模板名（文件名 stem，要求与 id 一致）；yaml = 链路表原文。"""
     name: str
     yaml: str
 
@@ -256,7 +256,7 @@ def get_agent() -> TeachingAgent:
     return agent
 
 
-# ── 文件上传（v2.13）：附件注入对话，read_upload 读全文 ──────────────────
+# ── 文件上传：附件注入对话，read_upload 读全文 ──────────────────
 
 
 def _upload_config() -> dict:
@@ -273,7 +273,7 @@ def _uploads_dir() -> Path:
 def _compose_attachment_message(attachments: list[str], message: str) -> tuple[bool, str, list[str], str]:
     """附件注入：(ok, 文本消息, 图片 data-URL 列表, 错误信息)。
 
-    v2.24 视觉模型：文本类附件照旧拼标记块注入正文；图片附件转为 base64 data URL，
+    视觉模型：文本类附件照旧拼标记块注入正文；图片附件转为 base64 data URL，
     单独返回由 agent.chat(images=...) 组装成 user 消息的 image_url part（DeepSeek 限制
     图片只能放 user 消息，系统/助手消息保持纯文本）。
     """
@@ -302,7 +302,7 @@ def _compose_attachment_message(attachments: list[str], message: str) -> tuple[b
     return True, composed, image_urls, ""
 
 
-# ── 安全中间件（v2.9）：速率限制 → token 认证 → CSP 头 ─────────────────
+# ── 安全中间件：速率限制 → token 认证 → CSP 头 ─────────────────
 
 _AUTH_WHITELIST = {"/", "/api/login", "/api/register"}
 # 批量上传豁免限流：试卷批改一次上传几十份，120/min 配额会被瞬间打满（429 静默丢文件）；
@@ -316,13 +316,13 @@ async def security_middleware(request: Request, call_next):
     ip = request.client.host if request.client else "unknown"
     uid: str | None = None
 
-    # 1. 认证（先于限流，v2.17：限流 key 升级为「用户」维度——同 IP 的
+    # 1. 认证（先于限流，限流 key 升级为「用户」维度——同 IP 的
     #    多用户/多标签页不再共享每分钟配额，学员间互不挤占）
     if _auth_mode == "enabled" and path.startswith("/api/") and path not in _AUTH_WHITELIST:
         header = request.headers.get("authorization", "")
         token = header[7:] if header.startswith("Bearer ") else ""
         uid = _auth_signer.verify_user(token) if _auth_signer else None
-        # v2.14：账号删除即吊销——token 验签通过但用户已不存在（管理员删学员）时拒绝
+        # 账号删除即吊销——token 验签通过但用户已不存在（管理员删学员）时拒绝
         if uid is not None and _user_store is not None and uid != "default" and not _user_store.has_user(uid):
             uid = None
         _request_user.set(uid or "default")
@@ -434,7 +434,7 @@ def reset_user_password(username: str, req: UserPasswordRequest) -> dict:
 
 @app.delete("/api/users/{username}")
 def delete_user(username: str, purge: int = 0) -> dict:
-    """删除学员（仅管理员）。purge=1 时连同学情档案彻底清除（v2.14）。
+    """删除学员（仅管理员）。purge=1 时连同学情档案彻底清除。
 
     账号与档案分离：仅删账号时档案保留，同名重注册即恢复学情；
     无论 purge 与否都释放 agent 池条目（账号已不可登录）。
@@ -550,12 +550,12 @@ def set_model(req: ModelRequest) -> dict:
     整体替换而非合并——否则旧 provider 的 model 覆盖会泄漏到新 provider
     （如 deepseek + 上次残留的 glm-4-flash，设置看似没生效）。
     """
-    # 多学员（v2.14）：模型覆盖是全局配置且注入所有用户页面——学员不得修改
+    # 多学员：模型覆盖是全局配置且注入所有用户页面——学员不得修改
     # （认证关闭的本地模式 uid=default，保持原有全开放行为）
     if _auth_mode == "enabled" and _user_store is not None and _user_store.has_admin() \
             and not _user_store.is_admin(_request_user.get()):
         return JSONResponse({"ok": False, "error": "仅管理员可切换模型"}, status_code=403)
-    # 本地 Ollama 未启用时禁止直切（v2.28）：界面列表已过滤 ollama，但 API 直调可绕过开关
+    # 本地 Ollama 未启用时禁止直切：界面列表已过滤 ollama，但 API 直调可绕过开关
     # 造成「选中却被隐藏」悬空态——与 POST /api/ollama 的关闭回退构成闭环
     if req.provider and str(req.provider).strip() == "ollama" and not _ollama_enabled:
         return JSONResponse({"ok": False, "error": "本地 Ollama 未启用，请先在设置面板开启"}, status_code=400)
@@ -587,7 +587,7 @@ def set_model(req: ModelRequest) -> dict:
         )
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"模型切换失败: {e}"}
-    # 继承 RAG 开关（v2.16 修复）：重建 agent 默认 rag_enabled=False，
+    # 继承 RAG 开关：重建 agent 默认 rag_enabled=False，
     # 不继承会导致切模型后 RAG 按钮无故关闭；开启即后台预热
     if old.rag_enabled:
         new_agent.enable_rag(True)
@@ -611,7 +611,7 @@ def set_ollama(req: OllamaRequest) -> dict:
     关闭是全局操作（本地模型消耗本机 GPU/显存）：逐用户回退，避免「选中却被隐藏」的悬空态。
     """
     global _ollama_enabled, _ollama_models_cache, _ollama_models_cache_at
-    # 多学员（v2.14）：本地模型占用本机资源且影响所有用户——仅管理员可开关（本地模式保持开放）
+    # 多学员：本地模型占用本机资源且影响所有用户——仅管理员可开关（本地模式保持开放）
     if _auth_mode == "enabled" and _user_store is not None and _user_store.has_admin() \
             and not _user_store.is_admin(_request_user.get()):
         return JSONResponse({"ok": False, "error": "仅管理员可开关本地 Ollama"}, status_code=403)
@@ -754,7 +754,7 @@ def init_agent(args: argparse.Namespace) -> None:
     # 跟随 project_root（否则 --project-root 隔离实例会共享全局账号表，测试/部署串台）
     _user_store = UserStore(str(Path(_project_root or Path(__file__).resolve().parent) / "auth_users.json"))
 
-    # 认证初始化（v2.9）：密码来源 env 优先，其次 auth_secret.json 的 PBKDF2 hash
+    # 认证初始化：密码来源 env 优先，其次 auth_secret.json 的 PBKDF2 hash
     auth_cfg = cfg.get("auth").to_dict()
     sec_cfg = cfg.get("security").to_dict()
     _auth_password = os.environ.get("LUNA_AGENT_PASSWORD", "")
@@ -851,7 +851,7 @@ def _build_agent(
 
 
 def sse_pack(event: str, data: dict) -> str:
-    # v2.5: 前端需要区分事件类型，在 data 中注入 _ev 标记
+    # 前端需要区分事件类型，在 data 中注入 _ev 标记
     data["_ev"] = event
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -865,7 +865,7 @@ _BUILD_HINT_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="UTF
 
 
 def _frontend_index() -> Response:
-    """根页面：React 构建产物；未构建时给出构建指引（旧静态页已于 v2.16 移除）。"""
+    """根页面：React 构建产物；未构建时给出构建指引（旧静态页已于 移除）。"""
     dist_index = _FRONTEND_DIST / "index.html"
     if dist_index.is_file():
         return FileResponse(dist_index, headers={"Cache-Control": "no-store"})
@@ -877,7 +877,7 @@ def index() -> Response:
     return _frontend_index()
 
 
-# v2.16 修复：dist 存在但未构建（无 assets 子目录）时 StaticFiles 初始化即崩——
+# 修复：dist 存在但未构建（无 assets 子目录）时 StaticFiles 初始化即崩——
 # 条件必须检查 assets 目录本身，而非 dist
 if (_FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
@@ -885,7 +885,7 @@ if (_FRONTEND_DIST / "assets").is_dir():
 
 @app.get("/favicon.ico")
 def favicon_ico() -> FileResponse:
-    """站点图标 .ico（多尺寸 16/32/48，v2.16 品牌 logo 版）。"""
+    """站点图标 .ico（多尺寸 16/32/48，品牌 logo 版）。"""
     for p in (_FRONTEND_DIST / "favicon.ico", Path(__file__).resolve().parent / "frontend" / "public" / "favicon.ico"):
         if p.is_file():
             return FileResponse(p)
@@ -894,7 +894,7 @@ def favicon_ico() -> FileResponse:
 
 @app.get("/favicon.png")
 def favicon_png() -> FileResponse:
-    """站点图标 png（v2.16 品牌 logo 版）。"""
+    """站点图标 png（品牌 logo 版）。"""
     for p in (_FRONTEND_DIST / "favicon.png", Path(__file__).resolve().parent / "frontend" / "public" / "favicon.png"):
         if p.is_file():
             return FileResponse(p)
@@ -904,18 +904,18 @@ _IMAGES_DIR = Path(__file__).resolve().parent / "images"
 if _IMAGES_DIR.is_dir():
     app.mount("/images", StaticFiles(directory=_IMAGES_DIR), name="images")
 
-# 系统资源（v2.24 分类迁移）：头像/背景等程序引用图 → resources/（images/ 留给内容类图像）。
+# 系统资源（分类迁移）：头像/背景等程序引用图 → resources/（images/ 留给内容类图像）。
 # HTTP 路径 /resources 与磁盘同名；/assets 被前端构建产物（dist/assets）占用，不可复用
 _RESOURCES_DIR = Path(__file__).resolve().parent / "resources"
 if _RESOURCES_DIR.is_dir():
     app.mount("/resources", StaticFiles(directory=_RESOURCES_DIR), name="resources")
 
-# render 工具产物（v2.15 赫尔墨斯速写）：matplotlib PNG 随聊展示
+# render 工具产物（赫尔墨斯速写）：matplotlib PNG 随聊展示
 _GENERATED_DIR = Path(__file__).resolve().parent / "data" / "generated"
 _GENERATED_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/data/generated", StaticFiles(directory=_GENERATED_DIR), name="generated")
 
-# 用户头像（v2.26）：按用户隔离存 data/avatars/{uid}.png（认证关闭时 uid=default）
+# 用户头像：按用户隔离存 data/avatars/{uid}.png（认证关闭时 uid=default）
 _AVATARS_DIR = Path(__file__).resolve().parent / "data" / "avatars"
 _AVATARS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/data/avatars", StaticFiles(directory=_AVATARS_DIR), name="avatars")
@@ -936,7 +936,7 @@ def _avatar_path(uid: str) -> Path:
 
 @app.post("/api/avatar")
 async def set_avatar(file: UploadFile = File(...)) -> dict:
-    """上传当前用户头像（v2.26）：校验图片魔数 → 原子写 data/avatars/{uid}.png。
+    """上传当前用户头像：校验图片魔数 → 原子写 data/avatars/{uid}.png。
 
     覆盖式更新（不做删除）；按用户隔离（学员各自头像，认证关闭时 default 独立头像）。
     """
@@ -991,7 +991,7 @@ async def no_cache_static(request, call_next):
 
 @app.get("/api/resources/bg")
 def resources_bg_list() -> dict:
-    """背景图案清单（v2.24）：列出 resources/bg/ 下的 .png 文件名（不含扩展名）。
+    """背景图案清单：列出 resources/bg/ 下的 .png 文件名（不含扩展名）。
 
     前端外观面板据此动态渲染——新增背景图放入 resources/bg/ 即自动出现，无需改代码。
     """
@@ -1020,7 +1020,7 @@ def info() -> dict:
         "rag_enabled": agent.rag_enabled,
         "rag_warm": bool(agent.rag and agent.rag.is_warm()),
         "active_tools": [t.name for t in agent.tools],
-        # UI 计量条（v2.11）：上下文占用 + 上一轮请求 token
+        # UI 计量条：上下文占用 + 上一轮请求 token
         "context": agent.context_usage(),
         "last_usage": {
             "prompt_tokens": last.prompt_tokens,
@@ -1045,7 +1045,7 @@ def state_history() -> dict:
 
 @app.post("/api/upload")
 async def upload_file(file: UploadFile = File(...)) -> dict:
-    """上传附件（v2.13）：校验 → 提取文本 → 落盘 uploads/，返回 file_id 与预览。"""
+    """上传附件：校验 → 提取文本 → 落盘 uploads/，返回 file_id 与预览。"""
     up_cfg = _upload_config()
     if not up_cfg.get("enabled", True):
         return {"ok": False, "error": "上传功能未启用（config.yaml upload.enabled）"}
@@ -1074,7 +1074,7 @@ class UploadBatchDeleteRequest(BaseModel):
 
 @app.post("/api/uploads/batch-delete")
 def upload_batch_delete(req: UploadBatchDeleteRequest) -> dict:
-    """批量删除附件（v2.24）：一次请求删多个（附件多了逐个删不完）。
+    """批量删除附件：一次请求删多个（附件多了逐个删不完）。
 
     循环走 delete_upload（同校验/清理逻辑），单请求完成——避免几十个删除请求
     打满 120/min 全局限流。仅特权用户。返回逐项结果。
@@ -1098,7 +1098,7 @@ def upload_batch_delete(req: UploadBatchDeleteRequest) -> dict:
     return {"ok": True, "deleted": len(deleted), "failed": failed}
 
 
-# ── 教学工具箱 API（v2.18）：学情分析 / 制式教案 / 考试出卷 ─────────────
+# ── 教学工具箱 API：学情分析 / 制式教案 / 考试出卷 ─────────────
 
 
 class LessonPlanRequest(BaseModel):
@@ -1243,7 +1243,7 @@ def _template_orig(req_file_id: str) -> tuple[bool, str, Path | None]:
 
 @app.post("/api/toolbox/exam-template/analyze")
 def toolbox_exam_template_analyze(req: ExamTemplateAnalyzeRequest) -> dict:
-    """模板出卷（v2.26）·结构预览：解析模板分节/题型/示例题数（不调用 LLM）。"""
+    """模板出卷·结构预览：解析模板分节/题型/示例题数（不调用 LLM）。"""
     if not _is_privileged(_request_user.get() or "default"):
         return {"ok": False, "error": "仅管理员可使用教学工具箱"}
     ok, err, orig = _template_orig(req.template_file_id)
@@ -1263,7 +1263,7 @@ def toolbox_exam_template_analyze(req: ExamTemplateAnalyzeRequest) -> dict:
 
 @app.post("/api/toolbox/exam-template/generate")
 def toolbox_exam_template_generate(req: ExamTemplateGenerateRequest) -> dict:
-    """模板出卷（v2.26）：模板结构 + 资料 → LLM 出题 → 试卷/答案 docx（存 data/generated）。"""
+    """模板出卷：模板结构 + 资料 → LLM 出题 → 试卷/答案 docx（存 data/generated）。"""
     if not _is_privileged(_request_user.get() or "default"):
         return {"ok": False, "error": "仅管理员可使用教学工具箱"}
     ok, err, orig = _template_orig(req.template_file_id)
@@ -1328,7 +1328,7 @@ def _template_orig_docx(req_file_id: str) -> tuple[bool, str, Path | None]:
 
 @app.post("/api/toolbox/lesson-plan-template/analyze")
 def toolbox_lesson_plan_analyze(req: LessonPlanTemplateAnalyzeRequest) -> dict:
-    """教案生成（v2.26）·模板结构预览：识别栏目（教学目标/重难点/过程/作业/反思等）。"""
+    """教案生成·模板结构预览：识别栏目（教学目标/重难点/过程/作业/反思等）。"""
     if not _is_privileged(_request_user.get() or "default"):
         return {"ok": False, "error": "仅管理员可使用教学工具箱"}
     ok, err, orig = _template_orig(req.template_file_id)
@@ -1346,7 +1346,7 @@ def toolbox_lesson_plan_analyze(req: LessonPlanTemplateAnalyzeRequest) -> dict:
 
 @app.post("/api/toolbox/lesson-plan-template/generate")
 def toolbox_lesson_plan_generate(req: LessonPlanTemplateGenerateRequest) -> dict:
-    """教案生成（v2.26）：模板 + 课程名称 + 可选大纲/资料 → 按模板结构生成 docx 教案。
+    """教案生成：模板 + 课程名称 + 可选大纲/资料 → 按模板结构生成 docx 教案。
 
     有资料按资料内容编写；无资料由 LLM 按课程名称自动生成（老师自行审核）。
     """
@@ -1402,7 +1402,7 @@ def _short_student_name(fname: str) -> str:
 
 @app.post("/api/toolbox/upload-sheet")
 async def toolbox_upload_sheet(file: UploadFile = File(...)) -> dict:
-    """试卷批改专用上传（v2.19）：班级答题卷/标准答案批量导入。
+    """试卷批改专用上传：班级答题卷/标准答案批量导入。
 
     与 /api/upload 的区别：豁免全局限流（一次上传几十份，120/min 配额会被打满），
     且不占用「单条消息附件」语义；特权门控防滥用；校验链（扩展名/大小/提取）复用。
@@ -1557,9 +1557,9 @@ def chat_history() -> dict:
     visible = [
         {
             "role": m.get("role"),
-            # v2.25：content 可为 parts 数组（图片消息）——content_text 抽取文本，避免 str() 出 repr
+            # content 可为 parts 数组（图片消息）——content_text 抽取文本，避免 str() 出 repr
             "content": content_text(m.get("content")),
-            # v2.26：思考内容透传前端（历史回显可展开）
+            # 思考内容透传前端（历史回显可展开）
             "reasoning": m.get("reasoning_content") if m.get("role") == "assistant" else None,
         }
         for m in agent.messages
@@ -1574,7 +1574,7 @@ def usage_summary(days: int = 7, today: bool = False) -> dict:
 
     today=true：返回今日自然日聚合（午夜自动归零，UI「今日Token总量」数据源）；
     否则为滚动 days 天窗口聚合（运营分析用）。
-    v2.14：学员仅见本人用量，管理员/default 见全量。
+    学员仅见本人用量，管理员/default 见全量。
     """
     agent = get_agent()
     all_users = _is_privileged(_request_user.get() or "default")
@@ -1587,7 +1587,7 @@ def usage_summary(days: int = 7, today: bool = False) -> dict:
 def audit_logs(days: int = 7, limit: int = 200, event_type: str = "") -> dict:
     """安全审计轨迹查询（最新在前）：工具调用/veto 拒绝/阶段切换/审批/错误。
 
-    v2.14：学员仅见本人记录，管理员/default 见全量（审计 detail 含工具参数）。
+    学员仅见本人记录，管理员/default 见全量（审计 detail 含工具参数）。
     """
     agent = get_agent()
     all_users = _is_privileged(_request_user.get() or "default")
@@ -1597,7 +1597,7 @@ def audit_logs(days: int = 7, limit: int = 200, event_type: str = "") -> dict:
 
 @app.get("/api/personas")
 def list_personas_api() -> dict:
-    """返回导师注册表（v2.3：前端动态渲染，移除硬编码；v2.14 带 subject 学科首席标注）。"""
+    """返回导师注册表（前端动态渲染，移除硬编码；带 subject 学科首席标注）。"""
     agent = get_agent()
     personas = []
     for pid, m in (agent._persona_registry or {}).items():
@@ -1615,7 +1615,7 @@ def list_personas_api() -> dict:
 
 
 class PersonaImportRequest(BaseModel):
-    """自定义导师导入（v2.14）：JSON 模板或完整 persona md 文本。"""
+    """自定义导师导入：JSON 模板或完整 persona md 文本。"""
     json_template: str = ""   # JSON 模板（结构化字段）
     markdown: str = ""        # 或直接粘贴 persona md 全文
 
@@ -1626,7 +1626,7 @@ def import_persona(req: PersonaImportRequest) -> dict:
 
     规则：id 不得与官方 6 位冲突；tools 必须全在 KNOWN_TOOL_NAMES；
     skills 只允许文件名格式（存在性不强制，缺失技能静默跳过）；写入后需刷新注册表。
-    权限：仅管理员（写入全局导入目录 + 热刷新所有用户实例——多账号体系下必须限权，v2.16 加固）。
+    权限：仅管理员（写入全局导入目录 + 热刷新所有用户实例——多账号体系下必须限权，加固）。
     """
     from luna_agent.teaching.persona import KNOWN_TOOL_NAMES, parse_persona
 
@@ -1775,9 +1775,9 @@ def chain_status() -> dict:
 
 @app.post("/api/chain")
 def activate_chain(req: ChainRequest) -> dict:
-    """激活教学链路（v2.16 底座）：接受链路表 dict 或按 name 加载（内置优先，其次用户层）。
+    """激活教学链路：接受链路表 dict 或按 name 加载（内置优先，其次用户层）。
 
-    软链路（v2.20 方向 A，2026-08-21）：切换/激活**保留对话上下文**（长课程中途衔接），
+    软链路（方向 A，2026-08-21）：切换/激活**保留对话上下文**（长课程中途衔接），
     仅清除旧链路注入的 system 提示（purge_system_messages——毒化源精确裁剪，
     原「激活即重置」实测教训：模型看到历史里"第 1 题"已问过就不再出题）。
     用户仍可用「退出链路」口令随时回自由模式，或「新对话」按钮完全重置。
@@ -1824,7 +1824,7 @@ def _user_chains_dir() -> Path:
 def _chain_yaml_path(name: str) -> tuple[Path, str] | None:
     """按 name 定位链路表文件（内置优先，其次用户层）。返回 (路径, source) 或 None。
 
-    入口统一 name 白名单校验（2026-08-18 安全评审修复）：防止 `../config` 之类
+    入口统一 name 白名单校验（2026-08-18 安全修复）：防止 `../config` 之类
     路径穿越读任意 .yaml 文件——一处修复闭环 chain_template_raw（读）/
     activate_chain（激活）两处调用点；delete 端点已有校验，此处成双保险。
     """
@@ -1889,7 +1889,7 @@ def chain_template_raw(name: str) -> dict:
 
 @app.post("/api/chain/import")
 def chain_import_preview(req: ChainImportRequest) -> dict:
-    """链路表导入预览（v2.16，不落盘）：YAML 校验 + 完整生效内容展开 + 工具注册表核对。
+    """链路表导入预览（不落盘）：YAML 校验 + 完整生效内容展开 + 工具注册表核对。
 
     安全：链路表 prompt 段会注入 system——强制完整预览（含每步 prompt 全文）后方可确认导入。
     """
@@ -1934,7 +1934,7 @@ def chain_import_preview(req: ChainImportRequest) -> dict:
 
 @app.post("/api/chain/import/confirm")
 def chain_import_confirm(req: ChainImportRequest) -> dict:
-    """链路表导入确认（v2.16）：重新校验（防 TOCTOU）后落盘 data/chains/{name}.yaml。仅特权用户。"""
+    """链路表导入确认：重新校验（防 TOCTOU）后落盘 data/chains/{name}.yaml。仅特权用户。"""
     if not _is_privileged(_request_user.get() or "default"):
         return {"ok": False, "error": "仅管理员可导入链路"}
     if not _CHAIN_NAME_RE.match(req.name):
@@ -1961,7 +1961,7 @@ def chain_import_confirm(req: ChainImportRequest) -> dict:
     try:
         chains_dir.mkdir(parents=True, exist_ok=True)
         tmp.write_text(req.yaml, encoding="utf-8")
-        os.replace(tmp, target)  # 原子替换：同目录 rename，读者永远看到完整旧/新文件（2026-08-18 安全评审）
+        os.replace(tmp, target)  # 原子替换：同目录 rename，读者永远看到完整旧/新文件（2026-08-18 安全修复）
     except OSError as e:
         try:
             tmp.unlink()
@@ -1973,7 +1973,7 @@ def chain_import_confirm(req: ChainImportRequest) -> dict:
 
 @app.delete("/api/chain/templates/{name}")
 def chain_template_delete(name: str) -> dict:
-    """删除用户链路模板（v2.16；内置只读，仅特权用户）。"""
+    """删除用户链路模板（内置只读，仅特权用户）。"""
     if not _is_privileged(_request_user.get() or "default"):
         return {"ok": False, "error": "仅管理员可删除链路"}
     if not _CHAIN_NAME_RE.match(name):
@@ -2021,7 +2021,7 @@ def browse_folder() -> dict:
 def set_project(req: ProjectRequest) -> dict:
     """切换教学项目：重建 agent（保留人格/阶段/API Key），对话与 RAG 索引重置。
 
-    v2.26 评审修复（P1-1）：补管理员门控——此前任何学员可把 project_root 切到
+    补管理员门控——此前任何学员可把 project_root 切到
     服务器任意目录（含包根）再经 read/grep 读取 api_key.json 等敏感文件；
     对齐 /api/model、/api/key、batch-delete 的口径。认证关闭时 default 恒特权（单用户零影响）。
     """
@@ -2047,7 +2047,7 @@ def set_project(req: ProjectRequest) -> dict:
         )
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"项目加载失败: {e}"}
-    # 继承 RAG 开关（v2.16 修复）：切换项目不无故关闭 RAG（重建后重新预热）
+    # 继承 RAG 开关：切换项目不无故关闭 RAG（重建后重新预热）
     if old.rag_enabled:
         new_agent.enable_rag(True)
     _agents[_request_user.get()] = new_agent
@@ -2066,7 +2066,7 @@ def set_project(req: ProjectRequest) -> dict:
 @app.post("/api/key")
 def set_api_key(req: KeyRequest) -> dict:
     """设置 LLM API Key：写入当前客户端并持久化到本地（绑定当前 provider），重启仍生效。"""
-    # 多学员（v2.14）：API Key 是全局计费凭据——仅管理员可写（本地模式保持开放）
+    # 多学员：API Key 是全局计费凭据——仅管理员可写（本地模式保持开放）
     if _auth_mode == "enabled" and _user_store is not None and _user_store.has_admin() \
             and not _user_store.is_admin(_request_user.get()):
         return JSONResponse({"ok": False, "error": "仅管理员可设置 API Key"}, status_code=403)
@@ -2110,7 +2110,7 @@ def set_tools(req: ToolsRequest) -> dict:
 
 
 def _reject_group(group_id: str) -> None:
-    """级联拒绝（v2.11）：用户拒绝一次审批后，本请求内后续 confirm 直接拒绝、
+    """级联拒绝：用户拒绝一次审批后，本请求内后续 confirm 直接拒绝、
     ask 直接跳过——已 pending 的同组条目全部解锁，未发生的入口检查直接短路。"""
     if not group_id:
         return
@@ -2145,7 +2145,7 @@ def _web_confirm(name: str, args: dict) -> bool:
     q = getattr(_stream_tls, "queue", None)
     loop = getattr(_stream_tls, "loop", None)
     # 队列绑定到本次请求的 worker 线程：并发请求互不覆盖，事件只推入本请求的流；
-    # user 归属本请求发起者（v2.14：/api/confirm 校验响应者身份，他人不得代为批准）
+    # user 归属本请求发起者（/api/confirm 校验响应者身份，他人不得代为批准）
     _pending_confirms[req_id] = {"event": event, "allow": False, "q": q, "loop": loop, "group": gid,
                                  "user": getattr(_stream_tls, "user", "")}
     if q is not None and loop is not None:
@@ -2172,7 +2172,7 @@ def _web_ask(question: str, options: list[str], multi: bool, allow_skip: bool) -
     q = getattr(_stream_tls, "queue", None)
     loop = getattr(_stream_tls, "loop", None)
     # 队列绑定到本次请求的 worker 线程：并发请求互不覆盖，事件只推入本请求的流；
-    # user 归属本请求发起者（v2.14：/api/answer 校验响应者身份）
+    # user 归属本请求发起者（/api/answer 校验响应者身份）
     _pending_asks[req_id] = {"event": event, "answer": None, "skipped": False, "q": q, "loop": loop, "group": gid,
                              "user": getattr(_stream_tls, "user", "")}
     if q is not None and loop is not None:
@@ -2195,7 +2195,7 @@ class ConfirmRequest(BaseModel):
 def confirm_decision(req: ConfirmRequest) -> dict:
     """前端弹窗后回传审批决策；解锁等待中的 run 工具。拒绝时级联取消本请求内其余审批/提问。
 
-    v2.14：校验响应者与审批发起者一致——他人（其他学员/未认证会话）不得代为批准或拒绝。
+    校验响应者与审批发起者一致——他人（其他学员/未认证会话）不得代为批准或拒绝。
     """
     pending = _pending_confirms.get(req.id)
     if pending is None:
@@ -2220,7 +2220,7 @@ class AnswerRequest(BaseModel):
 def submit_answer(req: AnswerRequest) -> dict:
     """前端弹卡后回传作答；解锁等待中的 ask_user 工具。跳过时级联取消本请求内其余审批/提问。
 
-    v2.14：校验响应者与提问发起者一致——他人不得代为作答或跳过。
+    校验响应者与提问发起者一致——他人不得代为作答或跳过。
     """
     pending = _pending_asks.get(req.id)
     if pending is None:
@@ -2241,7 +2241,7 @@ def submit_answer(req: AnswerRequest) -> dict:
 
 @app.post("/api/steer")
 def steer(req: ChatRequest, request: Request) -> dict:
-    """Steer 注入（v2.23）：turn 活跃时把用户消息注入当前轮（采样边界并入），
+    """Steer 注入：turn 活跃时把用户消息注入当前轮（采样边界并入），
     替代"同用户新消息=放弃旧流"——学生追问/纠正不再打断进行中的流程。
 
     判定：turn 不活跃 → steered:false（前端回退正常 chat 新轮）；
@@ -2297,7 +2297,7 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
         # 线程跑 chat()，confirm/ask 回调在那里执行；threading.local 不跨线程传播，
         # 直接设在本线程会导致回调读不到队列、SSE 弹窗永远不出现。
         # contextvar 不随线程自动传播：uid 在 async 上下文取出，经 thread_setup
-        # 注入执行工具的内部线程，供 confirm/ask 归属与响应者校验（v2.14）
+        # 注入执行工具的内部线程，供 confirm/ask 归属与响应者校验
         uid = _request_user.get() or "default"
 
         def setup():
@@ -2335,7 +2335,7 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
             if kind == "text":
                 yield sse_pack("text", {"content": payload})
             elif kind == "reason":
-                yield sse_pack("reason", {"content": payload})  # v2.26：携带思考正文（前端折叠展示）
+                yield sse_pack("reason", {"content": payload})  # 携带思考正文（前端折叠展示）
             elif kind == "tool_start":
                 yield sse_pack("tool_start", payload)
             elif kind == "tool":
@@ -2359,7 +2359,7 @@ async def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-# ── 会话持久化 API（v2.4） ──────────────────────────────────
+# ── 会话持久化 API ──────────────────────────────────
 
 
 @app.get("/api/sessions")
@@ -2414,7 +2414,7 @@ def export_session(session_id: str) -> Response:
 
 @app.get("/{full_path:path}")
 def spa_fallback(full_path: str) -> Response:
-    """SPA 路由回退（v2.16）：/learn、/admin 等前端路由直达 React 壳。
+    """SPA 路由回退：/learn、/admin 等前端路由直达 React 壳。
 
     /api 前缀保持 API 语义（404 而非页面）；静态挂载（/assets、
     /images、/data/generated）先于本路由注册，不会被吞。

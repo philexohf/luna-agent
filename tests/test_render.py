@@ -1,4 +1,4 @@
-"""render 绘图速写工具测试 — v2.15 赫尔墨斯速写（matplotlib → PNG 随聊展示）。"""
+"""render 绘图速写工具测试 — 赫尔墨斯速写（matplotlib → PNG 随聊展示）。"""
 
 import os
 import sys
@@ -48,7 +48,7 @@ class TestStaticValidation:
 
 
 class TestDiskIORejected:
-    """v2.15 补漏：pandas/numpy/scipy 磁盘读写可写任意绝对路径——全部拒绝。"""
+    """pandas/numpy/scipy 磁盘读写可写任意绝对路径——全部拒绝。"""
 
     def test_pandas_to_csv_rejected(self):
         err = _validate_plot_code("import pandas as pd\npd.DataFrame({'a': [1]}).to_csv('x.csv')")
@@ -93,7 +93,7 @@ class TestDiskIORejected:
 
 
 class TestCv2Whitelist:
-    """v2.15 cv2 受限白名单：纯计算放行，IO/GUI/相机/模型加载全禁。"""
+    """cv2 受限白名单：纯计算放行，IO/GUI/相机/模型加载全禁。"""
 
     def test_cv2_compute_allowed(self):
         code = (
@@ -125,7 +125,7 @@ class TestCv2Whitelist:
 
 
 class TestImagePath:
-    """v2.15 image_path：项目图校验注入 + 直接展示 + 越界/魔数拒绝。"""
+    """image_path：项目图校验注入 + 直接展示 + 越界/魔数拒绝。"""
 
     def _mk_image(self, root: Path, rel: str = "image/photo.png") -> Path:
         import cv2
@@ -256,7 +256,7 @@ class TestRenderHandler:
 
 
 class TestChineseFont:
-    """v2.15 中文字体：标题/坐标轴中文正常渲染（Windows 雅黑/黑体 → Linux Noto 回退）。"""
+    """中文字体：标题/坐标轴中文正常渲染（Windows 雅黑/黑体 → Linux Noto 回退）。"""
 
     def test_cjk_font_available(self):
         from matplotlib import font_manager
@@ -286,7 +286,7 @@ class TestChineseFont:
 
 
 class TestImageEvent:
-    """v2.15 图像推送：render 结果中的 /data/generated/ 引用在执行时即推送前端。"""
+    """图像推送：render 结果中的 /data/generated/ 引用在执行时即推送前端。"""
 
     def _stub_agent(self):
         import collections
@@ -369,7 +369,7 @@ class TestCleanup:
 
 
 class TestImagePathDegrade:
-    """v2.28：image_path 读不到不该连累绘图——有 code 时就该照画不误。"""
+    """image_path 读不到不该连累绘图——有 code 时就该照画不误。"""
 
     def test_bogus_image_path_still_renders_when_code_present(self, tmp_path):
         root = tmp_path / "proj"
@@ -434,7 +434,7 @@ class TestDunderMessage:
         assert "禁止" in _validate_plot_code("plt.savefig('a.png')")
 
 class TestLayerStackPrimitive:
-    """分层架构图原语：标题与正文按构造不重叠（v2.30）。
+    """分层架构图原语：标题与正文按构造不重叠。
 
     真实事故：2026-09-14 08:31 用户要「项目智能体架构图」，模型手算排版——
     标题写 y+H-0.4、正文 va="bottom" 锚在 y+0.28H 且 linespacing=2.2，
@@ -615,7 +615,7 @@ ax.text(X0 + 0.35, 9.45 + H * 0.28, rows, ha="left", va="bottom", fontsize=10.5,
 
 
 class TestRenderSourceIsKept:
-    """出图时把绘图源码落在 PNG 旁（v2.30）。
+    """出图时把绘图源码落在 PNG 旁。
 
     两次绘图事故都取不到当时的代码——会话是滚动 autosave（事后被新会话覆盖），
     日志只记 edit/run/memory_save。没有代码就无法回放、无法照原样改，只能重画。

@@ -1,4 +1,4 @@
-"""教学应用层工具注册（Phase B P3，2026-08-19）。
+"""教学应用层工具注册。
 
 领域专用工具：ask_user（交互提问+机械判定）/ quiz_start / quiz_answer / quiz_review /
 learning_path / 学科桥（math/chinese/english/code/render）/ 附件读取。
@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 # 学科专用实现在本包（teaching/）——引擎不携带学科知识。
 # 统一用包前缀导入（与 cli/server/测试一致），不依赖项目根在 sys.path 的隐式前提
-# 注（v2.27 接缝契约）：引擎私有符号（_approval_family/_resolve_path 等）不再 re-export
+# 注（接缝契约）：引擎私有符号（_approval_family/_resolve_path 等）不再 re-export
 # 中转——消费方（测试/工具）直连 engine.tools，教学层不做引擎的"事实入口"
 from luna_agent.engine.tools import (  # noqa: F401 —— 常量与框架类 re-export（组合工厂的公开面）
     MAX_GREP_FILES,
@@ -101,7 +101,7 @@ def make_teaching_tools(
         }
         if learner_store:
             session_path = learner_store.quiz_session_path
-            # 覆盖前检查进行中的测验（审核 P2）：旧进度不静默丢弃
+            # 覆盖前检查进行中的测验：旧进度不静默丢弃
             try:
                 with open(session_path, encoding="utf-8") as f:
                     prev = _json.load(f)
@@ -208,7 +208,7 @@ def make_teaching_tools(
                     last_review = info.get("last_review", "")
                     if not last_review:
                         # 首次基准：文件 mtime（错题最近沉淀时间）；与 check 分支同语义，
-                        # 避免批量/单题两条路径基准不一致（审核 P2：间隔虚增）
+                        # 避免批量/单题两条路径基准不一致（间隔虚增）
                         last_ts = learner_store.wrong_mtime(t)
                         last_review = (_time.strftime("%Y-%m-%dT%H:%M:%S", _time.localtime(last_ts))
                                        if last_ts else "")
@@ -401,7 +401,7 @@ def make_teaching_tools(
                 f"原题: {question}\n"
                 f"（本题未声明正确选项，未判定对错）请结合学生作答给出解析并推进教学。"
             )
-        # 机械判定（v2.16 教学链路 outcome 信号）：判定规则=数据（correct 参数），
+        # 机械判定（教学链路 outcome 信号）：判定规则=数据（correct 参数），
         # 判定机制=整串匹配——选项文本含中文逗号不再被切碎（2026-08-18 修复：
         # 旧实现把整个 options 当正确集 + re.split 切碎答案 → outcome 与真实对错无关）。
         # 单选=答案整串命中正确项；多选=前端按换行拼接所选选项（选项为单行文本，\n 无歧义），
@@ -614,7 +614,7 @@ def make_teaching_tools(
         ),
         Tool(
             name="read_upload",
-            description="读取用户上传的附件全文（PDF/MD/PY/TXT 等已提取为文本，v2.13）。"
+            description="读取用户上传的附件全文（PDF/MD/PY/TXT 等已提取为文本）。"
             "参数 file_id 来自对话中的 [附件 xxx] 标记。附件与项目根无关，可随时读取；"
             "对话里只注入截断预览，需要全文/后文时必须调用本工具。",
             parameters={
@@ -652,7 +652,7 @@ def make_teaching_tools(
         ),
         Tool(
             name="render",
-            description="赫尔墨斯速写：执行 matplotlib/cv2 绘图代码并把生成的图像展示给学生（v2.15）。"
+            description="赫尔墨斯速写：执行 matplotlib/cv2 绘图代码并把生成的图像展示给学生。"
             "数学函数图像、物理曲线、科学可视化、编程数据图、OpenCV 图像处理演示都用它——"
             "讲解图像类内容必须实际画出来，严禁凭空描述图形。"
             "image_path 提供教学项目内图片（服务端校验），以变量 img（cv2 BGR 数组）注入代码；"
@@ -662,7 +662,7 @@ def make_teaching_tools(
             "不允许文件读写、网络、子进程、GUI 窗口、摄像头与系统调用（含 cv2.imread/imwrite/imshow）。"
             "循环/回环通路推荐用内置 loop_back() 辅助函数（自动沿图外缘连续绕行：出口→通道→入口一条线，"
             "不压框、不断线）；自行手绘时同样必须连续相接且不得穿过框体。"
-            # v2.28 绘图指引：这四条都是真实事故的沉降（详见 docs/render绘图指引.md）
+            # 绘图指引：这四条都是真实事故的沉降（详见 docs/render绘图指引.md）
             "绘图四条硬规矩：①箭头用 matplotlib.patches.FancyArrowPatch 或 "
             "ax.annotate(arrowprops=dict(arrowstyle='->'))——plt.Line2D 不吃 arrowstyle 参数；"
             "②画布是白底，不要用白色/极浅色画线或写文字（会看不见），对比色一律用深色；"
@@ -684,7 +684,7 @@ def make_teaching_tools(
         ),
         Tool(
             name="teaching_skill_save",
-            description="沉淀「对当前学生/知识点有效的教法」为技能卡（v2.26 对1 L4）："
+            description="沉淀「对当前学生/知识点有效的教法」为技能卡："
             "当某种讲法被学生接受（听懂/做对题/反馈积极）时调用，下次同类知识点自动注入复用。"
             "topic 为知识点，approach 为有效教法描述，evidence 为效果证据。"
             "只沉淀验证有效的教法——效果未知或失败的不沉淀。",
@@ -694,7 +694,7 @@ def make_teaching_tools(
                 "evidence": {"type": "string", "description": "效果证据（学生反应/正确率变化，可选）", "optional": True},
             },
             handler=teaching_skill_save_handler(skill_store),
-            # L4 门控（v2.27）：技能卡存储未装配时从 schema 隐藏
+            # 门控：技能卡存储未装配时从 schema 隐藏
             check_fn=lambda: skill_store is not None,
         ),
     ]
@@ -739,7 +739,7 @@ def make_tools(
     render_max_code_chars: int | None = None,
     run_memory_mb: int = 0,
 ) -> list[Tool]:
-    """组合完整工具集（Phase B P7 后正典位置：教学装配层）。
+    """组合完整工具集（正典位置：教学装配层）。
 
     引擎通用工具（engine/tools.py）+ 教学专用工具（本模块）按原顺序合并；
     quiz-wrong-* 错题回池在应用层包装（引擎 memory_save 保持通用）。行为与拆分前一致。

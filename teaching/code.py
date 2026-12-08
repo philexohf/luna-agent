@@ -3,10 +3,10 @@
 对齐既有模式：数学=程序化计算、语文/英语=程序化题库 → 编程=程序化执行。
 代码行为的唯一可靠判定是「真的跑一遍」——严禁 LLM 读代码猜输出（历史上高频出错）。
 
-安全边界（2026-08-15）：临时目录 cwd + 超时 + 输出截断；容器沙箱落地后升级隔离（§17.2）。
+安全边界（2026-08-15）：临时目录 cwd + 超时 + 输出截断；容器沙箱落地后升级隔离。
 安全边界（2026-08-20 补）：执行前 ast 白名单校验（复用 render 校验模式）——封堵
 文件/网络/子进程/dunder 逃逸链。威胁链：恶意学员 prompt 诱导 LLM 生成恶意代码 →
-code_run 宿主解释器执行 → 读 api_key.json / 写宿主机（审核 P1）。
+code_run 宿主解释器执行 → 读 api_key.json / 写宿主机。
 """
 
 import ast
@@ -103,7 +103,7 @@ def run_python_code(code: str, input_text: str = "", timeout: int = DEFAULT_TIME
                 encoding="utf-8",
                 errors="replace",
             )
-            # 内存上限（审核 P2）：超时只防死循环，不防瞬时大分配 OOM 宿主
+            # 内存上限：超时只防死循环，不防瞬时大分配 OOM 宿主
             apply_process_memory_limit(proc, _MAX_STUDENT_MEMORY)
         except FileNotFoundError:
             return False, "python 解释器不可用"

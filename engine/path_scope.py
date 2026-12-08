@@ -1,4 +1,4 @@
-"""路径作用域验证 — 移植自 claw-code 的 WorkspacePathScope 思路。
+"""路径作用域验证 — 工作区路径作用域约束。
 
 目标：任何工具路径/命令路径候选都必须落在工作区根内，且比较基于规范化路径
 （realpath 展开 symlink / `..` / 大小写），不能靠字符串前缀（可被 symlink 绕过）。
@@ -7,7 +7,7 @@
 - validate_path_scope：单个路径的规范化校验（glob 未匹配时验证稳定前缀）。
 - validate_command_paths：命令级入口，返回首个越界候选或 None。
 
-与 claw-code 的差异：
+设计要点：
 - 支持 Windows（盘符/UNC），我们跑在 Windows 上，这是必须的。
 - 多根支持：project_root 与受保护根可能不同（双根保护场景）。
 - 函数式 API，保持 safety.py 一致的风格。
@@ -37,7 +37,7 @@ class PathScopeDecision:
 def extract_path_candidates(payload: str) -> tuple[str, ...]:
     """从命令文本中保守提取路径候选。
 
-    规则（与 claw-code 一致）：shlex 分词（失败时退化为空白分词），跳过
+    规则：shlex 分词（失败时退化为空白分词），跳过
     `-` 开头的 flag 与 `KEY=value` 赋值，剥离重定向操作符，展开 `~`/`$ENV`，
     仅保留"看起来像路径"的 token。
     """

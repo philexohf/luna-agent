@@ -2,7 +2,7 @@
 api_key.json
 auth_secret.json
 auth_users.json
-# 自定义导师导入（v2.14：运行时数据，不随仓库）
+# 自定义导师导入（运行时数据，不随仓库）
 imported_personas/
 
 # Runtime memory — learner data only
@@ -66,5 +66,5 @@ sessions/
 
 # uv 锁文件（本项目用 pip/requirements.txt 工作流，uv 产物不入库）
 uv.lock
-# 记忆备份目录（v2.27 运行时备份；data/ 已兜底忽略，显式声明防未来收紧 data/ 规则时意外入库）
+# 记忆备份目录（运行时备份；data/ 已兜底忽略，显式声明防未来收紧 data/ 规则时意外入库）
 data/memory_backup-*/

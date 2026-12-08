@@ -6,7 +6,7 @@ import { useChatStore } from '../store/chat'
 
 const QUEUE_MAX = 3
 
-/** 聊天流驱动（v2.16 阶段 1）：SSE 解析 + 输入排队 + 取消 + 审批/提问分发。
+/** 聊天流驱动（阶段 1）：SSE 解析 + 输入排队 + 取消 + 审批/提问分发。
  *  返回 { send, stop, pendingAsk, pendingConfirm, resolveAsk, resolveConfirm }。 */
 export function useChatStream() {
   const [pendingConfirm, setPendingConfirm] = useState<{ id: string; detail: string } | null>(null)
@@ -24,7 +24,7 @@ export function useChatStream() {
   const handleEvent = useCallback((ev: StreamEvent) => {
     const store = useChatStore.getState()
     if (ev._ev === 'reason' && ev.content) {
-      // 思考过程（v2.26）：必须优先于 text 分支——reason 事件同样携带 content 字段，
+      // 思考过程：必须优先于 text 分支——reason 事件同样携带 content 字段，
       // 否则会被当成回复正文追加进消息（思考文本直接显示在气泡里）
       useChatStore.getState().appendReasoning(ev.content)
     } else if (ev.content !== undefined) {
@@ -64,11 +64,11 @@ export function useChatStream() {
         allowSkip: ev.allow_skip !== false,
       })
     } else if (ev._ev === 'chain') {
-      // 链路状态（v2.16 状态可感知）：步骤迁移实时推送；null = 链路结束
+      // 链路状态（状态可感知）：步骤迁移实时推送；null = 链路结束
       const prev = useChatStore.getState().chain
       store.setChain(ev.chain ?? null)
       if (!ev.chain && prev) {
-        // 软链路（v2.20）：结束≠清屏——提示可继续对话/切换，工具已恢复
+        // 软链路：结束≠清屏——提示可继续对话/切换，工具已恢复
         store.addNote('教学链路已结束，可继续对话（工具已恢复）或切换新链路', 'info')
       }
     } else if (ev.message) {
@@ -167,7 +167,7 @@ export function useChatStream() {
     (text: string, attachments: string[] = [], images?: string[]) => {
       const item = { text, attachments, images }
       if (useChatStore.getState().busy) {
-        // Steer 注入（v2.23）：turn 活跃时消息立即进入当前轮（旧流继续输出），替代排队
+        // Steer 注入：turn 活跃时消息立即进入当前轮（旧流继续输出），替代排队
         void steerChat(text, attachments).then((r) => {
           if (r.steered) {
             useChatStore.getState().addUser(text, images)

@@ -3,7 +3,7 @@
 教学场景：数学函数图像、物理曲线、科学可视化、编程科数据图。
 安全边界（2026-08-16）：ast 白名单（仅绘图域模块 + 禁文件/网络/子进程/系统调用）
 → subprocess 隔离执行（复用 code.py 模式）→ 超时强制终止 → 产物大小/数量限制
-→ TTL 清理。容器沙箱落地后升级隔离（§17.2）。
+→ TTL 清理。容器沙箱落地后升级隔离。
 """
 
 import ast
@@ -30,7 +30,7 @@ _MAX_OUTPUT_CHARS = 4000
 _PLOT_FILENAME = "plot_code.py"
 _MAX_RENDER_MEMORY = 1536 * 1024 * 1024  # 1.5GB：正常绘图富余，拦截 OOM 攻击
 
-# 绘图硬依赖（v2.28）：包装模板无条件 import 这三个，模型代码又常用 np/pd。
+# 绘图硬依赖：包装模板无条件 import 这三个，模型代码又常用 np/pd。
 # render 用 sys.executable 起子进程 ⇒「启动服务用的解释器」直接决定绘图成败：
 # 换成没装 matplotlib 的解释器（如只装了主依赖的 .venv），每一次绘图都失败。
 _PLOT_REQUIRED = ("matplotlib", "numpy", "pandas")
@@ -56,7 +56,7 @@ _BLOCKED_ATTRS = {
     "system", "popen", "run", "call", "check_output", "Popen",
     "remove", "unlink", "rename", "rmdir", "chdir", "mkdir", "makedirs",
     "environ", "getenv", "putenv", "socket", "connect", "urlopen", "request",
-    # 磁盘 IO（v2.15 补漏）：pandas/numpy/scipy 的读写 API 可写任意绝对路径，
+    # 磁盘 IO：pandas/numpy/scipy 的读写 API 可写任意绝对路径，
     # 绕过 cwd 隔离——render 只需内存数据 + 绘图，这些全部禁止。
     # 产物保存由包装层统一执行（savefig 一并禁止，防用户代码写任意路径）。
     "to_csv", "to_json", "to_excel", "to_parquet", "to_pickle",
@@ -64,7 +64,7 @@ _BLOCKED_ATTRS = {
     "savetxt", "loadtxt", "genfromtxt", "fromfile", "tofile",
     "savez", "save", "load", "savemat", "loadmat", "io",
     "savefig",
-    # cv2 受限白名单（v2.15 图像处理演示）：纯计算 API 放行，IO/GUI/相机/模型加载全禁。
+    # cv2 受限白名单（图像处理演示）：纯计算 API 放行，IO/GUI/相机/模型加载全禁。
     # imread/imwrite 可读写任意绝对路径（信息泄露 + 写盘洞）；imshow 需 GUI 会挂死 subprocess；
     # VideoCapture 开摄像头；dnn 属深度学习推理（未来 AI 功能走专用通道，不在 render 范围）。
     # 输入图片经 image_path 参数由服务端校验后注入变量 img，模型不得自行读盘。
@@ -76,7 +76,7 @@ _BLOCKED_ATTRS = {
 }
 
 def loop_back(ax, from_bbox, to_bbox, side="right", label="", color="#0f5132", lw=1.5, pad=0.55):
-    """从 from_bbox 侧边中点沿图外缘连续绕行到 to_bbox 侧边中点的回路（三折线，v2.27）。
+    """从 from_bbox 侧边中点沿图外缘连续绕行到 to_bbox 侧边中点的回路（三折线）。
 
     bbox 为 (x, y, w, h)（left-bottom 语义）。side: right/left。
     通道 x = 两框体最外沿 ± pad，保证不压任何框；出口/入口均为框侧边中点，
@@ -106,11 +106,11 @@ def loop_back(ax, from_bbox, to_bbox, side="right", label="", color="#0f5132", l
     return True
 
 
-# 分层架构图原语源码（v2.30）：几何由本函数算，调用者不手填坐标
+# 分层架构图原语源码：几何由本函数算，调用者不手填坐标
 def layer_stack(ax, layers, width_pt=760.0, title_fs=13.5, body_fs=10.5,
                 arrow_labels=None, arrow_color="#333333", x_pad_pt=None,
                 fit_shrink=True):
-    """纵向分层架构图原语（v2.30）：标题独占顶部横带、正文逐行独占下方节距，按构造不重叠。
+    """纵向分层架构图原语：标题独占顶部横带、正文逐行独占下方节距，按构造不重叠。
 
     layers：每层一项，写成 (标题, [正文行...], 面色, 边色)；面色/边色可省（浅灰+深灰）。
     arrow_labels：可选，第 i 项画在第 i 层与第 i+1 层之间的空隙里（空隙由本函数算出，
@@ -222,16 +222,16 @@ _WRAPPER_TEMPLATE = """\
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-# 中文字体（v2.15）：Windows 微软雅黑/黑体 → Linux Noto/WenQuanYi → 通用回退；
+# 中文字体：Windows 微软雅黑/黑体 → Linux Noto/WenQuanYi → 通用回退；
 # unicode_minus 关闭后负号用 ASCII 连字符（中文字体常缺 U+2212 字形）
 plt.rcParams["font.sans-serif"] = [
     "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "WenQuanYi Micro Hei",
     "PingFang SC", "Arial Unicode MS", "DejaVu Sans",
 ]
 plt.rcParams["axes.unicode_minus"] = False
-# 回环原语（v2.27）：沿图外缘连续绕行，避免手算几何导致的断线/穿框/悬浮
+# 回环原语：沿图外缘连续绕行，避免手算几何导致的断线/穿框/悬浮
 {loop_helper}
-# 分层架构图原语（v2.30）：标题带 / 行距由内容算出，避免手填坐标导致压字
+# 分层架构图原语：标题带 / 行距由内容算出，避免手填坐标导致压字
 {layer_helper}
 import numpy as np
 import pandas as pd
@@ -273,7 +273,7 @@ def _missing_plot_deps(required: tuple[str, ...] = _PLOT_REQUIRED) -> list[str]:
     return missing
 
 
-# dunder 拦截文案（v2.28）：判定逻辑一字未改，只把「为什么被拒 + 应当怎么改」说清。
+# dunder 拦截文案：判定逻辑一字未改，只把「为什么被拒 + 应当怎么改」说清。
 # 旧文案说成「不允许文件读写/网络/系统调用」，模型据此无从自查——真实事故：为绕开
 # Line2D 的箭头参数去写 FancyArrowPatch 子类，撞在这道门上后放弃画图。
 _DUNDER_HINT = (
@@ -301,7 +301,7 @@ def _validate_plot_code(code: str) -> str | None:
             if root not in _ALLOWED_ROOT_IMPORTS:
                 return f"禁止导入模块: {node.module}（仅允许绘图域模块）"
             # scipy 只放行纯计算子模块（stats/optimize/integrate/special/fft 等），
-            # scipy.io 是磁盘读写入口（savemat/loadmat），v2.15 禁止
+            # scipy.io 是磁盘读写入口（savemat/loadmat），禁止
             if root == "scipy" and (node.module or "").startswith("scipy.io"):
                 return f"禁止导入模块: {node.module}（scipy.io 为磁盘读写，仅允许纯计算子模块）"
         elif isinstance(node, ast.Call):
@@ -311,17 +311,17 @@ def _validate_plot_code(code: str) -> str | None:
                 # cv2.imshow 精确拦截：GUI 窗口在无头 subprocess 里会挂死（plt.imshow 放行）
                 if node.func.attr == "imshow" and isinstance(node.func.value, ast.Name) and node.func.value.id == "cv2":
                     return "禁止调用: cv2.imshow（GUI 窗口无法在绘图环境中显示，请用 plt.imshow 展示图像）"
-                # dunder 拦截（v2.16 补漏）：__class__/__mro__/__subclasses__/__globals__ 等
+                # dunder 拦截：__class__/__mro__/__subclasses__/__globals__ 等
                 # 可逃逸出 ast 白名单拿任意类（如 subprocess.Popen）执行系统命令，全部禁止
-                # v2.28：判定不变，**只改文案**——旧文案说成「不允许文件读写/网络/系统调用」，
+                # 判定不变，**只改文案**——旧文案说成「不允许文件读写/网络/系统调用」，
                 # 模型据此无从自查（真实事故：为绕开 Line2D 箭头参数去写子类，撞在此处后放弃绘图）。
                 if node.func.attr.startswith("__") and node.func.attr.endswith("__"):
                     return f"禁止调用: .{node.func.attr}{_DUNDER_HINT}"
                 if node.func.attr in _BLOCKED_ATTRS:
                     return f"禁止调用: .{node.func.attr}（渲染工具仅用于绘图）"
         elif isinstance(node, ast.Attribute):
-            # dunder 拦截（v2.16 补漏）：切断 __class__.__mro__[1].__subclasses__() 逃逸链
-            # v2.28：判定不变，只改文案（见上）
+            # dunder 拦截：切断 __class__.__mro__[1].__subclasses__() 逃逸链
+            # 判定不变，只改文案（见上）
             if node.attr.startswith("__") and node.attr.endswith("__"):
                 return f"禁止访问: .{node.attr}{_DUNDER_HINT}"
             if node.attr in _BLOCKED_ATTRS:
@@ -355,7 +355,7 @@ def _run_plot_code(code: str, out_path: str, timeout: int, image_path: str | Non
                 encoding="utf-8",
                 errors="replace",
             )
-            # 内存上限（审核 P2）：超时只防死循环，不防 numpy 瞬时大分配 OOM 宿主
+            # 内存上限：超时只防死循环，不防 numpy 瞬时大分配 OOM 宿主
             apply_process_memory_limit(proc, _MAX_RENDER_MEMORY)
         except FileNotFoundError:
             return False, "python 解释器不可用"
@@ -386,7 +386,7 @@ def _run_plot_code(code: str, out_path: str, timeout: int, image_path: str | Non
             timed_out = True
             proc.kill()
             proc.wait()
-        # 统一收尾（v2.26 评审 P2-3）：join drain 线程 + 关闭流 + 释放 Job 句柄——
+        # 统一收尾：join drain 线程 + 关闭流 + 释放 Job 句柄——
         # 否则已死进程的 cwd（临时目录）句柄滞留，TemporaryDirectory rmtree 报 WinError 32
         t_out.join(timeout=2)
         t_err.join(timeout=2)
@@ -446,7 +446,7 @@ def _cleanup_generated(generated_dir: str, ttl: int = TTL_SECONDS) -> int:
 
 
 def _stage_image(image_path: str, project_root: str | None, generated_dir: str) -> tuple[str, str]:
-    """把项目图片校验后复制进产物目录，供聊天展示（v2.15 图像展示通用管道）。
+    """把项目图片校验后复制进产物目录，供聊天展示（图像展示通用管道）。
 
     安全链：path_scope 越界校验（realpath 展开）→ 扩展名白名单 → 大小 ≤5MB
     → 魔数嗅探（防把任意文件当图片外发）。返回 (错误文案, 产物文件名)。
@@ -487,9 +487,9 @@ def render_handler(
 ) -> str:
     """render 工具 handler：执行 matplotlib 绘图代码，返回图像的 markdown 引用。
 
-    v2.15 扩展：image_path 提供时服务端校验项目图片并注入变量 img（cv2 BGR 数组）；
+    扩展：image_path 提供时服务端校验项目图片并注入变量 img（cv2 BGR 数组）；
     code 留空且 image_path 提供时 = 直接展示该图片（展示其他工具生成的图像产物）。
-    max_code_chars（v2.27）：绘图代码上限，配置 render.max_code_chars（默认 4000）。
+    max_code_chars：绘图代码上限，配置 render.max_code_chars（默认 4000）。
     """
     limit = max_code_chars or MAX_CODE_CHARS
     code = str(args.get("code", "")).strip()
@@ -500,7 +500,7 @@ def render_handler(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "generated"
         )
     os.makedirs(generated_dir, exist_ok=True)
-    # 绝对化（v2.30）：绘图在子进程里跑、cwd 是临时目录，相对路径会写不出去，
+    # 绝对化：绘图在子进程里跑、cwd 是临时目录，相对路径会写不出去，
     # 而且只回一句没头没尾的 FileNotFoundError（本仓库的老规矩：报错必须可自查）。
     generated_dir = os.path.abspath(generated_dir)
     _cleanup_generated(generated_dir)
@@ -515,7 +515,7 @@ def render_handler(
                     f"[render] 图片读取失败: {err}\n"
                     "[指令] 向学生说明原因：仅能读取教学项目内的图片文件。"
                 )
-            # 降级（v2.28）：图读不到不该连累绘图。模型常顺手填一个不存在的 image_path，
+            # 降级：图读不到不该连累绘图。模型常顺手填一个不存在的 image_path，
             # 旧行为会把同一份**完全有效**的 code 一起丢掉——真实事故：2026-09-01
             # 阿尔忒弥斯连续 3 次画「光的折射示意图」全废，产物目录一张图都没有。
             staged = None
@@ -563,7 +563,7 @@ def render_handler(
             "[指令] 结合错误信息讲解原因，引导学生修正绘图代码后重试。"
             + image_note
         )
-    # 落一份源码在产物旁（v2.30）：两次绘图事故（2026-09-01 折射图全废、
+    # 落一份源码在产物旁：两次绘图事故（2026-09-01 折射图全废、
     # 2026-09-14 分层图标题压字）都拿不到当时的代码——会话是滚动 autosave、
     # 日志只记 edit/run/memory_save。有代码才能回放，才能改而不是重画。
     try:

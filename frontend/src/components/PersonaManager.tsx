@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endpoints } from '../api/endpoints'
 import type { Persona } from '../api/types'
 
-/** 导师模板管理（v2.24 从设置面板移至管理后台）：自定义模板导入 + 全部导师导出。
+/** 导师模板管理（从设置面板移至管理后台）：自定义模板导入 + 全部导师导出。
  *  导入仅管理员（后端门控）；列表展示全部导师（官方 + 导入的自定义）。 */
 export function PersonaManager() {
   const qc = useQueryClient()

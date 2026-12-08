@@ -65,7 +65,7 @@ class EventBus:
             try:
                 handler(event)
             except Exception as e:  # noqa: BLE001 — 单个订阅者异常不阻断其他订阅者
-                # v2.26 评审 P3：记录异常——审计/追踪回调失败此前完全静默，排查困难
+                # 记录异常——审计/追踪回调失败此前完全静默，排查困难
                 logger.warning("事件订阅者异常（%s → %s）: %s", event.type.value, getattr(handler, "__name__", handler), e)
 
     def clear(self) -> None:

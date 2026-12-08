@@ -15,12 +15,12 @@ agent:
   doom_loop_threshold: 3  # 连续 N 次同工具同参数 → veto 跳过执行（防烧 token 死循环）；0=关闭
   persona_path: null
   skills_dir: null
-# -------- 上下文压缩（v2.3）--------
+# -------- 上下文压缩--------
 context:
   compression:
     enabled: true          # 开关：对话过长时 LLM 生成摘要替代简单截断
     keep_recent: 6         # 保留最近 N 条消息不压缩
-    aux_model: null        # 压缩等后台任务用弱模型（省成本/降延迟）；null=用主模型（v2.26 对2）
+    aux_model: null        # 压缩等后台任务用弱模型（省成本/降延迟）；null=用主模型
 mentors:
   luna:
     role: 导师
@@ -101,7 +101,7 @@ permissions:
   approve_commands: true   # 非白名单命令（如 del）：approve 时进入确认，deny 片段仍不可审批
   approve_timeout: 120     # 审批等待秒数，超时默认拒绝
   approve_token_ttl: 60    # 批准后同类命令免确认秒数（0=每次逐条确认）
-  run_memory_mb: 1536       # run 子进程内存上限（MB，0=关闭）：Windows Job Object 防瞬时大分配 OOM 宿主（v2.29）
+  run_memory_mb: 1536       # run 子进程内存上限（MB，0=关闭）：Windows Job Object 防瞬时大分配 OOM 宿主
   editable_exts:
   - .py
   - .yaml
@@ -178,21 +178,21 @@ rag:
   chunk_max: 1200
   chunk_overlap: 100
 render:
-  max_code_chars: 8000   # render 绘图代码上限（字符）（v2.27）
+  max_code_chars: 8000   # render 绘图代码上限（字符）
 logging:
   enabled: true
   dir: logs
   file: luna_agent.log
   level: INFO
-# -------- 会话自动保存/恢复（v2.5）--------
+# -------- 会话自动保存/恢复--------
 session:
   autosave: true        # 每轮对话自动保存滚动会话；重启后自动恢复最近的
   max_per_style: 20     # 每导师手动会话数上限，超出清理最旧的（防膨胀）
   backend: file         # 会话存储后端：file（默认）/ sqlite（多实例部署，落 meter.db）
-# -------- 学习增强（v2）--------
+# -------- 学习增强 --------
 quiz:
   enabled: true
-# -------- 英语课标出题（english_quiz 工具，v2.12）--------
+# -------- 英语课标出题（english_quiz 工具）--------
 english:
   grades:             # 分年级词汇/语法基准：超纲判定唯一依据（与 core/config.py DEFAULT_CONFIG 同步）
     3:
@@ -207,7 +207,7 @@ english:
     6:
       vocab: [holiday, environment, daily life]
       grammar: [现在进行时, 比较级最高级]
-# -------- 文件上传（v2.13）--------
+# -------- 文件上传--------
 upload:
   enabled: true
   dir: data/uploads   # 相对智能体包根；gitignore；受 protected_substrings("data") 与 grep skip 天然覆盖
@@ -223,25 +223,25 @@ traces:
 profile:
   enabled: true
   threshold: 20     # L3 画像合成阈值：累计 N 条事件后触发
-# -------- 执行反思（v2 → v3.1 anomaly 档）--------
+# -------- 执行反思 --------
 reflect:
   enabled: true
   frequency: milestone  # always | milestone(仅状态变更工具后触发) | anomaly(milestone+工具失败信号：read 错误/安全拦截/审批被拒等；run 失败由 debug 闭环处理不重复触发) | never
-  sediment_every_n: 5   # 露3 主动反思：连续 N 轮教学后注入「沉淀反思」提示（0=关闭）
-# -------- 流量计量（v2.7）--------
+  sediment_every_n: 5   # 主动反思：连续 N 轮教学后注入「沉淀反思」提示（0=关闭）
+# -------- 流量计量--------
 meter:
   enabled: true          # LLM 用量落 SQLite（llm_usage 表），商业计费/用量分析打底
   db: meter.db           # 相对智能体包根
-# -------- 安全审计（v2.8）--------
+# -------- 安全审计--------
 audit:
   enabled: true          # 安全轨迹落 SQLite（audit_log 表），与用量同库
   db: meter.db           # 相对智能体包根
   keep_days: 30          # 审计记录保留天数，超过自动清理
-# -------- 认证与会话（v2.9）--------
+# -------- 认证与会话--------
 auth:
   enabled: auto          # auto（有 LUNA_AGENT_PASSWORD 则启用认证，否则禁用+警告）/ true（强制，无密码拒绝启动）/ false（显式关闭）
   token_ttl: 86400       # 登录 token 有效秒数（默认 24h）
-# -------- 安全加固（v2.9）--------
+# -------- 安全加固--------
 security:
-  rate_limit_per_minute: 120   # 每 IP 每分钟 API 请求上限，0=不限（v2.16 上调：React 前端状态轮询/预热探测请求密度更高）
+  rate_limit_per_minute: 120   # 每 IP 每分钟 API 请求上限，0=不限（上调：React 前端状态轮询/预热探测请求密度更高）
   csp: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"

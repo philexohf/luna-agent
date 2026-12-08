@@ -124,7 +124,7 @@ function GradeAnalysisCard() {
   )
 }
 
-/** 教案生成（v2.26）：Tab 1 模板驱动（docx 模板 + 课程大纲/资料 → docx 教案）；Tab 2 快速生成（markdown）。 */
+/** 教案生成：Tab 1 模板驱动（docx 模板 + 课程大纲/资料 → docx 教案）；Tab 2 快速生成（markdown）。 */
 function LessonPlanCard() {
   const [tab, setTab] = useState<'template' | 'quick'>('template')
   // 快速生成（markdown，保留旧能力）
@@ -386,7 +386,7 @@ function LessonPlanCard() {
   )
 }
 
-/** 考试出卷（v2.26 模板驱动）：上传 docx 模板 + 教学资料 → 按模板结构生成试卷/答案 docx。 */
+/** 考试出卷（模板驱动）：上传 docx 模板 + 教学资料 → 按模板结构生成试卷/答案 docx。 */
 function ExamCard() {
   const [tpl, setTpl] = useState<{ file_id: string; name: string } | null>(null)
   const [mats, setMats] = useState<Array<{ file_id: string; name: string }>>([])
@@ -839,7 +839,7 @@ function GradeCard() {
   )
 }
 
-/** 教学工具箱（v2.18）：学情分析 / 制式教案 / 考试出卷；其余三项规划中。 */
+/** 教学工具箱：学情分析 / 制式教案 / 考试出卷；其余三项规划中。 */
 export function ToolboxPage() {
   const navigate = useNavigate()
   const [active, setActive] = useState('grades')

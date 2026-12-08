@@ -77,7 +77,7 @@ class TestMigration:
 
 
 class TestPurgeUserProfile:
-    """v2.14「账号+档案」删除：用户层 + 导师层一起清除。"""
+    """「账号+档案」删除：用户层 + 导师层一起清除。"""
 
     def _seed(self, root: Path, user: str):
         s = LearnerStore(str(root), user_id=user)

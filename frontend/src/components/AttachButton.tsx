@@ -17,7 +17,7 @@ export function isImageChip(chip: AttachmentChip): boolean {
   return IMAGE_EXT_RE.test(chip.name)
 }
 
-/** 附件上传（v2.16 阶段 2）：多选/上限 3/随消息发送注入。
+/** 附件上传（阶段 2）：多选/上限 3/随消息发送注入。
  *  + 按钮只负责打开文件选择；已选附件在输入栏上方的小条展示（LearnPage 渲染）。 */
 export function AttachButton({
   chips,

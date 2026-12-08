@@ -77,7 +77,7 @@ class TestChineseVerify:
 
 
 class TestLookalikeMask:
-    """v2.26：lookalike 泄底题干挖空——答案字不再出现在题干里；占位符单字符 □ 数位无歧义。"""
+    """lookalike 泄底题干挖空——答案字不再出现在题干里；占位符单字符 □ 数位无歧义。"""
 
     def test_first_char_masked(self):
         assert mask_lookalike_question("「川流不息」中第一个字怎么写？", "川") == "「□流不息」中应填哪个字？"

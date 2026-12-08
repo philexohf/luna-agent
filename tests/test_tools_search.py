@@ -1,4 +1,4 @@
-"""搜索工具净化测试 — grep/read 不扫描二进制与运行时数据文件（评审 P0 修复）。"""
+"""搜索工具净化测试 — grep/read 不扫描二进制与运行时数据文件。"""
 
 import sys
 from pathlib import Path
@@ -77,7 +77,7 @@ class TestGrepSkipNotice:
 
 
 class TestGrepSkipsVendorDirs:
-    """v2.16：跳过 vendor 镜像树与运行时目录（docs 下 GB 级第三方源码——grep 卡死事故根因）。"""
+    """跳过 vendor 镜像树与运行时目录（docs 下 GB 级第三方源码——grep 卡死事故根因）。"""
 
     def test_skips_vendor_mirror(self, tmp_path, tools):
         (tmp_path / "docs" / "deepseek-harness-master").mkdir(parents=True)
@@ -100,7 +100,7 @@ class TestGrepSkipsVendorDirs:
             assert f"{d}\\x" not in out and f"{d}/x" not in out
 
     def test_skips_all_docs_mirror_trees(self, tmp_path, tools):
-        """2026-08-25 补全：docs/ 下其余调研镜像树（codex/crewAI/deepagents/hermes/langchain）
+        """docs/ 下其余第三方源码镜像树
         必须 skip——曾致全项目 grep 超预算提前停止，engine/teaching/tests 后序目录搜不到。"""
         mirrors = ("codex-main", "crewAI-main", "deepagents-main", "hermes-agent-main", "langchain-master")
         for d in mirrors:
@@ -116,8 +116,8 @@ class TestGrepSkipsVendorDirs:
     def test_unregistered_mirror_tree_is_skipped_by_convention(self, tmp_path, tools):
         """2026-09-15 根治：docs/ 下的调研镜像树按**命名约定**跳过，不必逐棵登记。
 
-        复发史：v2.16（deepseek-harness）→ 2026-08-25（codex/crewAI/deepagents/hermes/langchain，
-        共 4.8 万文件）→ 2026-09-15（openclaw-main，4.28 万文件）。三次的症状完全相同：
+        复发史：三次增量下载的镜像树（
+        共 4.8 万 / 4.28 万文件）。三次的症状完全相同：
         全项目 grep 扫描文件数超预算提前停止 → engine/teaching 字母序在后，永远搜不到。
         本用例造的是**从未登记过**的目录名——它必须靠约定被跳过，否则下次还会复发。
         """
@@ -147,7 +147,7 @@ class TestGrepSkipsVendorDirs:
     def test_scan_budget_halts(self, tmp_path, tools):
         """扫描文件数超预算 → 停止并提示收窄（防大目录无限扫）。
 
-        Phase B P3（2026-08-19）：实现已迁 engine/tools.py——monkeypatch 须打实现层
+        实现已迁 engine/tools.py——monkeypatch 须打实现层
         （re-export 层修改不影响 handler 闭包读取的全局）。
         """
         import luna_agent.engine.tools as engine_tools_mod
@@ -191,7 +191,7 @@ class TestGrepReachesCoreDirs:
 
 
 class TestGrepCancel:
-    """v2.16：cancel_event 置位 → grep 立即中断（不再卡死、可被停止按钮打断）。"""
+    """cancel_event 置位 → grep 立即中断（不再卡死、可被停止按钮打断）。"""
 
     def test_cancelled_returns_interrupted(self, tmp_path, tools):
         import threading

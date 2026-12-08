@@ -1,4 +1,4 @@
-"""主观题 AI 判分 — LLM 语义对比标准答案给分（教学事务工具箱 v2.19）。
+"""主观题 AI 判分 — LLM 语义对比标准答案给分（教学事务工具箱）。
 
 客观题保持程序化真值；主观题（essay/code）本质是语义判断，走服务端 LLM 判分通道
 （与教案同模式：llm.chat 单次调用，不经 agent 主循环）。报告/UI 诚实标注「AI 判分」。
@@ -148,7 +148,7 @@ def grade_essay_batch(
                 continue
             capped = max(0, min(score, score_ceil[no]))
             result[target][no] = {"score": capped, "reason": reason, "graded": True}
-        # 补漏：批内某生某题缺失 → 占位待人工
+        # 批内某生某题缺失 → 占位待人工
         for s in batch:
             for it in items:
                 if it["no"] not in result[s["name"]]:

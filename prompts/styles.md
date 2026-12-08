@@ -5,7 +5,7 @@
 > 注入 system prompt。人格缺失时的兜底是 `prompts/system.md`（6 导师总表 + 人格纪律 + 教学原则），
 > **不是本文件**——`_load_style` 在任何分支下都不会读它。
 > 下面「总纲铁律」四条的等价内容已并入 `system.md` 的「人格纪律 / 教学原则 / 红线」三节。
-> 各导师段落**已落后于 `personas/*.md`**（例：artemis 与 yaoji 缺 v2.25「明确指令优先」、
+> 各导师段落**已落后于 `personas/*.md`**（例：artemis 与 yaoji 缺 「明确指令优先」、
 > ostara 缺取题工具条、luna 缺「理科通用」），参阅时一律以 personas 为准。
 > 若无考古需要，本文件可整份删除。
 
